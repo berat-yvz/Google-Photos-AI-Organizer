@@ -6,139 +6,139 @@
 
 **Dil / Language:** Türkçe | [English](README.en.md)
 
-Google Photos Library API'nin mevcut kütüphanelere erişim kısıtlamalarını (31 Mart 2025 sonrası `photoslibrary.readonly` kapsamının kaldırılması) aşarak, Google Fotoğraflar kütüphanenizi **tarih/zaman odaklı değil, tamamen tematik ve kapsamlı çatı albümler** halinde düzenleyen modüler, kaldığı yerden devam edebilir (resumable), **%100 yerel-öncelikli ve ücretsiz katman dostu** Python otomasyon sistemi.
+Google Photos Library API'deki 31 Mart 2025 sonrası `photoslibrary.readonly` kısıtlamasına takılmadan, Google Fotoğraflar kütüphanenizi **tarih bazlı klasörler yerine konu ve etkinlik odaklı tematik albümlere** ayıran, kaldığı yerden devam edebilen (resumable), yerel çalışan ve Free Tier kotasına uygun Python otomasyon aracı.
 
-Sistem; **Patchright** (anti-bot sızıntısız kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili **`batchexecute` RPC** protokolü, yerel **SQLite WAL** durum yönetimi, **çoklu-model ücretsiz kota yönlendiricisi (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Küme Tutarlılık Kilidi** ve **Etkileşimli Önizleme 2.0** katmanlarını birleştirir.
+Araç; **Patchright** (kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili **`batchexecute` RPC** arayüzü, yerel **SQLite WAL** durum takibi, **çoklu model kota yönlendirmesi (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard** ve çevrimdışı **İnteraktif HTML Önizleme** katmanlarından oluşur.
 
-> **Düşük Donanım Dostu Tasarım:** Tüm yerel ön filtreler, kümeleme ve konum yayılımı yalnızca hafif `Pillow`, `NumPy` ve `scikit-learn` ile çalışır. GPU, PyTorch veya gigabaytlarca yerel ML ağırlığı gerektirmez; standart 4–8 GB RAM'li Windows, macOS ve Linux bilgisayarlarda akıcı çalışır.
+> **Düşük Donanım Gereksinimi:** Yerel ön filtreler, vektör kümeleme ve konum tamamlama işlemleri yalnızca `Pillow`, `NumPy` ve `scikit-learn` ile çalışır. GPU, PyTorch veya yerel model ağırlığı gerektirmez; 4–8 GB RAM'li standart Windows, macOS ve Linux sistemlerde sorunsuz çalışır.
 
 ---
 
 ## İçindekiler
 
-- [Öne Çıkan Özellikler](#öne-çıkan-özellikler)
-- [Sistem Mimarisi ve 4 Fazlı Boru Hattı](#sistem-mimarisi-ve-4-fazlı-boru-hattı)
-- [Ücretsiz Kota & Model Yönlendirme Stratejisi](#ücretsiz-kota--model-yönlendirme-stratejisi)
-- [Klasör ve Modül Yapısı](#klasör-ve-modül-yapısı)
-- [SQLite WAL Veritabanı Şeması](#sqlite-wal-veritabanı-şeması)
-- [Kurulum ve API Anahtarı Güvenliği](#kurulum-ve-api-anahtarı-güvenliği)
-- [CLI Komut Referansı](#cli-komut-referansı)
-- [Mevcut Albüm Denetimi ve Çatı Birleştirme (`audit-albums`)](#mevcut-albüm-denetimi-ve-çatı-birleştirme-audit-albums)
+- [Temel Özellikler](#temel-özellikler)
+- [Mimari ve 4 Aşamalı Pipeline](#mimari-ve-4-aşamal%C4%B1-pipeline)
+- [Free Tier Kota ve Model Yönlendirmesi](#free-tier-kota-ve-model-yönlendirmesi)
+- [Proje Yapısı](#proje-yapısı)
+- [SQLite WAL Veritabanı Şeması](#sqlite-wal-veritaban%C4%B1-%C5%9Femas%C4%B1)
+- [Kurulum ve API Anahtarı](#kurulum-ve-api-anahtar%C4%B1)
+- [CLI Komutları](#cli-komutlar%C4%B1)
+- [Albüm Denetimi ve Birleştirme (`audit-albums`)](#albüm-denetimi-ve-birleştirme-audit-albums)
 - [Yapılandırma (`config.yaml`)](#yapılandırma-configyaml)
-- [Güvenlik Kuralları ve Korumalar](#güvenlik-kuralları-ve-korumalar)
+- [Güvenlik Kuralları](#güvenlik-kuralları)
 - [Testler ve Sorun Giderme](#testler-ve-sorun-giderme)
 - [Lisans](#lisans)
 
 ---
 
-## Öne Çıkan Özellikler
+## Temel Özellikler
 
-1. **Tarih Odaklı Gruplama Yasak:** `"Ocak 2026"`, `"14 Mayıs"`, `"Yaz 2024"` gibi zamana dayalı yeni albümler asla üretilmez. Yalnızca içerik, mekan, etkinlik, proje, okul, seyahat, hobi ve sosyal çevre bağlamlarına göre gruplanır.
-2. **Yaşayan Tematik vs Dondurulan Tarihli/Tekil Etkinlik Albüm Ayrımı (`is_thematic_eligible`):**
-   - Başlığında tarih/yıl/dönem veya tekil etkinlik günü/haftası (`... Günü`, `... Haftası`, `... Hafta Sonu`) içeren eski albümler (`exclude_dated_existing_albums: true`) **dondurulmuş (salt-okunur)** işaretlenir; içine otomatik yeni fotoğraf eklenmez.
-   - `"Doğum Günü"`, `"Anneler Günü"`, `"Babalar Günü"`, `"Sevgililer Günü"`, `"Mezuniyet Günü"`, `"Düğün Günü"`, `"Birthday"`, `"Wedding Day"` gibi evrensel kutlama temaları bu kuraldan istisna tutulur.
+1. **Tarih Bazlı Albüm Oluşturmaz:** `"Ocak 2026"`, `"14 Mayıs"`, `"Yaz 2024"` gibi zamana dayalı yeni albümler üretilmez. Gruplama yalnızca içerik, mekan, etkinlik, proje, okul, seyahat, hobi ve sosyal çevre üzerinden yapılır.
+2. **Aktif Tematik vs. Dondurulmuş Albüm Ayrımı (`is_thematic_eligible`):**
+   - Başlığında tarih, yıl, mevsim veya tekil gün/hafta ifadesi (`... Günü`, `... Haftası`, `... Hafta Sonu`) geçen mevcut albümler (`exclude_dated_existing_albums: true`) otomatik **dondurulmuş (salt-okunur)** işaretlenir; içine yeni fotoğraf eklenmez.
+   - `"Doğum Günü"`, `"Anneler Günü"`, `"Babalar Günü"`, `"Sevgililer Günü"`, `"Mezuniyet Günü"`, `"Düğün Günü"`, `"Birthday"`, `"Wedding Day"` gibi kutlama temaları bu kuraldan muaftır.
    - `Z5xsfc` zaman aralığı (`start_ts_ms` / `end_ts_ms`) üzerinden tespit edilen dar aralıklı eski etkinlik albümleri (`exclude_narrow_event_albums: true`, varsayılan: ≤ 4 gün aralık, ≥ 30 gün önce, ≥ 10 öğe) de otomatik dondurulur.
-   - `allowlist_existing_albums` / `blocklist_existing_albums` ile tam kullanıcı kontrolü sağlanır; `--skip-in-albums` koruması dondurulmuş ve paylaşılan albümlerdeki fotoğrafları da kapsamaya devam eder.
-   - Araç tarafından oluşturulan teknik gürültü albümleri (`Ekran Görüntüleri`, `Belgeler ve Fişler` vb.) semantik anı kataloğundan izole edilir.
-3. **Sıfır-Token Gürültü Kalkanı 2.0:**
-   - **Sunucu İndeksi (`EzkLib`):** Google Fotoğraflar'ın kendi sunucu tarafı arama indeksinden `"Screenshots"` ve `"Receipts"` sonuçlarını sıfır LLM kotasıyla çeker.
-   - **Çok Dilli Dosya Adı Ön Filtresi:** Türkçe, İngilizce, Almanca, Fransızca, İspanyolca/Portekizce, İtalyanca, Felemenkçe ve Lehçe ekran görüntüsü/ekran kaydı adlarını anında ayırır.
-   - **Ekran Oranı + UI Düzlük Ölçümü (`enable_screen_aspect_prefilter`):** WhatsApp/Telegram/Signal dosya adları (`IMG-*-WA*`, `photo_*`, `signal-*`) veya `.png` dosyalarında telefon ekran oranı (`2.04–2.42`) + GPS yokluğu + komşu piksel düzlük ölçümü (`compute_ui_flatness_ratio`) ile sohbet ekran görüntülerini yakalarken gerçek dokulu kamera fotoğraflarını korur.
-   - **Kırpılmamış Keskinlik Filtresi:** `=w512-h512-no` (en-boy oranını koruyan ve video oynatma filigranı içermeyen) thumbnail'lerin iç %80 penceresi üzerinde Laplacian varyansıyla bulanık kareleri (`blur_laplacian_threshold: 28.0`) ayırır.
-   - **6 Sınıflı Yardımcı Taksonomisi:** `screenshot`, `receipt_doc`, `slide_board`, `blurry`, `product_label` (*"Ürün ve Alışveriş Referansları"*) ve `meme_graphic` (*"İndirilen Görseller ve Afişler"*).
-4. **Zaman-Komşusu Konum Mirası & Kronolojik Contact-Sheet:**
-   - `scan` sırasında GPS/konum bilgisi eksik kareler ±60 dk / 2.000 m penceresindeki en yakın komşudan mekan adını ve eksik GPS koordinatlarını miras alır (`enable_temporal_geo_propagation`).
-   - Faz 2'de bekleyen kareler çekim zamanına göre (`COALESCE(taken_at_ms, 0) ASC`) sıralanarak aynı etkinlikteki karelerin aynı 3×3 contact-sheet'e girmesi sağlanır; böylece komşu hücre bağlam sızıntısı azalır.
-5. **ABTT + CSLS + HDBSCAN/Agglomerative + Küme Saflığı & Oturum Tutarlılığı:**
-   - **ABTT (All-but-the-Top)** ortalama merkezleme ve baskın bileşen çıkarma ile embedding anizotropisini (koni sıkışmasını) giderir.
-   - **CSLS (Cross-Domain Similarity Local Scaling)** (`2 * cos(p, a) - r_A(p) - r_P(a)`) ile çok konulu "torba/hub" albümlerin ilgisiz kareleri yutmasını önler.
-   - **Kümeleme ve Tutarlılık Kilidi (`enable_cohesion_guard`):** `AgglomerativeClustering` veya yoğunluk tabanlı `--cluster-algo hdbscan` (`allow_single_cluster=True`) desteklenir. Büyük küme adaylarından aykırı üyeler kırpılır; iç tutarlılığı düşük dağınık kümeler yapay "torba albüm" açmak yerine `unassigned_review` havuzuna yönlendirilir.
-   - **Mikro-Oturum Tutarlılığı (`apply_session_smoothing`):** Aynı **45 dk / 500 m** çekim penceresindeki fotoğrafların `>= %70`'i aynı tematik albüme gidiyorsa aradaki kararsız kareler o tematik albüme yumuşatılır.
-6. **Etkileşimli Önizleme 2.0 & Sıfır Yıkıcı İşlem:**
-   - [data/plan_preview.html](data/plan_preview.html) çevrimdışı tek dosyalık bir galeri üretir. Kullanıcı kartların işaretini kaldırabilir, kart veya grup bazında hedef albümü değiştirebilir, `unassigned_review` karelerini mevcut ya da `+ Yeni albüm oluştur...` ile yeni albüme atayabilir, yeni çatı albüm başlıklarını yeniden adlandırabilir ve güncellenmiş `plan.json` dosyasını dışa aktarabilir.
-   - Sistem hiçbir koşulda fotoğraf silmez, arşivlemez, albümden çıkarmaz veya mevcut albümleri silmez.
+   - `allowlist_existing_albums` ve `blocklist_existing_albums` ile istisnalar tanımlanabilir; `--skip-in-albums` seçeneği dondurulmuş veya paylaşılan albümlerdeki fotoğrafları da korumaya devam eder.
+   - Araç tarafından açılan yardımcı/gürültü albümleri (`Ekran Görüntüleri`, `Belgeler ve Fişler` vb.), anı albümü eşleştirme havuzundan izole tutulur.
+3. **Yerel Ön Filtreleme (API Maliyetsiz):**
+   - **Sunucu İndeksi (`EzkLib`):** Google Fotoğraflar'ın kendi arama indeksinden `"Screenshots"` ve `"Receipts"` sonuçlarını sıfır LLM kotasıyla çeker.
+   - **Çok Dilli Dosya Adı Filtresi:** Türkçe, İngilizce, Almanca, Fransızca, İspanyolca/Portekizce, İtalyanca, Felemenkçe ve Lehçe ekran görüntüsü/ekran kaydı adlarını ayırır.
+   - **Ekran Oranı + UI Düzlük Ölçümü (`enable_screen_aspect_prefilter`):** WhatsApp/Telegram/Signal dosyaları (`IMG-*-WA*`, `photo_*`, `signal-*`) veya `.png` görsellerde telefon ekran oranı (`2.04–2.42`), GPS yokluğu ve komşu piksel düzlük oranıyla (`compute_ui_flatness_ratio`) sohbet ekran görüntülerini yakalar, normal kamera çekimlerini ayırmaz.
+   - **Kırpılmamış Keskinlik Filtresi:** En-boy oranını koruyan ve video oynatma ikonu içermeyen `=w512-h512-no` thumbnail'lerin iç %80 alanı üzerinde Laplacian varyansıyla bulanık kareleri (`blur_laplacian_threshold: 28.0`) ayırır.
+   - **6 Sınıflı Yardımcı Kategorizasyonu:** `screenshot`, `receipt_doc`, `slide_board`, `blurry`, `product_label` (*"Ürün ve Alışveriş Referansları"*) ve `meme_graphic` (*"İndirilen Görseller ve Afişler"*).
+4. **Komşu Karelerden Konum Tamamlama & Kronolojik Contact-Sheet:**
+   - `scan` sırasında GPS/konum bilgisi eksik kareler, ±60 dk / 2.000 m penceresindeki en yakın komşu kareden mekan adını ve eksik koordinatları alır (`enable_temporal_geo_propagation`).
+   - Faz 2'de bekleyen kareler çekim zamanına göre (`COALESCE(taken_at_ms, 0) ASC`) sıralanır; böylece aynı etkinlikteki kareler aynı 3×3 contact-sheet içine düşer.
+5. **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard & Oturum Düzeltmesi:**
+   - **ABTT (All-but-the-Top):** Ortalama merkezleme ve baskın bileşen çıkarma ile embedding vektörlerindeki yön yığılmasını (anizotropi) düzeltir.
+   - **CSLS (Cross-Domain Similarity Local Scaling):** `2 * cos(p, a) - r_A(p) - r_P(a)` metriğiyle geniş kapsamlı hub albümlerin ilgisiz kareleri çekmesini engeller.
+   - **Kümeleme ve Cohesion Guard (`enable_cohesion_guard`):** `AgglomerativeClustering` veya yoğunluk tabanlı `--cluster-algo hdbscan` (`allow_single_cluster=True`) kullanır. Büyük küme adaylarından aykırı üyeler ayıklanır; iç tutarlılığı düşük dağınık kümeler karışık (hub) albümler açmak yerine `unassigned_review` havuzuna alınır.
+   - **Oturum Düzeltmesi (`apply_session_smoothing`):** Aynı **45 dk / 500 m** çekim penceresindeki fotoğrafların `>= %70`'i aynı albüme gidiyorsa aradaki kararsız kareler de o albüme eklenir.
+6. **İnteraktif HTML Önizleme & Geri Dönülemez İşlem Yok:**
+   - [data/plan_preview.html](data/plan_preview.html) çevrimdışı tek dosyalık bir inceleme arayüzüdür. Kartların işaretini kaldırabilir, kart veya grup bazında hedef albümü değiştirebilir, `unassigned_review` karelerini mevcut ya da `+ Yeni albüm oluştur...` ile yeni bir albüme atayabilir, albüm başlıklarını düzenleyebilir ve güncellenmiş `plan.json` dosyasını dışa aktarabilirsiniz.
+   - Araç hiçbir koşulda fotoğraf silmez, arşivlemez, albümden çıkarmaz veya mevcut albümleri silmez.
 
 ---
 
-## Sistem Mimarisi ve 4 Fazlı Boru Hattı
+## Mimari ve 4 Aşamalı Pipeline
 
-Kırılgan DOM kaydırma ve buton tıklama otomasyonu yerine, aktif Patchright Chrome sayfasının içinden `fetch(..., { credentials: 'include' })` ile doğrudan Google Fotoğraflar'ın `batchexecute` RPC uç noktası kullanılır.
+Kırılgan DOM kaydırma ve tıklama otomasyonu yerine, açık Patchright Chrome oturumu içinden `fetch(..., { credentials: 'include' })` ile doğrudan Google Fotoğraflar'ın `batchexecute` RPC endpoint'ine istek atılır.
 
 ```text
 [0. Oturum Açma: init-login]
-  Patchright (Gerçek Chrome Profili / CDP) ──► script[data-id="_gd"] -> SNlM0e & FdrFJe
+  Patchright (Kalıcı Chrome Profili / CDP) ──► script[data-id="_gd"] -> SNlM0e & FdrFJe
 
 [1. İndeksleme, Delta Senkron & Denetim: scan / sync-albums / audit-albums]
   (Salt-Okunur RPC: Z5xsfc, snAcKc, lcxiM, EWgK9e, EzkLib)
-  ├── Artımlı (Delta) albüm senkronu: item_count, örnekler ve modified_ts_ms değişmeyenlerde snAcKc atlanır
+  ├── Artımlı (Delta) senkron: item_count, örnekler ve modified_ts_ms değişmeyenlerde snAcKc atlanır
   ├── Z5xsfc start_ts_ms/end_ts_ms ile dar aralıklı eski etkinlik albümleri otomatik dondurulur
-  ├── Gürültü albümleri semantik örnekleme dışında tutulur; yaşayan tematik albümlerden 5'er örnek alınır
+  ├── Gürültü albümleri örnekleme havuzundan izole edilir; aktif tematik albümlerden 5'er örnek alınır
   ├── scan --resume imleciyle 500'lü sayfalarla tarar; EzkLib ile sunucu Screenshots/Receipts ipuçlarını alır
-  └── =w512-h512-no thumbnail, 64-bit dHash burst grupları ve ±60dk konum mirası (geo propagation) kaydedilir
+  └── =w512-h512-no thumbnail, 64-bit dHash burst grupları ve ±60dk konum tamamlama kaydedilir
 
-[2. Görsel Analiz: analyze]  (Sıfır-Token Kalkanı 2.0 + Çoklu-Model VLM)
-  ├── Sıfır-token ön filtre: EzkLib sunucu ipucu + çok dilli dosya adı + ekran oranı/UI düzlük + Laplacian bulanıklık
-  ├── Yalnızca yaşayan tematik (is_thematic_eligible=1, gürültü dışı) albümleri R1..R3 şeritleriyle zenginleştirir
+[2. Görsel Analiz: analyze]  (Yerel Ön Filtreler + Çoklu Model VLM)
+  ├── Yerel ön filtre: EzkLib sunucu ipucu + çok dilli dosya adı + ekran oranı/UI düzlük + Laplacian bulanıklık
+  ├── Yalnızca aktif tematik (is_thematic_eligible=1, gürültü dışı) albümleri R1..R3 şeritleriyle profiller
   ├── Temsilcileri kronolojik sırayla 3x3 (A1..C3) contact-sheet ile analiz eder (429 kotada fallback_model'e geçer)
   ├── Güven < 0.65 veya eksik hücreleri tekil (MEDIA_RESOLUTION_LOW) yeniden doğrular
-  └── Analiz sonuçlarını seri çekim (burst) kopyalarına ücretsiz miras bırakır
+  └── Analiz sonuçlarını seri çekim (burst) kopyalarına tekrar API çağrısı yapmadan aktarır
 
-[3. Konsolidasyon & Etkileşimli Önizleme 2.0: plan / preview]
-  ├── Hedef albüm centroid vektörlerini hesaplar (SQLite'ta önbelleklenir); canonical_album_map eşlemesini uygular
-  ├── ABTT + CSLS ile mevcut albümlere eşleştirir; gri bölgedekileri Gemma 4 LLM Hakemine (14.400 RPD) doğrulatır
-  ├── Kalanları Agglomerative veya HDBSCAN ile kümeler; Cohesion Guard ile yapay torba kümeleri eler
-  ├── Gemma 4 ile Türkçe çatı başlıkları üretir; Tarih Yasağı + Mikro-Oturum Tutarlılığı (45 dk / 500 m) uygular
-  └── data/plan.json + etkileşimli data/plan_preview.html (albüm taşıma/atama/yeniden adlandırma) üretir
+[3. Planlama & HTML Önizleme: plan / preview]
+  ├── Hedef albüm centroid vektörlerini hesaplar (SQLite'ta cache'lenir); canonical_album_map eşlemesini uygular
+  ├── ABTT + CSLS ile mevcut albümlere eşleştirir; sınırda kalanları Gemma 4 LLM ile doğrular (14.400 RPD)
+  ├── Kalanları Agglomerative veya HDBSCAN ile kümeler; Cohesion Guard ile dağınık kümeleri ayırır
+  ├── Gemma 4 ile Türkçe albüm başlıkları üretir; Tarih Yasağı + Oturum Düzeltmesi (45 dk / 500 m) uygular
+  └── data/plan.json + çevrimdışı interaktif data/plan_preview.html dosyasını üretir
 
 [4. Uygulama: execute --execute]  (Allowlist Yazma RPC: OXvT9d, E1Cajb)
-  ├── --execute olmadan tarayıcı açmaz ve değişiklik yapmaz
-  ├── Dondurulmuş / engelli (is_thematic_eligible=0) veya paylaşılan albümlere yazmayı engeller
+  ├── --execute verilmeden tarayıcı açmaz ve değişiklik yapmaz
+  ├── Dondurulmuş (is_thematic_eligible=0) veya paylaşılan albümlere yazmayı engeller
   ├── Yeni albümleri OXvT9d ile oluşturur (20.000 öğe sınırında otomatik böler)
   └── 250'şerli partiler + apply_with_bisection hata izolasyonu + jitter ile ekleyip checkpoint yazar
 ```
 
 ---
 
-## Ücretsiz Kota & Model Yönlendirme Stratejisi
+## Free Tier Kota ve Model Yönlendirmesi
 
 Google AI Studio ücretsiz katmanında günlük istek sınırlarını (`RPD`) aşmadan büyük kütüphaneleri işleyebilmek için görevler model ailelerine ayrılmıştır:
 
 | Görev | Birincil Model | Otomatik Yedek / Not |
 | :--- | :--- | :--- |
-| **Görsel 3×3 Contact-Sheet & Tekil Analiz** | `gemini-3.5-flash-lite` | Günlük 429 kotası dolduğunda otomatik `vision.fallback_model` (`gemma-4-31b-it` multimodal) devralır; `response_schema` desteklemeyen uçlarda JSON şemasını prompt'a gömer. |
-| **Sınırda Eşleşme Hakemi (`Borderline Judge`) & Küme İsimlendirme** | `gemma-4-31b-it` (`vision.text_model`) | AI Studio ücretsiz katmanda **14.400 RPD** sunar; `gemini-3.5-flash-lite` kotasını harcamaz. Hata/eksik durumunda `vision.model` yedeğine düşer. |
-| **Semantik Vektör (Embedding)** | `gemini-embedding-001` | SQLite `embedding_blob` ve `centroid_blob` içinde önbelleklenir; tekrar planlamada 0 çağrı yapar. |
+| **3×3 Contact-Sheet & Tekil Görsel Analizi** | `gemini-3.5-flash-lite` | Günlük 429 kotası dolduğunda otomatik `vision.fallback_model` (`gemma-4-31b-it` multimodal) devralır; `response_schema` desteklemeyen modellerde şemayı prompt içine ekler. |
+| **Sınırda Eşleşme Doğrulaması & Küme İsimlendirme** | `gemma-4-31b-it` (`vision.text_model`) | Free Tier'da **14.400 RPD** sunar; `gemini-3.5-flash-lite` kotasını harcamaz. Hata durumunda `vision.model` yedeğine geçer. |
+| **Semantik Vektör (Embedding)** | `gemini-embedding-001` | SQLite `embedding_blob` ve `centroid_blob` içinde cache'lenir; tekrar `plan` çalıştırmada API çağrısı yapılmaz. |
 
 ---
 
-## Klasör ve Modül Yapısı
+## Proje Yapısı
 
 ```text
 Google-Photos-AI-Organizer/
-├── main.py                      # Merkezi Typer + Rich CLI giriş noktası
-├── gphotos.cmd                  # Windows için .venv Python kısayol çalıştırıcısı
-├── config.yaml                  # Model, dil, ön filtre, ABTT/CSLS, HDBSCAN, cohesion ve oturum ayarları
+├── main.py                      # Typer + Rich CLI giriş noktası
+├── gphotos.cmd                  # Windows için .venv kısayol çalıştırıcısı
+├── config.yaml                  # Model, dil, ön filtre, ABTT/CSLS, HDBSCAN ve oturum ayarları
 ├── pyproject.toml               # Pytest yapılandırması (asyncio fixture loop scope)
 ├── LICENSE                      # MIT Lisansı
-├── .github/workflows/ci.yml     # Python 3.11 & 3.13 çevrimdışı GitHub Actions CI iş akışı
-├── requirements.txt             # Hafif bağımlılıklar (patchright, google-genai, scikit-learn, pillow, numpy, vb.)
+├── .github/workflows/ci.yml     # Python 3.11 & 3.13 çevrimdışı GitHub Actions CI
+├── requirements.txt             # Bağımlılıklar (patchright, google-genai, scikit-learn, pillow, numpy, vb.)
 ├── .env.example                 # GEMINI_API_KEY şablonu (gerçek anahtar .env içinde tutulur)
-├── .gitignore                   # .venv/, data/, .env ve önbellekleri hariç tutar
+├── .gitignore                   # .venv/, data/, .env ve geçici dosyaları hariç tutar
 ├── src/
 │   ├── __init__.py
-│   ├── config.py                # Pydantic tabanlı config.yaml doğrulayıcı
-│   ├── database.py              # SQLite WAL bağlantı, şema göçleri, konum mirası ve CRUD/checkpoint katmanı
-│   ├── models.py                # RPC, Gemini Structured Output (Vision, Judge) ve PlanDocument modelleri
-│   ├── safety.py                # Sert RPC allowlist, tarih/tekil etkinlik yasağı ve albüm uygunluk denetçisi
-│   ├── gphotos_rpc.py           # Sayfa içi batchexecute RPC istemcisi (EzkLib arama dahil) + bisection izolasyonu
+│   ├── config.py                # Pydantic tabanlı config.yaml yükleyici ve doğrulayıcı
+│   ├── database.py              # SQLite WAL bağlantısı, şema güncellemeleri, konum tamamlama ve checkpoint katmanı
+│   ├── models.py                # RPC, Structured Output (Vision, Judge) ve PlanDocument şemaları
+│   ├── safety.py                # RPC allowlist, tarih/tekil etkinlik yasağı ve albüm uygunluk kontrolleri
+│   ├── gphotos_rpc.py           # Sayfa içi batchexecute RPC istemcisi (EzkLib dahil) + bisection hata izolasyonu
 │   ├── contact_sheet.py         # =w512-h512-no URL, dHash burst, Laplacian keskinlik, UI düzlük, A1..C3 & R1..R3
-│   ├── auth_and_scraper.py      # Faz 1: Kalıcı Chrome/CDP oturumu, modified_ts_ms delta senkronu, scan --resume
-│   ├── vision_analyzer.py       # Faz 2: Sıfır-token kalkanı 2.0, albüm zenginleştirme, VLM + fallback yönlendirici
-│   ├── cluster_planner.py       # Faz 3: ABTT+CSLS, Gemma 4 hakem, HDBSCAN/Agglomerative, cohesion guard, smoothing
-│   ├── preview_report.py        # Faz 3b: Çevrimdışı etkileşimli HTML Önizleme 2.0 (plan_preview.html)
-│   ├── album_auditor.py         # Çevrimdışı mevcut albüm denetimi & parçalanma (sprawl) YAML önericisi
-│   └── executor.py              # Faz 4: --execute kilitli, uygunluk korumalı, checkpoint destekli yürütücü
-├── tests/                       # Çevrimdışı pytest test paketi (75 test, 13 dosya)
+│   ├── auth_and_scraper.py      # Faz 1: Kalıcı Chrome/CDP oturumu, delta senkron, scan --resume
+│   ├── vision_analyzer.py       # Faz 2: Yerel ön filtreler, albüm profilleme, VLM + fallback yönlendirici
+│   ├── cluster_planner.py       # Faz 3: ABTT+CSLS, Gemma 4 doğrulama, HDBSCAN/Agglomerative, cohesion guard
+│   ├── preview_report.py        # Faz 3b: Çevrimdışı interaktif HTML önizleme (plan_preview.html)
+│   ├── album_auditor.py         # Çevrimdışı albüm denetimi ve config.yaml birleştirme önerisi
+│   └── executor.py              # Faz 4: --execute kilitli, allowlist korumalı, checkpoint destekli yürütücü
+├── tests/                       # Çevrimdışı pytest test paketi (80 test, 14 dosya)
 │   ├── test_safety.py
 │   ├── test_rpc_parser.py
 │   ├── test_database_and_burst.py
@@ -155,13 +155,13 @@ Google-Photos-AI-Organizer/
 │   └── test_i18n_and_public_packaging.py
 └── data/                        # Yerel çalışma verileri (.gitignore'da)
     ├── organizer.db             # SQLite WAL durum veritabanı
-    ├── plan.json                # Faz 3'te üretilen onaylanacak aksiyon planı
-    ├── plan_preview.html        # Etkileşimli Önizleme 2.0 galerisi
+    ├── plan.json                # Faz 3'te üretilen dry-run aksiyon planı
+    ├── plan_preview.html        # İnteraktif HTML önizleme
     ├── logs/                    # Faz 4 çalışma günlükleri (execute_*.log)
     ├── .browser_profile/        # Patchright kalıcı Chrome profili
     └── .cache/
-        ├── thumbnails/          # =w512-h512-no fotoğraf thumbnail önbelleği
-        ├── album_samples/       # Mevcut albümlerin 5'er örnek thumbnail'i
+        ├── thumbnails/          # =w512-h512-no fotoğraf thumbnail cache'i
+        ├── album_samples/       # Mevcut albümlerden 5'er örnek thumbnail
         └── contact_sheets/      # Geçici A1..C3 ve R1..R3 analiz ızgaraları
 ```
 
@@ -169,27 +169,27 @@ Google-Photos-AI-Organizer/
 
 ## SQLite WAL Veritabanı Şeması
 
-`data/organizer.db` veritabanı `PRAGMA journal_mode=WAL;` ile çalışır ve otomatik şema göçleriyle güncel tutulan 6 tablodan oluşur:
+`data/organizer.db` veritabanı `PRAGMA journal_mode=WAL;` ile çalışır ve otomatik şema güncellemeleriyle yönetilen 6 tablo içerir:
 
-* **`albums`**: Mevcut ve araç tarafından oluşturulan albümler (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Başlık değiştiğinde `centroid_blob` sıfırlanır.
-* **`album_photos`**: Tüm albümlerdeki öğelerin `dedup_key` indeksi ve yaşayan tematik albümler için albüm başına seçilen en fazla 5 örnek (`is_sample`, `sample_thumb_path`).
+* **`albums`**: Kişisel ve paylaşılan albümler (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Başlık değiştiğinde `centroid_blob` sıfırlanır.
+* **`album_photos`**: Tüm albümlerdeki öğelerin `dedup_key` indeksi ve aktif tematik albümler için seçilen en fazla 5 örnek (`is_sample`, `sample_thumb_path`).
 * **`photos`**: Taranan kütüphane öğeleri (`media_key` ve `dedup_key` ayrı sütunlarda; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `geo_lat`, `geo_lon`, `res_width`, `res_height`, `in_existing_album`, `server_noise_hint`, `status`). Yeniden taramalarda `analyzed` / `planned` / `organized` durumları korunur.
 * **`vision_analyses`**: Faz 2 görsel analiz çıktıları (`visual_summary`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `model_used`).
-* **`plan_actions`**: Faz 3'ün ürettiği ve Faz 4'ün adım adım `completed` / `failed` olarak işaretlediği aksiyon ve çalışma geçmişi kayıtları (`plan_run_id`, `executed_at`).
+* **`plan_actions`**: Faz 3'te üretilen ve Faz 4'te adım adım `completed` / `failed` olarak işaretlenen işlem ve geçmiş kayıtları (`plan_run_id`, `executed_at`).
 * **`scan_state`**: Son tarama/senkronizasyon zamanı ve kaldığı yerden devam eden `library_scan_cursor:<source>` imleci.
 
-> **Neden hem `media_key` hem `dedup_key`?** Google Fotoğraflar'da aynı fotoğrafın ana kütüphanedeki `media_key` değeri ile bir albüm içindeki `album_item_media_key` değeri farklıdır; iki tarafı birbirine bağlayan tekil kimlik `dedup_key`'dir. Albüme ekleme (`E1Cajb`) çağrısı ise kütüphane `media_key`'ini bekler.
+> **Neden hem `media_key` hem `dedup_key`?** Google Fotoğraflar'da aynı fotoğrafın ana kütüphanedeki `media_key` değeri ile bir albüm içindeki `album_item_media_key` değeri farklıdır; iki tarafı eşleştiren ortak kimlik `dedup_key`'dir. Albüme ekleme (`E1Cajb`) RPC çağrısı ise ana kütüphane `media_key` değerini bekler.
 
 ---
 
-## Kurulum ve API Anahtarı Güvenliği
+## Kurulum ve API Anahtarı
 
-### 1. Sistem Gereksinimleri
+### 1. Gereksinimler
 * **Python 3.11+** (**Python 3.13** önerilir)
 * **Google Chrome** (masaüstü sürümü)
 * **Ücretsiz Gemini API Anahtarı** (Google AI Studio)
 
-### 2. Sanal Ortam ve Paketler
+### 2. Sanal Ortam ve Bağımlılıklar
 
 #### Windows (PowerShell)
 ```powershell
@@ -198,7 +198,7 @@ python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
 Copy-Item .env.example .env
 ```
-> İpucu: Windows'ta ortamı her seferinde aktive etmemek için tüm komutları doğrudan `.\gphotos.cmd ...` ile çalıştırabilirsiniz.
+> Not: Windows'ta her seferinde `.venv` aktive etmeden komutları doğrudan `.\gphotos.cmd ...` ile çalıştırabilirsiniz.
 
 #### macOS / Linux (Bash / Zsh)
 ```bash
@@ -208,13 +208,13 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 cp .env.example .env
 ```
-> macOS/Linux'ta `.\gphotos.cmd` yerine sanal ortam aktifken `python main.py ...` komutunu kullanın.
+> macOS/Linux'ta `.\gphotos.cmd` yerine sanal ortam aktifken `python main.py ...` kullanın.
 
 ### 3. Gemini API Anahtarı (`.env`)
 
 * Anahtarınızı **kesinlikle `.env.example` dosyasına yazmayın veya commit etmeyin**; uygulama anahtarı `.gitignore` altındaki **`.env`** dosyasından (veya `~/.env`) okur.
-* Ücretsiz katmanlı (faturalandırmaya bağlı olmayan) bir anahtarı Google AI Studio'dan alın: `https://aistudio.google.com/apikey`
-* Anahtarı ekrana yazdırmadan güvenli biçimde `.env` dosyasına kaydetmek için:
+* Faturalandırmaya bağlı olmayan ücretsiz bir anahtarı Google AI Studio'dan oluşturun: `https://aistudio.google.com/apikey`
+* Anahtarı terminal geçmişine düşürmeden `.env` dosyasına eklemek için:
 
 **Windows (PowerShell):**
 ```powershell
@@ -230,59 +230,59 @@ read -rsp "GEMINI_API_KEY (gizli): " key && echo && printf "GEMINI_API_KEY=%s\n"
 
 ---
 
-## CLI Komut Referansı
+## CLI Komutları
 
 | Komut | Açıklama | Önemli Seçenekler |
 | :--- | :--- | :--- |
-| `init-login` | Görünür Chrome penceresinde Google Fotoğraflar oturumunu bir kez açar ve `WIZ_global_data` tokenlarını doğrular. | `--cdp`, `--cdp-url`, `--config` |
-| `sync-albums` | Kütüphaneyi taramadan yalnızca mevcut albümleri delta kontrollü senkronize eder, silinen/değişen başlıkları ve tematik uygunluğu günceller. | `--force-full`, `--config` |
-| `audit-albums` | Yerel DB'deki albümleri çevrimdışı denetler; dondurulan albümleri, gürültü hedeflerini ve örtüşen/parçalanmış albüm gruplarını raporlar. | `--config` |
-| `scan` | Faz 1: Mevcut albümleri delta senkronize eder, kütüphaneyi RPC ile tarar, `EzkLib` sunucu gürültü ipuçlarını çeker, `=w512-h512-no` thumbnail + konum mirası + dHash burst çıkarır. | `--limit / -n` (vars. 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
-| `analyze` | Faz 2: Sıfır-token kalkanı 2.0 + albüm zenginleştirme + kronolojik contact-sheet ve tekil doğrulamayla görselleri analiz eder. | `--limit / -n`, `--batch-size` (vars. 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
-| `plan` | Faz 3: ABTT+CSLS, Gemma 4 hakem, `Agglomerative`/`HDBSCAN`, cohesion guard ve oturum tutarlılığı ile `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
-| `preview` | Mevcut `plan.json` dosyasından çevrimdışı etkileşimli Önizleme 2.0 galerisini (`plan_preview.html`) üretir veya tarayıcıda açar. | `--plan`, `--output / -o`, `--open`, `--config` |
-| `execute` | Faz 4: `plan.json` aksiyonlarını önizler veya `--execute` verildiğinde Google Fotoğraflar'da uygular. | `--plan`, `--execute`, `--limit-actions` |
-| `status` | Yaşayan/dondurulan albüm sayıları, tarama imleci durumu, boru hattı metrikleri ve son plan geçmişini özetler. | `--config` |
+| `init-login` | Görünür Chrome penceresinde Google Fotoğraflar oturumunu açar ve `WIZ_global_data` tokenlarını doğrular. | `--cdp`, `--cdp-url`, `--config` |
+| `sync-albums` | Kütüphaneyi taramadan yalnızca mevcut albümleri delta kontrollü senkronize eder, başlık değişimlerini ve tematik uygunluğu günceller. | `--force-full`, `--config` |
+| `audit-albums` | Yerel DB'deki albümleri çevrimdışı denetler; dondurulmuş albümleri, gürültü hedeflerini ve örtüşen albüm gruplarını raporlar. | `--config` |
+| `scan` | Faz 1: Albümleri delta senkronize eder, kütüphaneyi tarar, `EzkLib` sunucu gürültü ipuçlarını çeker, `=w512-h512-no` thumbnail + konum tamamlama + dHash burst çıkarır. | `--limit / -n` (vars. 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `analyze` | Faz 2: Yerel ön filtreler + albüm profilleme + kronolojik contact-sheet ve tekil doğrulamayla görselleri analiz eder. | `--limit / -n`, `--batch-size` (vars. 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
+| `plan` | Faz 3: ABTT+CSLS, Gemma 4 doğrulama, `Agglomerative`/`HDBSCAN`, cohesion guard ve oturum düzeltmesiyle `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
+| `preview` | Mevcut `plan.json` dosyasından çevrimdışı interaktif HTML önizlemeyi (`plan_preview.html`) üretir veya tarayıcıda açar. | `--plan`, `--output / -o`, `--open`, `--config` |
+| `execute` | Faz 4: `plan.json` işlemlerini önizler veya `--execute` verildiğinde Google Fotoğraflar'da uygular. | `--plan`, `--execute`, `--limit-actions` |
+| `status` | Albüm indeksi, tarama imleci durumu, pipeline metrikleri ve son plan geçmişini özetler. | `--config` |
 
-### Örnek Uçtan Uca Çalıştırma Akışı
+### Örnek Çalıştırma Akışı
 
 ```powershell
 # 0. İlk oturum (tek seferlik)
 .\gphotos.cmd init-login
 
-# 0.5 (Önerilen) Mevcut albümleri senkronize et ve parçalanmış/dondurulmuş albümleri denetle
+# 0.5 (Önerilen) Mevcut albümleri senkronize et ve örtüşen/dondurulmuş albümleri denetle
 .\gphotos.cmd sync-albums
 .\gphotos.cmd audit-albums
 
 # 1. Sıradaki 200 yeni fotoğrafı kaldığı sayfadan tara
 .\gphotos.cmd scan --limit 200 --resume
 
-# 2. Sıfır-token ön filtreler + Gemini Vision / Gemma 4 fallback ile görselleri analiz et
+# 2. Yerel ön filtreler + Gemini Vision / Gemma 4 fallback ile görselleri analiz et
 .\gphotos.cmd analyze
 
-# 3. Kümeleme + ABTT/CSLS + Hakem + Cohesion Guard + Oturum Tutarlılığı ile Dry-Run plan üret
+# 3. Kümeleme + ABTT/CSLS + LLM Doğrulama + Cohesion Guard ile Dry-Run plan üret
 .\gphotos.cmd plan
-# Alternatif olarak yoğunluk tabanlı HDBSCAN ile plan üretmek için:
+# Yoğunluk tabanlı HDBSCAN ile plan üretmek için:
 .\gphotos.cmd plan --cluster-algo hdbscan
 
-# 3.5 Etkileşimli Önizleme 2.0 galerisini aç (kart/grup taşı, başlık düzenle, güncel plan.json indir)
+# 3.5 İnteraktif HTML önizlemeyi aç (kart/grup taşı, başlık düzenle, güncel plan.json indir)
 .\gphotos.cmd preview --open
 
-# 4. Önce plan önizlemesini gör, onaylıyorsan --execute ile uygula
+# 4. Önce dry-run özetini kontrol et, onaylıyorsan --execute ile uygula
 .\gphotos.cmd execute
 .\gphotos.cmd execute --execute
 
-# Anlık durum ve plan geçmişi kontrolü
+# Durum ve plan geçmişi kontrolü
 .\gphotos.cmd status
 ```
 
 ---
 
-## Mevcut Albüm Denetimi ve Çatı Birleştirme (`audit-albums`)
+## Albüm Denetimi ve Birleştirme (`audit-albums`)
 
-Birçok Google Fotoğraflar kütüphanesinde aynı tema için zamanla birden fazla albüm açılmış olur (ör. `"Viyana Seçmeler"` ve `"viyana vlog"`, ya da `"Bosna Hersek Gezisi"` ve `"Bosnia🇧🇦"`).
+Birçok Google Fotoğraflar kütüphanesinde aynı konu için zamanla birden fazla albüm birikmiş olur (ör. `"Viyana Seçmeler"` ve `"viyana vlog"`, ya da `"Bosna Hersek Gezisi"` ve `"Bosnia🇧🇦"`).
 
-`audit-albums` komutu API anahtarı veya tarayıcı açmadan yerel SQLite veritabanınızı tarar; dondurulan albümleri nedenleriyle listeler, başlık ve ABTT vektör örtüşmesine göre parçalanmış albüm gruplarını bulur ve [config.yaml](config.yaml) dosyanıza ekleyebileceğiniz hazır bir YAML bloğu önerir:
+`audit-albums` komutu API anahtarı veya tarayıcı açmadan yerel SQLite veritabanınızı okur; dondurulmuş albümleri nedenleriyle listeler, başlık ve ABTT vektör örtüşmesine göre benzer albüm gruplarını bulur ve [config.yaml](config.yaml) dosyanıza ekleyebileceğiniz hazır bir YAML bloğu önerir:
 
 ```yaml
 albums:
@@ -293,7 +293,7 @@ albums:
 ```
 
 * `blocklist_existing_albums`: Eski/ikincil albüme doğrudan yeni fotoğraf eklenmesini durdurur.
-* `canonical_album_map`: Vision veya kümeleme aşamasında ikincil başlığa yönelen tüm kareleri otomatik olarak ana çatı albüme (`"Viyana Seçmeler"`) birleştirir.
+* `canonical_album_map`: Vision veya kümeleme aşamasında ikincil başlığa eşleşen tüm kareleri otomatik olarak ana albüme (`"Viyana Seçmeler"`) yönlendirir.
 
 ---
 
@@ -312,7 +312,7 @@ Tüm davranış eşikleri [config.yaml](config.yaml) üzerinden kod değiştirme
   - `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`.
   - `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
 * **`vision`**:
-  - `language: "tr"` (`"tr"` | `"en"`, üretilen albüm başlıkları, gürültü albümleri ve LLM sistem talimatlarının dili).
+  - `language: "tr"` (`"tr"` | `"en"`, üretilen albüm başlıkları, gürültü albümleri ve LLM talimatlarının dili).
   - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`.
   - `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`.
   - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`.
@@ -329,11 +329,11 @@ Tüm davranış eşikleri [config.yaml](config.yaml) üzerinden kod değiştirme
 
 ---
 
-## Güvenlik Kuralları ve Korumalar
+## Güvenlik Kuralları
 
 Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zorunlu tutulur:
 
-### 1. Sıkı RPC İzin Listesi (Allowlist)
+### 1. Sıkı RPC Allowlist
 
 | Kategori | RPC ID | Durum |
 | :--- | :--- | :--- |
@@ -342,10 +342,10 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 | Paylaşılan Albüm Yazma | `laUYf` | Varsayılan olarak **kapalı** (`allow_shared_album_writes: false`) |
 | Yıkıcı / Değiştirici | `XwAOJf` (Çöp), `ycV3Nd` / `LjmOue` (Albümden çıkar), `w7TP3c` (Arşiv), `StLnCe` / `Pp2Xxe` (Kilitli klasör), `EtUHOe`, `DaSgWe`, `Ftfh0`, `AQNOFd` | **Kalıcı olarak engelli (`SafetyViolationError`)** |
 
-### 2. Tarih/Etkinlik Yasağı & Mevcut Albüm Uygunluk Koruması
+### 2. Tarih/Etkinlik Yasağı & Albüm Uygunluk Koruması
 
-* `validate_thematic_album_title`: Türkçe ve İngilizce ay isimleri (`Ocak..Aralık`, `January..December`), yıllar (`1990–2039`), sayısal tarihler (`14.05.2024`, `2025-07`), çeyrek yıl (`Q2 2025`), dönemsel ifadeler (`Yaz 2024`, `Geçen Yıl`, `Bahar Anıları`) ve kutlama istisnaları dışındaki tekil etkinlik günü/haftası başlıkları (`... Günü`, `... Haftası`, `... Hafta Sonu`, `Summer Day`, `Weekend Trip`) hem planlama hem uygulama aşamasında engellenir.
-* `is_existing_album_eligible` + Faz 4 `SafetyViolationError` kilidi: Dondurulmuş (`is_thematic_eligible = 0`), dar zaman aralıklı eski etkinlik (`exclude_narrow_event_albums`) veya `blocklist_existing_albums` içindeki mevcut albümlere eski bir `plan.json` ile dahi yazma girişimi uygulama aşamasında durdurulur.
+* `validate_thematic_album_title`: Türkçe ve İngilizce ay isimleri (`Ocak..Aralık`, `January..December`), yıllar (`1990–2039`), sayısal tarihler (`14.05.2024`, `2025-07`), çeyrek yıl (`Q2 2025`), dönemsel ifadeler (`Yaz 2024`, `Geçen Yıl`, `Bahar Anıları`) ve kutlama istisnaları dışındaki tekil gün/hafta başlıkları (`... Günü`, `... Haftası`, `... Hafta Sonu`, `Summer Day`, `Weekend Trip`) hem planlama hem uygulama aşamasında reddedilir.
+* `is_existing_album_eligible` + Faz 4 `SafetyViolationError` kontrolü: Dondurulmuş (`is_thematic_eligible = 0`), dar zaman aralıklı eski etkinlik (`exclude_narrow_event_albums`) veya `blocklist_existing_albums` içindeki mevcut albümlere eski bir `plan.json` üzerinden dahi yazma girişimi uygulama aşamasında durdurulur.
 
 ---
 
@@ -353,7 +353,7 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **78 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **80 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
@@ -361,11 +361,11 @@ Projedeki tüm fazları kapsayan **78 birim ve entegrasyon testi** (`pytest`) Go
 
 ### Sık Karşılaşılan Durumlar
 
-* **`python main.py ...` çalıştırıldığında `ModuleNotFoundError: No module named 'typer'`:** Global Python yerine sanal ortamı veya Windows'ta `.\gphotos.cmd` sarmalayıcısını kullanın (`.\gphotos.cmd status`).
+* **`python main.py ...` çalıştırıldığında `ModuleNotFoundError: No module named 'typer'`:** Global Python yerine sanal ortamı veya Windows'ta `.\gphotos.cmd` kısayolunu kullanın (`.\gphotos.cmd status`).
 * **Google giriş ekranında "Bu tarayıcı veya uygulama güvenli olmayabilir" uyarısı:** `.\gphotos.cmd init-login --cdp` ile otomasyon bayrağı olmadan doğrudan masaüstü Chrome üzerinden bağlanın.
-* **Gemini `402 RESOURCE_EXHAUSTED (Your prepayment credits are depleted)`:** Kullandığınız API anahtarı bakiyesi tükenmiş ön ödemeli bir Google Cloud/AI Studio projesine bağlıdır. Ücretsiz katman (Free Tier) kotası kullanmak için Google AI Studio'da faturalandırma bağlı olmayan yeni bir projeden API anahtarı oluşturup `.env` dosyasına kaydedin.
-* **Ücretsiz Katman RPM/RPD Sınırına Takılma:** Görsel analiz birincil modelde günlük 429 kotasına ulaşırsa otomatik `vision.fallback_model` (`gemma-4-31b-it`) devralır; embedding ve hakem çağrıları ise HTTP 429 `retryDelay` süresini otomatik bekler. İsterseniz `config.yaml` içinde `vision.request_delay_sec` değerini (ör. `2.0` veya `4.0`) artırarak istekler arasına sabit bekleme ekleyebilirsiniz.
-* **Plan Önizlemede Hedef Albümü Beğenmediniz veya İnceleme Karesi Kaldı:** `.\gphotos.cmd preview --open` ile açılan galeriden ilgili kartların hedef albümünü değiştirin, yeni albüm adını düzenleyin, istemediklerinizin işaretini kaldırıp **"Güncel plan.json İndir"** butonuna basın ve indirilen dosyayı `data/plan.json` üzerine kaydederek `.\gphotos.cmd execute --execute` çalıştırın.
+* **Gemini `402 RESOURCE_EXHAUSTED (Your prepayment credits are depleted)`:** Kullandığınız API anahtarı bakiyesi tükenmiş ön ödemeli bir Google Cloud/AI Studio projesine bağlıdır. Free Tier kotasını kullanmak için Google AI Studio'da faturalandırma bağlı olmayan yeni bir projeden API anahtarı oluşturup `.env` dosyasına kaydedin.
+* **Free Tier RPM/RPD Sınırına Takılma:** Görsel analiz birincil modelde günlük 429 kotasına ulaşırsa otomatik `vision.fallback_model` (`gemma-4-31b-it`) devralır; embedding ve doğrulama çağrıları ise HTTP 429 `retryDelay` süresini otomatik bekler. İsterseniz `config.yaml` içinde `vision.request_delay_sec` değerini (ör. `2.0` veya `4.0`) artırarak istekler arasına sabit bekleme ekleyebilirsiniz.
+* **Plan Önizlemede Hedef Albümü Beğenmediniz veya İnceleme Karesi Kaldı:** `.\gphotos.cmd preview --open` ile açılan arayüzden ilgili kartların hedef albümünü değiştirin, yeni albüm adını düzenleyin, istemediklerinizin işaretini kaldırıp **"Güncel plan.json İndir"** butonuna basın ve indirilen dosyayı `data/plan.json` üzerine kaydederek `.\gphotos.cmd execute --execute` çalıştırın.
 
 ---
 

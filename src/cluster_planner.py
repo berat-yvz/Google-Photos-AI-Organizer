@@ -531,7 +531,7 @@ class GeminiPlannerService:
             prompt=prompt,
             system_instruction=sys_inst,
             response_schema=ClusterNamingResponse,
-            quota_label="İsimlendirme LLM",
+            quota_label="Albüm İsimlendirme",
         )
         return {p.cluster_id: p.album_title for p in parsed.proposals}
 
@@ -559,7 +559,7 @@ class GeminiPlannerService:
             console=console,
         ) as progress:
             task_id = progress.add_task(
-                "Sınırda eşleşmeler LLM Hakemi ile doğrulanıyor...",
+                "Sınırda eşleşmeler LLM ile doğrulanıyor...",
                 total=len(pairs),
             )
             for idx in range(0, len(pairs), effective_batch):
@@ -874,7 +874,7 @@ def run_plan(
                     console=console,
                 ) as progress:
                     task_id = progress.add_task(
-                        "Mevcut albüm centroid'leri hesaplanıyor...",
+                        "Mevcut albüm vektörleri (centroid) hesaplanıyor...",
                         total=len(albums_needing_embed),
                     )
                     for group in album_groups:
@@ -1452,7 +1452,7 @@ def run_plan(
                                     action_type="add_to_existing",
                                     target_album_title=target_existing_title,
                                     target_album_key=canonical_existing_key,
-                                    reason=f"Kanonik çatı albüm eşlemesi ({len(members)} öğe)",
+                                    reason=f"Canonical albüm eşlemesi ({len(members)} öğe)",
                                 )
                             )
                         continue
@@ -1466,7 +1466,7 @@ def run_plan(
                                 action_type="create_and_add",
                                 target_album_title=final_title,
                                 target_album_key=None,
-                                reason=f"Yeni çatı albüm ({len(members)} öğe)",
+                                reason=f"Yeni tematik albüm ({len(members)} öğe)",
                             )
                         )
 
@@ -1541,21 +1541,21 @@ def _render_plan_tables(
     if planner_meta is not None:
         abtt_label = "[green]Açık (ABTT + CSLS)[/green]" if planner_meta["abtt_active"] else "[yellow]Kapalı (Ham Kosinüs)[/yellow]"
         console.print(
-            f"[cyan]Eşleştirme Motoru:[/cyan] {abtt_label} | "
-            f"[cyan]Sınırda Hakem (Judge):[/cyan] {planner_meta['judge_total']} incelendi "
+            f"[cyan]Eşleştirme:[/cyan] {abtt_label} | "
+            f"[cyan]LLM Doğrulama:[/cyan] {planner_meta['judge_total']} incelendi "
             f"([green]{planner_meta['judge_approved']} onay[/green], [red]{planner_meta['judge_rejected']} ret[/red]) | "
-            f"[cyan]Oturum Tutarlılığı (Smoothing):[/cyan] {planner_meta.get('session_smoothed', 0)} kare kurtarıldı"
+            f"[cyan]Oturum Düzeltmesi:[/cyan] {planner_meta.get('session_smoothed', 0)} kare eklendi"
         )
     counts = Counter(a.action_type for a in doc.actions)
-    summary_table = Table(title=f"Faz 3 Dry-Run Aksiyon Planı ({doc.plan_run_id})")
+    summary_table = Table(title=f"Faz 3 — Plan Özeti (Dry-Run · {doc.plan_run_id})")
     summary_table.add_column("Aksiyon Türü", style="cyan")
     summary_table.add_column("Fotoğraf Sayısı", style="bold green", justify="right")
     summary_table.add_row("Mevcut Albüme Ekleme (add_to_existing)", str(counts.get("add_to_existing", 0)))
-    summary_table.add_row("Yeni Çatı Albüm Oluşturma (create_and_add)", str(counts.get("create_and_add", 0)))
-    summary_table.add_row("Teknik Gürültü Albümü (noise_album)", str(counts.get("noise_album", 0)))
-    summary_table.add_row("İncelemeye Ayrılan (unassigned_review)", str(counts.get("unassigned_review", 0)))
+    summary_table.add_row("Yeni Albüm Oluşturma (create_and_add)", str(counts.get("create_and_add", 0)))
+    summary_table.add_row("Yardımcı / Gürültü Albümü (noise_album)", str(counts.get("noise_album", 0)))
+    summary_table.add_row("Manuel İnceleme (unassigned_review)", str(counts.get("unassigned_review", 0)))
     summary_table.add_row("Atlanan (skip)", str(counts.get("skip", 0)))
-    summary_table.add_row("Toplam Planlanan", str(doc.total_photos))
+    summary_table.add_row("Toplam", str(doc.total_photos))
     console.print(summary_table)
 
     album_groups: dict[tuple[str, str], int] = Counter()
@@ -1573,7 +1573,7 @@ def _render_plan_tables(
         console.print(alb_table)
 
     if doc.unassigned_review:
-        rev_table = Table(title="Eşik Altı Ayrılan Kümeler (unassigned_review)")
+        rev_table = Table(title="Eşik Altı Kümeler (unassigned_review)")
         rev_table.add_column("Küme", style="yellow")
         rev_table.add_column("Önerilen Konu", style="cyan")
         rev_table.add_column("Adet", justify="right")
@@ -1589,6 +1589,6 @@ def _render_plan_tables(
             )
         console.print(rev_table)
 
-    console.print(f"[bold green]Plan kaydedildi (Dry-Run, tarayıcıda değişiklik yapılmadı):[/bold green] {plan_path}")
+    console.print(f"[bold green]Plan kaydedildi (Dry-Run — Google Fotoğraflar'da değişiklik yapılmadı):[/bold green] {plan_path}")
     if preview_path is not None:
-        console.print(f"[bold cyan]Görsel Önizleme (HTML):[/bold cyan] {preview_path}")
+        console.print(f"[bold cyan]HTML Önizleme:[/bold cyan] {preview_path}")

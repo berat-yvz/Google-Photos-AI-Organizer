@@ -164,7 +164,7 @@ async def open_browser_session(
                         raise RuntimeError(f"CDP Chrome bağlantısı kurulamadı: {target_cdp}")
 
                 if not browser.contexts:
-                    raise RuntimeError("CDP tarayıcısında açık bağlam bulunamadı.")
+                    raise RuntimeError("CDP tarayıcısında açık oturum (context) bulunamadı.")
                 context = browser.contexts[0]
                 page = context.pages[0] if context.pages else await context.new_page()
             else:
@@ -200,7 +200,7 @@ async def run_init_login(
     cdp_url: str | None = None,
 ) -> None:
     """Open visible Chrome so the user can sign in once and persist session cookies."""
-    console.print("[bold cyan]Google Fotoğraflar kalıcı tarayıcı oturumu başlatılıyor...[/bold cyan]")
+    console.print("[bold cyan]Chrome oturumu başlatılıyor...[/bold cyan]")
     async with open_browser_session(
         config,
         force_headed=True,
@@ -252,7 +252,7 @@ async def run_init_login(
 
         gdata = await rpc.extract_wiz_global_data(force_refresh=True)
         console.print(
-            f"[bold green]Oturum başarıyla doğrulandı ve kaydedildi![/bold green] "
+            f"[bold green]Oturum doğrulandı ve kaydedildi.[/bold green] "
             f"Hesap: [yellow]{gdata.account or 'Doğrulandı'}[/yellow]"
         )
 
@@ -433,20 +433,20 @@ async def run_sync_albums(
         "frozen_titles": [title for title, _ in frozen_albums],
     }
 
-    table = Table(title="Albüm Senkronizasyonu Özeti (RPC İndeksleyici)")
+    table = Table(title="Albüm Senkronizasyon Özeti")
     table.add_column("Metrik", style="cyan")
     table.add_column("Değer", style="bold green", justify="right")
     table.add_row("Senkronize Edilen Albüm", str(summary["albums_synced"]))
-    table.add_row("Değişmediği İçin Atlanan Albüm (Delta)", str(summary["albums_delta_skipped"]))
-    table.add_row("Yaşayan Tematik Albüm (Hedef Adayı)", str(summary["eligible_owned_albums"]))
-    table.add_row("Dondurulan / Hariç Tutulan Albüm (Salt-Okunur)", str(summary["frozen_owned_albums"]))
+    table.add_row("Değişmeyen / Atlanan (Delta)", str(summary["albums_delta_skipped"]))
+    table.add_row("Aktif Tematik Albüm (Hedef)", str(summary["eligible_owned_albums"]))
+    table.add_row("Dondurulmuş / Salt-Okunur Albüm", str(summary["frozen_owned_albums"]))
     table.add_row("Paylaşılan Albüm (Salt-Okunur)", str(summary["shared_albums"]))
-    table.add_row("Albümlerdeki Benzersiz Fotoğraf (dedup_key)", str(summary["albumed_dedup_keys"]))
-    table.add_row("Önbelleğe Alınan Albüm Örneği", str(summary["album_samples_cached"]))
+    table.add_row("Albümlerdeki Benzersiz Öğe (dedup_key)", str(summary["albumed_dedup_keys"]))
+    table.add_row("Önbellekteki Albüm Örneği", str(summary["album_samples_cached"]))
     console.print(table)
 
     if frozen_albums:
-        console.print("[yellow]Dondurulan (tarihli/engelli, yazma hedefi olmayan) sahip olunan albümler:[/yellow]")
+        console.print("[yellow]Dondurulmuş (salt-okunur) kişisel albümler:[/yellow]")
         for title, count in frozen_albums:
             console.print(f"  - {title} ({count} öğe)")
 
@@ -669,23 +669,23 @@ async def run_scan(
         "saved_cursor": saved_cursor,
     }
 
-    table = Table(title="Faz 1 Tarama Özeti (RPC İndeksleyici)")
+    table = Table(title="Faz 1 — Tarama Özeti")
     table.add_column("Metrik", style="cyan")
     table.add_column("Değer", style="bold green", justify="right")
     table.add_row("Senkronize Edilen Albüm", str(summary["albums_synced"]))
-    table.add_row("Değişmediği İçin Atlanan Albüm (Delta)", str(summary["albums_delta_skipped"]))
-    table.add_row("Albümlerdeki Benzersiz Fotoğraf (dedup_key)", str(summary["albumed_dedup_keys"]))
-    table.add_row("Önbelleğe Alınan Albüm Örneği", str(summary["album_samples_cached"]))
+    table.add_row("Değişmeyen / Atlanan (Delta)", str(summary["albums_delta_skipped"]))
+    table.add_row("Albümlerdeki Benzersiz Öğe (dedup_key)", str(summary["albumed_dedup_keys"]))
+    table.add_row("Önbellekteki Albüm Örneği", str(summary["album_samples_cached"]))
     table.add_row("İncelenen Kütüphane Öğesi", str(summary["inspected"]))
     table.add_row("Önceden İşlenmiş (Atlanan)", str(summary["skipped_already_processed"]))
     table.add_row("Albümde Olduğu İçin Atlanan", str(summary["skipped_in_album"]))
-    table.add_row("Sahiplenilmemiş (Atlanan)", str(summary["skipped_non_owned"]))
+    table.add_row("Başkasına Ait (Atlanan)", str(summary["skipped_non_owned"]))
     table.add_row("Analiz Kuyruğuna Alınan (pending)", str(summary["queued"]))
     table.add_row(
-        f"İndirilen/Önbellekli Thumbnail (={config.browser.thumbnail_size_param})",
+        f"Önbellekteki Thumbnail (={config.browser.thumbnail_size_param})",
         str(summary["thumbnails_cached"]),
     )
-    table.add_row("Tespit Edilen Seri Çekim (Burst) Kopyası", str(summary["burst_duplicates"]))
-    table.add_row("Konum Mirası ile Zenginleştirilen", str(summary["geo_propagated"]))
+    table.add_row("Seri Çekim (Burst) Kopyası", str(summary["burst_duplicates"]))
+    table.add_row("Komşu Karelerden Konum Tamamlanan", str(summary["geo_propagated"]))
     console.print(table)
     return summary

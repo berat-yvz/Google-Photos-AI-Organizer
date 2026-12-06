@@ -688,7 +688,7 @@ def _enrich_existing_albums(
         TextColumn("{task.completed}/{task.total}"),
         console=console,
     ) as progress:
-        task_id = progress.add_task("Mevcut albüm profilleri zenginleştiriliyor...", total=len(albums_with_samples))
+        task_id = progress.add_task("Mevcut albüm profilleri hazırlanıyor...", total=len(albums_with_samples))
         for batch_idx in range(0, len(albums_with_samples), 3):
             chunk = albums_with_samples[batch_idx : batch_idx + 3]
             sheet_path = sheets_dir / f"album_enrich_{batch_idx // 3 + 1}.jpg"
@@ -857,7 +857,7 @@ def run_analyze(
                 console=console,
             ) as progress:
                 task_id = progress.add_task(
-                    f"Gemini Vision analizi ({effective_mode})...",
+                    f"Görsel analiz ({effective_mode})...",
                     total=len(vision_queue),
                 )
 
@@ -962,17 +962,17 @@ def run_analyze(
         )
         stats_summary["burst_inherited"] += inherited_after
 
-    table = Table(title="Faz 2 Görsel Analiz Özeti (Gemini Vision)")
+    table = Table(title="Faz 2 — Görsel Analiz Özeti")
     table.add_column("Metrik", style="cyan")
     table.add_column("Değer", style="bold green", justify="right")
-    table.add_row("Zenginleştirilen Mevcut Albüm", str(stats_summary["enriched_albums"]))
-    table.add_row("Sıfır-Token Ön Filtre (Sunucu İndeksi)", str(stats_summary["prefiltered_server_index"]))
-    table.add_row("Sıfır-Token Ön Filtre (Screenshot Dosya)", str(stats_summary["prefiltered_screenshots"]))
-    table.add_row("Sıfır-Token Ön Filtre (Ekran Oranı/UI)", str(stats_summary["prefiltered_aspect"]))
-    table.add_row("Sıfır-Token Ön Filtre (Bulanık)", str(stats_summary["prefiltered_blurry"]))
-    table.add_row("Gemini ile Analiz Edilen Temsilci", str(stats_summary["gemini_analyzed"]))
+    table.add_row("Profili Zenginleştirilen Albüm", str(stats_summary["enriched_albums"]))
+    table.add_row("Ön Filtre: Sunucu İndeksi (API: 0)", str(stats_summary["prefiltered_server_index"]))
+    table.add_row("Ön Filtre: Dosya Adı (API: 0)", str(stats_summary["prefiltered_screenshots"]))
+    table.add_row("Ön Filtre: Ekran Oranı / UI (API: 0)", str(stats_summary["prefiltered_aspect"]))
+    table.add_row("Ön Filtre: Bulanıklık (API: 0)", str(stats_summary["prefiltered_blurry"]))
+    table.add_row("Vision API ile Analiz Edilen", str(stats_summary["gemini_analyzed"]))
     table.add_row("Düşük Güven Tekil Doğrulama", str(stats_summary["low_conf_reverified"]))
-    table.add_row("Burst Mirası ile Etiketlenen", str(stats_summary["burst_inherited"]))
-    table.add_row("Tespit Edilen Gürültü (Noise)", str(stats_summary["noise_detected"]))
+    table.add_row("Burst Kopyasına Aktarılan", str(stats_summary["burst_inherited"]))
+    table.add_row("Toplam Gürültü / Yardımcı Öğe", str(stats_summary["noise_detected"]))
     console.print(table)
     return stats_summary

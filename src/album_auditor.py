@@ -323,29 +323,29 @@ def run_audit_albums(config: AppConfig) -> dict[str, Any]:
     config.ensure_directories()
     report = audit_existing_albums(config)
 
-    summary = Table(title="Mevcut Albüm Denetimi (Çevrimdışı)")
+    summary = Table(title="Albüm Denetimi (Çevrimdışı)")
     summary.add_column("Kategori", style="cyan")
     summary.add_column("Adet", style="bold green", justify="right")
-    summary.add_row("Toplam Senkronize Albüm", str(report["total_albums"]))
-    summary.add_row("Yaşayan Tematik Çatı Albüm (Hedef)", str(len(report["living_albums"])))
-    summary.add_row("Teknik Gürültü Albümü (İzole)", str(len(report["noise_albums"])))
-    summary.add_row("Dondurulan / Salt-Okunur Albüm", str(len(report["frozen_albums"])))
+    summary.add_row("Toplam Albüm", str(report["total_albums"]))
+    summary.add_row("Aktif Tematik Albüm (Hedef)", str(len(report["living_albums"])))
+    summary.add_row("Yardımcı / Gürültü Albümü (İzole)", str(len(report["noise_albums"])))
+    summary.add_row("Dondurulmuş / Salt-Okunur Albüm", str(len(report["frozen_albums"])))
     summary.add_row("Paylaşılan Albüm (Salt-Okunur)", str(len(report["shared_albums"])))
-    summary.add_row("Örtüşen / Parçalanmış Albüm Grubu", str(len(report["overlap_groups"])))
+    summary.add_row("Örtüşen / Benzer Albüm Grubu", str(len(report["overlap_groups"])))
     console.print(summary)
 
     if report["frozen_albums"]:
-        frozen_tbl = Table(title="Dondurulan Albümler ve Nedenleri")
+        frozen_tbl = Table(title="Dondurulmuş Albümler ve Nedenleri")
         frozen_tbl.add_column("Albüm Başlığı", style="yellow")
         frozen_tbl.add_column("Öğe", justify="right")
-        frozen_tbl.add_column("Dondurulma Nedeni", style="white")
+        frozen_tbl.add_column("Neden", style="white")
         for alb in report["frozen_albums"][:25]:
             frozen_tbl.add_row(alb["title"], str(alb["item_count"]), alb["reason"])
         console.print(frozen_tbl)
 
     if report["overlap_groups"]:
-        ov_tbl = Table(title="Örtüşen / Parçalanmış Albüm Grupları")
-        ov_tbl.add_column("Önerilen Ana Çatı Albüm", style="green")
+        ov_tbl = Table(title="Örtüşen / Benzer Albüm Grupları")
+        ov_tbl.add_column("Önerilen Ana Albüm", style="green")
         ov_tbl.add_column("Gruptaki Albümler", style="cyan")
         ov_tbl.add_column("Neden", style="magenta")
         for grp in report["overlap_groups"]:
@@ -368,11 +368,11 @@ def run_audit_albums(config: AppConfig) -> dict[str, Any]:
         console.print(
             Panel(
                 yaml_snippet.strip(),
-                title="config.yaml için İsteğe Bağlı Çatı Birleştirme Önerisi",
+                title="config.yaml Birleştirme Önerisi",
                 border_style="cyan",
             )
         )
     else:
-        console.print("[green]Parçalanmış veya örtüşen mevcut albüm grubu tespit edilmedi.[/green]")
+        console.print("[green]Örtüşen veya parçalanmış albüm grubu bulunamadı.[/green]")
 
     return report

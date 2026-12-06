@@ -24,7 +24,7 @@ from src.vision_analyzer import DailyQuotaExhaustedError, MissingApiKeyError, ru
 
 app = typer.Typer(
     name="gphotos-organizer",
-    help="Google Fotoğraflar AI Tematik Albüm Organizatörü (4 Fazlı RPC + Vision Pipeline)",
+    help="Google Fotoğraflar için tematik albüm düzenleyici (4 aşamalı RPC + Vision pipeline)",
     no_args_is_help=True,
 )
 console = Console()
@@ -35,7 +35,7 @@ def init_login(
     cdp: bool = typer.Option(
         False,
         "--cdp",
-        help="Otomasyon bayraksız masaüstü Chrome'u CDP ile başlatarak bağlan (anti-bot yedeği).",
+        help="Otomasyon bayrağı olmadan masaüstü Chrome'a CDP üzerinden bağlan.",
     ),
     cdp_url: Optional[str] = typer.Option(
         None,
@@ -44,7 +44,7 @@ def init_login(
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Kalıcı Chrome profilinde Google Fotoğraflar oturumunu bir kez açar ve doğrular."""
+    """Kalıcı Chrome profilinde Google Fotoğraflar oturumunu açar ve doğrular."""
     config = load_config(config_path)
     asyncio.run(run_init_login(config, cdp_mode=cdp, cdp_url=cdp_url))
 
@@ -79,7 +79,7 @@ def scan(
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Faz 1: Mevcut albümleri ve kütüphaneyi batchexecute RPC ile tarar, thumbnail ve dHash üretir."""
+    """Faz 1: Mevcut albümleri ve kütüphaneyi tarar, thumbnail ve dHash üretir."""
     config = load_config(config_path)
     asyncio.run(
         run_scan(
@@ -103,7 +103,7 @@ def sync_albums_cmd(
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Sadece Google Fotoğraflar albüm listesini, yeniden adlandırmaları ve tematik uygunluğu senkronize eder."""
+    """Yalnızca Google Fotoğraflar albüm listesini ve tematik uygunluk durumunu senkronize eder."""
     config = load_config(config_path)
     asyncio.run(run_sync_albums(config, force_full=force_full))
 
@@ -112,7 +112,7 @@ def sync_albums_cmd(
 def audit_albums_cmd(
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Yerel veritabanındaki mevcut albümleri denetler, dondurma nedenlerini ve örtüşen grupları raporlar."""
+    """Yerel veritabanındaki mevcut albümleri denetler, dondurma nedenlerini ve örtüşen albümleri listeler."""
     config = load_config(config_path)
     run_audit_albums(config)
 
@@ -140,7 +140,7 @@ def analyze(
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Faz 2: Gemini Vision ile 3x3 contact-sheet ve tekil doğrulamalı görsel analizi."""
+    """Faz 2: Ön filtreleme ve Gemini Vision (3x3 contact-sheet) ile görselleri analiz eder."""
     config = load_config(config_path)
     env_target = Path.cwd() / ".env"
     try:
@@ -158,7 +158,7 @@ def analyze(
                 f"[bold red]{exc}[/bold red]\n\n"
                 "1. Google AI Studio üzerinden ücretsiz veya faturalı bir anahtar alın:\n"
                 "   [cyan]https://aistudio.google.com/apikey[/cyan]\n\n"
-                "2. Anahtarı sohbete yapıştırmadan doğrudan PowerShell'de gizli girdiyle `.env` dosyasına kaydetmek için:\n"
+                "2. Anahtarı ekrana yazdırmadan PowerShell üzerinden `.env` dosyasına eklemek için:\n"
                 "[green]$sec = Read-Host 'GEMINI_API_KEY (gizli)' -AsSecureString; "
                 "$key = [Runtime.InteropServices.Marshal]::PtrToStringAuto("
                 "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)); "
@@ -190,17 +190,17 @@ def plan(
     enable_abtt_csls: Optional[bool] = typer.Option(
         None,
         "--abtt/--no-abtt",
-        help="Anizotropi giderme (ABTT) ve CSLS merkezlik cezasını aç/kapat (varsayılan: config.yaml).",
+        help="ABTT ve CSLS benzerlik düzeltmesini aç/kapat (varsayılan: config.yaml).",
     ),
     enable_borderline_judge: Optional[bool] = typer.Option(
         None,
         "--judge/--no-judge",
-        help="Sınırda kalan mevcut albüm eşleşmeleri için toplu LLM Hakemi aç/kapat.",
+        help="Sınırda kalan mevcut albüm eşleşmeleri için LLM doğrulamasını aç/kapat.",
     ),
     enable_session_smoothing: Optional[bool] = typer.Option(
         None,
         "--session-smoothing/--no-session-smoothing",
-        help="Zaman/GPS mikro-oturum tutarlılığı ile sahipsiz kareleri baskın albüme çek.",
+        help="Aynı çekim oturumundaki (zaman/GPS) kararsız kareleri baskın albüme ekle.",
     ),
     cluster_algorithm: Optional[str] = typer.Option(
         None,
@@ -217,7 +217,7 @@ def plan(
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Faz 3: Vektör kümeleme, çatı albüm konsolidasyonu ve Dry-Run plan.json üretimi."""
+    """Faz 3: Vektör kümeleme, albüm eşleştirme ve dry-run plan.json üretimi."""
     config = load_config(config_path)
     env_target = Path.cwd() / ".env"
     try:
@@ -238,9 +238,9 @@ def plan(
             Panel.fit(
                 f"[bold red]{exc}[/bold red]\n\n"
                 "Gemini Free Tier günlük kotası yenilenene kadar yeni embedding isteği gönderilemiyor.\n"
-                "Şimdiden önbellekte vektörü hazır olan + gürültü fotoğraflarını planlamak için:\n"
+                "Önbellekte vektörü hazır olan ve gürültü olarak işaretlenen fotoğrafları şimdi planlamak için:\n"
                 "[green]python main.py plan --cluster-algo hdbscan --only-cached-embeddings[/green]",
-                title="Günlük API Kotası Doldu (Fail-Fast)",
+                title="Günlük API Kotası Doldu",
                 border_style="red",
             )
         )
@@ -251,7 +251,7 @@ def plan(
                 f"[bold red]{exc}[/bold red]\n\n"
                 "1. Google AI Studio üzerinden ücretsiz bir anahtar alın:\n"
                 "   [cyan]https://aistudio.google.com/apikey[/cyan]\n\n"
-                "2. Anahtarı doğrudan PowerShell'de gizli girdiyle `.env` dosyasına kaydetmek için:\n"
+                "2. Anahtarı ekrana yazdırmadan PowerShell üzerinden `.env` dosyasına eklemek için:\n"
                 "[green]$sec = Read-Host 'GEMINI_API_KEY (gizli)' -AsSecureString; "
                 "$key = [Runtime.InteropServices.Marshal]::PtrToStringAuto("
                 "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)); "
@@ -274,7 +274,7 @@ def preview_cmd(
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Mevcut plan.json dosyası için çevrimdışı etkileşimli görsel HTML önizleme üretir."""
+    """Mevcut plan.json dosyası için çevrimdışı interaktif HTML önizleme üretir."""
     config = load_config(config_path)
     try:
         out_path = build_preview_from_plan_file(
@@ -296,14 +296,14 @@ def execute(
     execute_flag: bool = typer.Option(
         False,
         "--execute",
-        help="Onaylı planı Google Fotoğraflar üzerinde uygular (olmadan dry-run önizleme gösterir).",
+        help="Onaylı planı Google Fotoğraflar'a uygular (verilmezse dry-run önizleme gösterir).",
     ),
     limit_actions: Optional[int] = typer.Option(
         None, "--limit-actions", min=1, help="Tek seferde uygulanacak maksimum yazma aksiyonu."
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Faz 4: Onaylanmış plan.json dosyasını allowlist korumalı batchexecute RPC ile uygular."""
+    """Faz 4: Onaylı plan.json dosyasını allowlist korumalı RPC ile Google Fotoğraflar'a uygular."""
     config = load_config(config_path)
     try:
         asyncio.run(
@@ -323,7 +323,7 @@ def execute(
 def status(
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """SQLite veritabanındaki mevcut albüm ve fotoğraf boru hattı durumunu gösterir."""
+    """SQLite veritabanındaki albüm indeksi ve pipeline durumunu gösterir."""
     config = load_config(config_path)
     config.ensure_directories()
     with Database(config.resolve_path(config.paths.db_path)) as db:
@@ -342,30 +342,30 @@ def status(
             db.get_scan_state(f"library_scan_cursor:{config.scan.library_source}") or ""
         ).strip()
 
-    album_table = Table(title="Albüm İndeksi Durumu")
+    album_table = Table(title="Albüm İndeksi")
     album_table.add_column("Metrik", style="cyan")
     album_table.add_column("Değer", style="bold green", justify="right")
     album_table.add_row("Toplam Albüm", str(stats["total_albums"]))
-    album_table.add_row("Sahip Olunan Albüm (Toplam)", str(stats["owned_albums"]))
-    album_table.add_row("Yaşayan Tematik Albüm (Yazılabilir Hedef)", str(stats["eligible_owned_albums"]))
-    album_table.add_row("Dondurulan / Hariç Tutulan Albüm (Salt-Okunur)", str(stats["frozen_owned_albums"]))
-    album_table.add_row("Paylaşılan Albüm (v1 Salt-Okunur)", str(stats["shared_albums"]))
-    album_table.add_row("Zenginleştirilen Albüm Profili", str(stats["enriched_albums_count"]))
-    album_table.add_row("Albüm İçi Benzersiz Öğe (dedup_key)", str(stats["albumed_dedup_keys"]))
-    album_table.add_row("Önbellekli Albüm Örneği", str(stats["album_samples_cached"]))
+    album_table.add_row("Kişisel Albüm (Toplam)", str(stats["owned_albums"]))
+    album_table.add_row("Aktif Tematik Albüm (Hedef)", str(stats["eligible_owned_albums"]))
+    album_table.add_row("Dondurulmuş / Salt-Okunur Albüm", str(stats["frozen_owned_albums"]))
+    album_table.add_row("Paylaşılan Albüm (Salt-Okunur)", str(stats["shared_albums"]))
+    album_table.add_row("Profili Zenginleştirilen Albüm", str(stats["enriched_albums_count"]))
+    album_table.add_row("Albümlerdeki Benzersiz Öğe (dedup_key)", str(stats["albumed_dedup_keys"]))
+    album_table.add_row("Önbellekteki Albüm Örneği", str(stats["album_samples_cached"]))
 
-    photo_table = Table(title="Fotoğraf Boru Hattı Durumu")
+    photo_table = Table(title="Pipeline Durumu")
     photo_table.add_column("Durum", style="cyan")
     photo_table.add_column("Adet", style="bold magenta", justify="right")
     photo_table.add_row("Toplam Kayıtlı Fotoğraf", str(stats["total_photos"]))
     for st, cnt in sorted(stats["photos_by_status"].items()):
         photo_table.add_row(f"  • {st}", str(cnt))
-    photo_table.add_row("Önbellekli Thumbnail", str(stats["cached_thumbnails"]))
-    photo_table.add_row("Bekleyen Burst Kopyası (Ücretsiz Miras)", str(stats["pending_burst_duplicates"]))
+    photo_table.add_row("Önbellekteki Thumbnail", str(stats["cached_thumbnails"]))
+    photo_table.add_row("Bekleyen Burst Kopyası (Tekrar Analiz Yok)", str(stats["pending_burst_duplicates"]))
     photo_table.add_row("Analiz Kaydı (vision_analyses)", str(stats["analyzed_count"]))
-    photo_table.add_row("Tespit Edilen Gürültü (Noise)", str(stats["noise_count"]))
+    photo_table.add_row("Tespit Edilen Gürültü", str(stats["noise_count"]))
     photo_table.add_row(
-        "Tarama Sayfa İmleci (scan --resume)",
+        "Tarama İmleci (scan --resume)",
         "Kayıtlı (devam edilebilir)" if saved_cursor else "Başlangıçta",
     )
 

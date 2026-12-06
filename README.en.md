@@ -6,13 +6,13 @@
 
 **Language / Dil:** [Türkçe](README.md) | English
 
-A modular, resumable, **local-first and free-tier-friendly** Python automation pipeline that bypasses Google Photos Library API restrictions (following the March 31, 2025 removal of `photoslibrary.readonly`) to organize your Google Photos library into **thematic, inclusive umbrella albums instead of date-based folders**.
+A modular, resumable, **local-first and free-tier-friendly** Python automation tool that works around Google Photos Library API restrictions (following the March 31, 2025 removal of `photoslibrary.readonly`) to organize your Google Photos library into **thematic, subject-based albums instead of date folders**.
 
-The system combines **Patchright** (a persistent Chrome session without automation leaks), Google Photos' internal **`batchexecute` RPC** protocol, local **SQLite WAL** state management, a **multi-model free-tier quota router (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard**, and an **Interactive Preview 2.0** HTML gallery.
+The tool combines **Patchright** (a persistent Chrome session without automation flags), Google Photos' internal **`batchexecute` RPC** protocol, local **SQLite WAL** state tracking, **multi-model free-tier quota routing (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard**, and an offline **Interactive HTML Preview**.
 
-> **Low-Hardware Friendly:** All local pre-filters, clustering, and geo-propagation run strictly on lightweight `Pillow`, `NumPy`, and `scikit-learn`. No GPU, PyTorch, or multi-gigabyte local ML weights are required—running smoothly on standard 4–8 GB RAM Windows, macOS, and Linux machines.
+> **Low-Hardware Requirements:** All local pre-filters, clustering, and geo-propagation run strictly on lightweight `Pillow`, `NumPy`, and `scikit-learn`. No GPU, PyTorch, or local ML weights are required—running smoothly on standard 4–8 GB RAM Windows, macOS, and Linux machines.
 
-> **English Output Mode:** Set `vision.language: "en"` in [config.yaml](config.yaml) to generate all album titles, technical noise albums (`Screenshots`, `Documents and Receipts`, etc.), and LLM judge/naming outputs in English.
+> **English Output Mode:** Set `vision.language: "en"` in [config.yaml](config.yaml) to generate all album titles, utility/noise albums (`Screenshots`, `Documents and Receipts`, etc.), and LLM judge/naming outputs in English.
 
 ---
 
@@ -20,14 +20,14 @@ The system combines **Patchright** (a persistent Chrome session without automati
 
 - [Key Features](#key-features)
 - [Architecture & 4-Phase Pipeline](#architecture--4-phase-pipeline)
-- [Free-Tier Quota & Model Routing Strategy](#free-tier-quota--model-routing-strategy)
+- [Free-Tier Quota & Model Routing](#free-tier-quota--model-routing)
 - [Project Structure](#project-structure)
 - [SQLite WAL Database Schema](#sqlite-wal-database-schema)
 - [Installation & API Key Security](#installation--api-key-security)
 - [CLI Command Reference](#cli-command-reference)
 - [Existing Album Audit & Consolidation (`audit-albums`)](#existing-album-audit--consolidation-audit-albums)
 - [Configuration (`config.yaml`)](#configuration-configyaml)
-- [Safety Guards & Protections](#safety-guards--protections)
+- [Safety Guards](#safety-guards)
 - [Tests & Troubleshooting](#tests--troubleshooting)
 - [License](#license)
 
@@ -35,14 +35,14 @@ The system combines **Patchright** (a persistent Chrome session without automati
 
 ## Key Features
 
-1. **Zero Date-Based Grouping:** Date-driven new albums such as `"January 2026"`, `"14 May"`, or `"Summer 2024"` are never created. Photos are grouped solely by subject, location, event, project, school, travel, hobby, and social context.
-2. **Living Thematic vs. Frozen Dated/Single-Event Albums (`is_thematic_eligible`):**
+1. **No Date-Based Grouping:** Date-driven albums such as `"January 2026"`, `"14 May"`, or `"Summer 2024"` are never created. Photos are grouped strictly by subject, location, event, project, school, travel, hobby, and social context.
+2. **Active Thematic vs. Frozen Dated/Single-Event Albums (`is_thematic_eligible`):**
    - Existing albums with dates, years, seasons, or single-event day/week labels in their titles (`exclude_dated_existing_albums: true`) are automatically marked **frozen (read-only)** so new photos are never dumped into old event archives.
    - Universal celebration themes (`"Birthday"`, `"Wedding Day"`, `"Graduation Day"`, `"Doğum Günü"`, `"Anneler Günü"`, etc.) are explicitly exempted.
    - Narrow-span past event albums detected via `Z5xsfc` `start_ts_ms` / `end_ts_ms` timestamps (`exclude_narrow_event_albums: true`, default: ≤ 4-day span, ≥ 30 days old, ≥ 10 items) are also frozen automatically.
    - `allowlist_existing_albums` / `blocklist_existing_albums` give you explicit overrides; `--skip-in-albums` continues protecting items already placed inside frozen or shared albums.
-   - Tool-created technical noise albums (`Screenshots`, `Documents and Receipts`, etc.) are isolated from semantic memory-album matching and enrichment.
-3. **Zero-Token Noise Shield 2.0:**
+   - Tool-created utility/noise albums (`Screenshots`, `Documents and Receipts`, etc.) are isolated from semantic memory-album matching and enrichment.
+3. **Local Pre-Filtering (Zero API Cost):**
    - **Server-Side Index (`EzkLib`):** Queries Google Photos' built-in `"Screenshots"` and `"Receipts"` search indexes with zero LLM cost.
    - **Multilingual Filename Pre-Filter:** Detects screenshot and screen-recording filenames across English, Turkish, German, French, Spanish/Portuguese, Italian, Dutch, and Polish.
    - **Screen Aspect Ratio + UI Flatness (`enable_screen_aspect_prefilter`):** Catches messaging-app screenshots (`IMG-*-WA*`, `photo_*`, `signal-*`, or `.png`) matching mobile screen aspect ratios (`2.04–2.42`) without GPS by measuring adjacent-pixel UI flatness (`compute_ui_flatness_ratio`), while keeping textured camera photos intact.
@@ -56,8 +56,8 @@ The system combines **Patchright** (a persistent Chrome session without automati
    - **CSLS (Cross-Domain Similarity Local Scaling)** prevents broad "hub" albums from swallowing unrelated photos.
    - **Clustering & Cohesion Guard (`enable_cohesion_guard`):** Supports `AgglomerativeClustering` or density-based `--cluster-algo hdbscan` (`allow_single_cluster=True`). Outlier members are pruned from large cluster candidates, and low-cohesion diffuse clusters are routed to `unassigned_review` instead of spawning grab-bag albums.
    - **Micro-Session Smoothing (`apply_session_smoothing`):** When ≥ 70% of photos within a 45-minute / 500-meter window map to the same thematic album, borderline strays in that window are pulled in automatically.
-6. **Interactive Preview 2.0 & Non-Destructive Execution:**
-   - [data/plan_preview.html](data/plan_preview.html) is a self-contained offline gallery where you can uncheck items, reassign individual cards or entire groups to existing/new albums, promote `unassigned_review` shots, rename new umbrella albums, and export an updated `plan.json`.
+6. **Interactive HTML Preview & Non-Destructive Execution:**
+   - [data/plan_preview.html](data/plan_preview.html) is a self-contained offline gallery where you can uncheck items, reassign individual cards or entire groups to existing/new albums, promote `unassigned_review` shots, rename new albums, and export an updated `plan.json`.
    - The tool **never** deletes, archives, moves to locked folder, or removes photos from existing albums.
 
 ---
@@ -74,21 +74,21 @@ Instead of brittle DOM scrolling and button clicks, the pipeline runs `fetch(...
   (Read-Only RPCs: Z5xsfc, snAcKc, lcxiM, EWgK9e, EzkLib)
   ├── Incremental album sync: skips snAcKc when item_count, samples, and modified_ts_ms are unchanged
   ├── Automatically freezes old narrow-span event albums using Z5xsfc start_ts_ms/end_ts_ms
-  ├── Excludes noise albums from sampling; fetches 5 evenly spaced samples for living thematic albums
+  ├── Excludes noise albums from sampling; fetches 5 evenly spaced samples for active thematic albums
   ├── Resumable library scan (500/page) + EzkLib server hints for Screenshots/Receipts
   └── Caches =w512-h512-no thumbnails, 64-bit dHash burst groups, and ±60m temporal geo propagation
 
-[2. Visual Analysis: analyze]  (Zero-Token Shield 2.0 + Multi-Model VLM)
-  ├── Zero-token pre-filter: EzkLib hints + multilingual filenames + screen-aspect/UI flatness + Laplacian blur
-  ├── Enriches living thematic owned albums (is_thematic_eligible=1, non-noise) using R1..R3 sheets
+[2. Visual Analysis: analyze]  (Local Pre-Filters + Multi-Model VLM)
+  ├── Local pre-filter: EzkLib hints + multilingual filenames + screen-aspect/UI flatness + Laplacian blur
+  ├── Profiles active thematic owned albums (is_thematic_eligible=1, non-noise) using R1..R3 sheets
   ├── Analyzes chronological 3x3 (A1..C3) contact sheets (auto-switches to fallback_model on 429)
   ├── Re-verifies confidence < 0.65 or missing cells individually at MEDIA_RESOLUTION_LOW
   └── Propagates representative analyses to burst duplicates at zero API cost
 
-[3. Consolidation & Interactive Preview 2.0: plan / preview]
+[3. Consolidation & HTML Preview: plan / preview]
   ├── Computes & caches multi-sample album centroids; applies canonical_album_map aliases
   ├── Matches existing albums via ABTT + CSLS; verifies borderline pairs with Gemma 4 Judge (14,400 RPD)
-  ├── Clusters remaining items (Agglomerative or HDBSCAN) + Cohesion Guard + Gemma 4 umbrella naming
+  ├── Clusters remaining items (Agglomerative or HDBSCAN) + Cohesion Guard + Gemma 4 album naming
   ├── Enforces Date-Ban guard + Temporal/Geo Micro-Session Smoothing (45 min / 500 m)
   └── Generates data/plan.json + offline interactive data/plan_preview.html
 
@@ -101,7 +101,7 @@ Instead of brittle DOM scrolling and button clicks, the pipeline runs `fetch(...
 
 ---
 
-## Free-Tier Quota & Model Routing Strategy
+## Free-Tier Quota & Model Routing
 
 To process large libraries comfortably within Google AI Studio's free-tier daily rate limits (`RPD`), workloads are routed across models:
 
@@ -123,24 +123,24 @@ Google-Photos-AI-Organizer/
 ├── pyproject.toml               # Pytest configuration (asyncio fixture loop scope)
 ├── LICENSE                      # MIT License
 ├── .github/workflows/ci.yml     # GitHub Actions offline CI workflow (Python 3.11 & 3.13)
-├── requirements.txt             # Lightweight dependencies (patchright, google-genai, scikit-learn, pillow, numpy)
+├── requirements.txt             # Dependencies (patchright, google-genai, scikit-learn, pillow, numpy)
 ├── .env.example                 # GEMINI_API_KEY template (store your real key in .env)
 ├── .gitignore                   # Excludes .venv/, data/, .env, and caches
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                # Pydantic config.yaml loader & validator
 │   ├── database.py              # SQLite WAL repository, schema migrations, geo propagation, checkpoints
-│   ├── models.py                # Typed RPC, Gemini Structured Output, and PlanDocument schemas
+│   ├── models.py                # Typed RPC, Structured Output, and PlanDocument schemas
 │   ├── safety.py                # Strict RPC allowlist, date/single-event ban, and album eligibility guard
 │   ├── gphotos_rpc.py           # In-page batchexecute RPC client (including EzkLib search) + bisection
 │   ├── contact_sheet.py         # =w512-h512-no URLs, dHash bursts, Laplacian sharpness, UI flatness, grids
 │   ├── auth_and_scraper.py      # Phase 1: Persistent Chrome/CDP session, modified_ts_ms delta sync, scan
-│   ├── vision_analyzer.py       # Phase 2: Zero-Token Shield 2.0, album enrichment, VLM + fallback router
+│   ├── vision_analyzer.py       # Phase 2: Local pre-filters, album profiling, VLM + fallback router
 │   ├── cluster_planner.py       # Phase 3: ABTT+CSLS, Gemma 4 judge, HDBSCAN/Agglomerative, cohesion guard
-│   ├── preview_report.py        # Phase 3b: Offline interactive HTML Preview 2.0 generator
+│   ├── preview_report.py        # Phase 3b: Offline interactive HTML Preview generator
 │   ├── album_auditor.py         # Offline existing-album auditor & sprawl consolidation YAML generator
 │   └── executor.py              # Phase 4: --execute-locked, safety-guarded, checkpointed RPC executor
-├── tests/                       # Offline pytest test suite (78 tests across 13 files)
+├── tests/                       # Offline pytest test suite (80 unit and integration tests across 14 files)
 └── data/                        # Local runtime artifacts (gitignored)
     ├── organizer.db
     ├── plan.json
@@ -157,7 +157,7 @@ Google-Photos-AI-Organizer/
 `data/organizer.db` runs in `PRAGMA journal_mode=WAL;` with 6 automatically migrated tables:
 
 * **`albums`**: Owned and shared albums (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Renaming resets `centroid_blob`.
-* **`album_photos`**: `dedup_key` index across all albums plus up to 5 sampled thumbnails (`is_sample`, `sample_thumb_path`) for living thematic albums.
+* **`album_photos`**: `dedup_key` index across all albums plus up to 5 sampled thumbnails (`is_sample`, `sample_thumb_path`) for active thematic albums.
 * **`photos`**: Scanned library items (`media_key` and `dedup_key` stored separately; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `geo_lat`, `geo_lon`, `res_width`, `res_height`, `in_existing_album`, `server_noise_hint`, `status`). Preserves `analyzed` / `planned` / `organized` across rescans.
 * **`vision_analyses`**: Phase 2 outputs (`visual_summary`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `model_used`).
 * **`plan_actions`**: Phase 3 planned actions and Phase 4 per-item execution checkpoints (`plan_run_id`, `execution_status`, `executed_at`).
@@ -220,9 +220,9 @@ Add-Content -Path '.\.env' -Value "GEMINI_API_KEY=$key"
 | `sync-albums` | Incrementally syncs album list, renames, deletions, and thematic eligibility without scanning photos. | `--force-full`, `--config` |
 | `audit-albums` | Audits local SQLite albums offline; lists frozen reasons, noise albums, and overlapping sprawl groups. | `--config` |
 | `scan` | Phase 1: Delta-syncs albums, scans library via RPC, fetches `EzkLib` server noise hints, caches `=w512-h512-no` thumbnails, runs temporal geo-propagation & dHash burst grouping. | `--limit / -n` (default 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
-| `analyze` | Phase 2: Runs Zero-Token Shield 2.0, enriches living album profiles, and classifies chronological contact sheets + low-confidence single re-verification. | `--limit / -n`, `--batch-size` (default 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
+| `analyze` | Phase 2: Runs local pre-filters, profiles active albums, and classifies chronological contact sheets + low-confidence single re-verification. | `--limit / -n`, `--batch-size` (default 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
 | `plan` | Phase 3: Runs ABTT+CSLS, Gemma 4 Judge, `Agglomerative`/`HDBSCAN` clustering, cohesion guard, and session smoothing to generate `plan.json` + `plan_preview.html` (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
-| `preview` | Builds or opens the offline Interactive Preview 2.0 gallery (`plan_preview.html`) from `plan.json`. | `--plan`, `--output / -o`, `--open`, `--config` |
+| `preview` | Builds or opens the offline Interactive HTML Preview (`plan_preview.html`) from `plan.json`. | `--plan`, `--output / -o`, `--open`, `--config` |
 | `execute` | Phase 4: Shows dry-run action counts or applies approved `plan.json` writes when `--execute` is passed. | `--plan`, `--execute`, `--limit-actions` |
 | `status` | Displays album index counts, scan cursor state, pipeline progress, and recent execution history. | `--config` |
 
@@ -239,10 +239,10 @@ python main.py audit-albums
 # 1. Scan the next 200 photos from your saved cursor
 python main.py scan --limit 200 --resume
 
-# 2. Run zero-token filters + Gemini Vision / Gemma 4 fallback
+# 2. Run local pre-filters + Gemini Vision / Gemma 4 fallback
 python main.py analyze
 
-# 3. Generate Dry-Run plan & Interactive Preview 2.0
+# 3. Generate Dry-Run plan & Interactive HTML Preview
 python main.py plan
 # Or use density-based HDBSCAN clustering:
 python main.py plan --cluster-algo hdbscan
@@ -286,7 +286,7 @@ Key sections in [config.yaml](config.yaml):
 
 ---
 
-## Safety Guards & Protections
+## Safety Guards
 
 All hard safety policies are enforced in code inside [src/safety.py](src/safety.py):
 
@@ -303,7 +303,7 @@ All hard safety policies are enforced in code inside [src/safety.py](src/safety.
 
 ### Offline Test Suite & CI
 
-All **78 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
+All **80 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
 
 ```bash
 pytest -v

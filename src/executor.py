@@ -51,7 +51,7 @@ def _render_dry_run_preview(
     for act in writable:
         grouped[(act.action_type, act.target_album_title or act.target_album_key or "?")] += 1
 
-    table = Table(title=f"Faz 4 Önizleme / Dry-Run ({doc.plan_run_id})")
+    table = Table(title=f"Faz 4 — Uygulama Önizlemesi (Dry-Run · {doc.plan_run_id})")
     table.add_column("İşlem", style="magenta")
     table.add_column("Hedef Albüm", style="cyan")
     table.add_column("Uygulanacak Adet", style="bold green", justify="right")
@@ -59,9 +59,9 @@ def _render_dry_run_preview(
         table.add_row(atype, title, str(cnt))
     console.print(table)
     console.print(
-        f"[yellow]Önizleme Modu:[/yellow] {len(writable)} yazılabilir, {len(skip_actions)} skip, "
-        f"{len(unassigned_actions)} inceleme (unassigned_review), {already_completed} önceden tamamlanmış. "
-        "Gerçek değişiklik yapmak için [bold]--execute[/bold] bayrağını ekleyin."
+        f"[yellow]Dry-Run:[/yellow] {len(writable)} yazılacak, {len(skip_actions)} atlanan, "
+        f"{len(unassigned_actions)} inceleme bekleyen, {already_completed} önceden tamamlanmış. "
+        "Uygulamak için [bold]--execute[/bold] ekleyin."
     )
 
 
@@ -168,7 +168,7 @@ async def run_execute(
                     TextColumn("{task.completed}/{task.total}"),
                     console=console,
                 ) as progress:
-                    task_id = progress.add_task("Albüm aksiyonları uygulanıyor...", total=len(writable_actions))
+                    task_id = progress.add_task("Albüm işlemleri uygulanıyor...", total=len(writable_actions))
 
                     for (target_key, target_title), group_actions in groups.items():
                         dedup_map = {a.media_key: a.dedup_key for a in group_actions}
@@ -328,14 +328,14 @@ async def run_execute(
         "unassigned_review": len(unassigned_actions),
     }
 
-    res_table = Table(title="Faz 4 Uygulama Özeti (RPC Yürütücü)")
+    res_table = Table(title="Faz 4 — Uygulama Özeti")
     res_table.add_column("Metrik", style="cyan")
     res_table.add_column("Değer", style="bold green", justify="right")
     res_table.add_row("Önceden Tamamlanmış (Atlandı)", str(summary["already_completed"]))
-    res_table.add_row("Yeni Oluşturulan Albüm", str(summary["albums_created"]))
-    res_table.add_row("Albüme Eklenen (organized)", str(summary["organized"]))
-    res_table.add_row("Başarısız / Reddedilen (failed)", str(summary["failed"]))
-    res_table.add_row("Yerelde Atlanan (skipped)", str(summary["skipped"]))
-    res_table.add_row("İncelemeye Bırakılan (unassigned_review)", str(summary["unassigned_review"]))
+    res_table.add_row("Oluşturulan Yeni Albüm", str(summary["albums_created"]))
+    res_table.add_row("Albüme Eklenen", str(summary["organized"]))
+    res_table.add_row("Başarısız / Reddedilen", str(summary["failed"]))
+    res_table.add_row("Yerelde Atlanan", str(summary["skipped"]))
+    res_table.add_row("Manuel İnceleme Bekleyen", str(summary["unassigned_review"]))
     console.print(res_table)
     return summary

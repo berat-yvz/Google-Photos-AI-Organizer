@@ -121,7 +121,7 @@ def generate_plan_preview_html(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Google Photos AI Organizer — Görsel Plan Önizleme ({escape(doc.plan_run_id)})</title>
+<title>Google Photos AI Organizer — Plan Önizleme ({escape(doc.plan_run_id)})</title>
 <style>
   :root {{
     --bg: #0e1117;
@@ -434,8 +434,8 @@ def generate_plan_preview_html(
 <header class="topbar">
   <div class="topbar-row">
     <div class="title-block">
-      <h1>Google Fotoğraflar AI Organizer — Görsel Plan Önizleme</h1>
-      <div class="sub">Plan: <span id="meta-run-id"></span> · Tarih: <span id="meta-gen-at"></span> · Tarayıcıda değişiklik yapmaz (Dry-Run)</div>
+      <h1>Google Photos AI Organizer — Plan Önizleme</h1>
+      <div class="sub">Plan: <span id="meta-run-id"></span> · Oluşturulma: <span id="meta-gen-at"></span> · Salt-okunur önizleme (Dry-Run)</div>
     </div>
     <div class="stats-pills" id="stats-pills"></div>
     <button class="btn primary" id="export-btn" type="button">Güncel plan.json İndir</button>
@@ -512,16 +512,16 @@ function assignItemToAlbum(it, targetTitle) {{
   it.orig_writable = true;
   it.included = true;
   it.user_modified = true;
-  it.reason = "Kullanıcı görsel önizlemede atadı/taşıdı";
+  it.reason = "Önizlemede manuel atandı";
 }}
 
 function promptNewAlbumTitle(defaultVal) {{
-  const raw = window.prompt("Yeni tematik albüm adını girin (tarih/ay/yıl içermemelidir):", defaultVal || "");
+  const raw = window.prompt("Yeni albüm adını girin (tarih, ay veya yıl içermemeli):", defaultVal || "");
   if (!raw) return null;
   const clean = raw.trim();
   if (!clean) return null;
   if (DATE_WARNING_RE.test(clean)) {{
-    window.alert("Uyarı: Girdiğiniz başlık tarih/ay/yıl ifadesi içeriyor olabilir; execute sırasında tarih koruması engelleyebilir.");
+    window.alert("Uyarı: Başlık tarih, ay veya yıl içeriyor olabilir. Uygulama sırasında tarih filtresi bu adı reddedebilir.");
   }}
   return clean;
 }}
@@ -570,7 +570,7 @@ function buildAlbumSelect(currentTitle, placeholderLabel, onSelected) {{
 
 const TYPE_LABELS = {{
   add_to_existing: "Mevcut Albüme Ekle",
-  create_and_add: "Yeni Çatı Albüm",
+  create_and_add: "Yeni Albüm",
   noise_album: "Gürültü / Yardımcı",
   unassigned_review: "İnceleme Bekleyen",
   skip: "Atlanan"
@@ -702,7 +702,7 @@ function renderGroups() {{
         for (const it of grp.items) {{
           it.target_album_title = renamed;
           it.user_modified = true;
-          it.reason = "Kullanıcı albüm başlığını düzenledi";
+          it.reason = "Önizlemede albüm başlığı düzenlendi";
         }}
         renderGroups();
       }};
@@ -895,7 +895,7 @@ document.getElementById("export-btn").onclick = () => {{
         target_album_title: null,
         target_album_key: null,
         similarity_score: it.similarity_score,
-        reason: "Kullanıcı görsel önizlemede çıkardı"
+        reason: "Önizlemede çıkarıldı"
       }};
     }}
     if (isWritableType(it.action_type)) {{

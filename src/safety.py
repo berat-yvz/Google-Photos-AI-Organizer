@@ -250,7 +250,7 @@ def explain_existing_album_eligibility(
                     f"Dar zaman aralıklı eski etkinlik ({span_days:.1f} gün aralık, {age_days:.0f} gün önce)",
                 )
 
-    return True, "Yaşayan tematik albüm"
+    return True, "Aktif tematik albüm"
 
 
 def is_existing_album_eligible(
