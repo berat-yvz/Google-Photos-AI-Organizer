@@ -142,6 +142,10 @@ class MissingApiKeyError(RuntimeError):
     """Raised when GEMINI_API_KEY / GOOGLE_API_KEY is not configured."""
 
 
+class DailyQuotaExhaustedError(RuntimeError):
+    """Raised when Gemini API daily (RPD) quota is exhausted and retrying will not succeed soon."""
+
+
 def resolve_gemini_api_key() -> str:
     """Load .env files (workspace and home) and return a valid Gemini API key."""
     load_dotenv(Path(".env"), override=False)
@@ -281,9 +285,42 @@ def _media_resolution_enum(level: str) -> types.MediaResolution:
     return getattr(types.MediaResolution, name, types.MediaResolution.MEDIA_RESOLUTION_LOW)
 
 
+_RETRY_DELAY_RE = re.compile(
+    r"(?:retry in\s+(\d+(?:\.\d+)?)s|retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s)",
+    re.IGNORECASE,
+)
+
+
+def extract_raw_retry_delay_seconds(exc: BaseException) -> float | None:
+    """Parse raw Google 429 retryDelay seconds from an exception message without clamping."""
+    match = _RETRY_DELAY_RE.search(str(exc))
+    if not match:
+        return None
+    raw = match.group(1) or match.group(2)
+    if not raw:
+        return None
+    return float(raw)
+
+
+def is_daily_quota_error(exc: BaseException) -> bool:
+    """Detect Gemini daily (RPD) quota exhaustion so callers fail fast instead of sleeping 10m."""
+    if isinstance(exc, DailyQuotaExhaustedError):
+        return True
+    msg = str(exc).lower()
+    if any(
+        marker in msg
+        for marker in ("perday", "per_day", "requests per day", "daily limit")
+    ):
+        return True
+    raw = extract_raw_retry_delay_seconds(exc)
+    return raw is not None and raw > 300.0
+
+
 def _is_retryable_api_error(exc: BaseException) -> bool:
-    """Retry transient network, timeout, and HTTP 429/5xx errors; fail fast on deterministic 4xx errors."""
-    if isinstance(exc, (MissingApiKeyError, ValueError, FileNotFoundError)):
+    """Retry transient network, timeout, and HTTP 429/5xx errors; fail fast on deterministic 4xx or daily quota errors."""
+    if isinstance(exc, (MissingApiKeyError, DailyQuotaExhaustedError, ValueError, FileNotFoundError)):
+        return False
+    if is_daily_quota_error(exc):
         return False
     status_code = getattr(exc, "code", None)
     if isinstance(status_code, int) and 400 <= status_code < 500 and status_code != 429:
@@ -304,21 +341,12 @@ def _is_retryable_api_error(exc: BaseException) -> bool:
     return True
 
 
-_RETRY_DELAY_RE = re.compile(
-    r"(?:retry in\s+(\d+(?:\.\d+)?)s|retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s)",
-    re.IGNORECASE,
-)
-
-
 def extract_retry_delay_seconds(exc: BaseException) -> float | None:
     """Parse Google 429 retryDelay seconds from an exception message, adding a 2s safety buffer."""
-    match = _RETRY_DELAY_RE.search(str(exc))
-    if not match:
+    raw = extract_raw_retry_delay_seconds(exc)
+    if raw is None:
         return None
-    raw = match.group(1) or match.group(2)
-    if not raw:
-        return None
-    return min(120.0, float(raw) + 2.0)
+    return min(120.0, raw + 2.0)
 
 
 def _format_existing_albums_prompt(existing_albums: list[dict[str, Any]]) -> str:

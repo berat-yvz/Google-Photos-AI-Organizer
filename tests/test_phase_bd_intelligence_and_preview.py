@@ -8,9 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from PIL import Image
 
-from src.cluster_planner import pack_vector, run_plan
+from src.cluster_planner import GeminiPlannerService, pack_vector, run_plan
 from src.config import AppConfig
 from src.database import Database
 from src.models import (
@@ -22,6 +23,7 @@ from src.models import (
     RpcLibraryItem,
 )
 from src.preview_report import generate_plan_preview_html
+from src.vision_analyzer import DailyQuotaExhaustedError, is_daily_quota_error
 
 
 def _make_test_config(tmp_path: Path) -> AppConfig:
@@ -302,3 +304,138 @@ def test_preview_report_2_embeds_available_albums_and_interactive_controls(tmp_p
     assert "Mevcut Seyahat</script>" in titles
     assert "Doğa Yürüyüşleri" in titles
     assert "Ekran Görüntüleri" not in titles
+
+
+def test_daily_quota_error_fails_fast_without_sleep(monkeypatch, tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    daily_exc = RuntimeError(
+        "429 RESOURCE_EXHAUSTED: EmbedContentRequestsPerDayPerUserPerProjectPerModel-FreeTier "
+        "limit: 1000, retryDelay: '39301s'"
+    )
+    rpm_exc = RuntimeError("429 RESOURCE_EXHAUSTED: retryDelay: '59.6s'")
+
+    assert is_daily_quota_error(daily_exc) is True
+    assert is_daily_quota_error(rpm_exc) is False
+
+    def fail_sleep(_seconds: float) -> None:
+        raise AssertionError("time.sleep must not be called on daily quota exhaustion")
+
+    monkeypatch.setattr("src.cluster_planner.time.sleep", fail_sleep)
+
+    call_count = 0
+
+    class FakeModels:
+        def embed_content(self, **_kwargs):
+            nonlocal call_count
+            call_count += 1
+            raise daily_exc
+
+    service = GeminiPlannerService(cfg, genai_client=SimpleNamespace(models=FakeModels()))
+    with pytest.raises(DailyQuotaExhaustedError):
+        service.embed_texts(["test photo"])
+    assert call_count == 1
+
+
+def test_run_plan_only_cached_embeddings_skips_api_and_defers_uncached(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    cfg.clustering.existing_album_min_similarity = 0.70
+    cfg.clustering.merge_min_similarity = 0.70
+
+    album_vec = _unit_vec([1.0, 0.0, 0.0, 0.0])
+
+    with Database(cfg.paths.db_path) as db:
+        db.upsert_albums(
+            [
+                RpcAlbum(
+                    album_media_key="ALB_NAT",
+                    title="Doğa Yürüyüşleri",
+                    item_count=5,
+                )
+            ]
+        )
+        db.update_album_centroid("ALB_NAT", pack_vector(album_vec))
+        db.upsert_photos_batch(
+            [
+                RpcLibraryItem(
+                    media_key="P_NOISE",
+                    dedup_key="D_NOISE",
+                    thumbnail_url="https://lh3/noise",
+                    is_in_any_album=False,
+                ),
+                RpcLibraryItem(
+                    media_key="P_CACHED",
+                    dedup_key="D_CACHED",
+                    thumbnail_url="https://lh3/cached",
+                    is_in_any_album=False,
+                ),
+                RpcLibraryItem(
+                    media_key="P_UNCACHED",
+                    dedup_key="D_UNCACHED",
+                    thumbnail_url="https://lh3/uncached",
+                    is_in_any_album=False,
+                ),
+            ]
+        )
+        db.save_vision_analyses_batch(
+            [
+                {
+                    "media_key": "P_NOISE",
+                    "visual_summary": "Telefon ekran görüntüsü",
+                    "theme": "Ekran",
+                    "tags": ["ekran"],
+                    "suggested_album": "Ekran Görüntüleri",
+                    "matched_existing_album": None,
+                    "is_noise": True,
+                    "noise_type": "screenshot",
+                    "confidence": 0.99,
+                    "model_used": "local",
+                },
+                {
+                    "media_key": "P_CACHED",
+                    "visual_summary": "Dağ patikasında yürüyüş",
+                    "theme": "Doğa",
+                    "tags": ["dağ", "yürüyüş"],
+                    "suggested_album": "Doğa Yürüyüşleri",
+                    "matched_existing_album": "Doğa Yürüyüşleri",
+                    "is_noise": False,
+                    "noise_type": "none",
+                    "confidence": 0.95,
+                    "model_used": "fake",
+                },
+                {
+                    "media_key": "P_UNCACHED",
+                    "visual_summary": "Kumsalda gün batımı",
+                    "theme": "Sahil",
+                    "tags": ["deniz"],
+                    "suggested_album": "Sahil",
+                    "matched_existing_album": None,
+                    "is_noise": False,
+                    "noise_type": "none",
+                    "confidence": 0.91,
+                    "model_used": "fake",
+                },
+            ]
+        )
+        db.update_photo_embeddings_batch([(pack_vector(album_vec), "P_CACHED")])
+
+    class FakeModels:
+        def embed_content(self, **_kwargs):
+            raise AssertionError("embed_content must not be called in only_cached_embeddings mode")
+
+        def generate_content(self, **_kwargs):
+            raise AssertionError("generate_content must not be called when only noise + existing match remain")
+
+    doc = run_plan(
+        cfg,
+        only_cached_embeddings=True,
+        enable_borderline_judge=False,
+        genai_client=SimpleNamespace(models=FakeModels()),
+        output_path=tmp_path / "plan.json",
+    )
+
+    assert doc.total_photos == 2
+    by_key = {a.media_key: a for a in doc.actions}
+    assert set(by_key.keys()) == {"P_NOISE", "P_CACHED"}
+    assert by_key["P_NOISE"].action_type == "noise_album"
+    assert by_key["P_CACHED"].action_type == "add_to_existing"
+    assert by_key["P_CACHED"].target_album_title == "Doğa Yürüyüşleri"

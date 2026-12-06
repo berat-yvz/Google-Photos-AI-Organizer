@@ -20,7 +20,7 @@ from src.database import Database
 from src.executor import run_execute
 from src.preview_report import build_preview_from_plan_file
 from src.safety import SafetyViolationError
-from src.vision_analyzer import MissingApiKeyError, run_analyze
+from src.vision_analyzer import DailyQuotaExhaustedError, MissingApiKeyError, run_analyze
 
 app = typer.Typer(
     name="gphotos-organizer",
@@ -207,6 +207,11 @@ def plan(
         "--cluster-algo",
         help="Kümeleme algoritması: agglomerative veya hdbscan (varsayılan: config.yaml).",
     ),
+    only_cached_embeddings: bool = typer.Option(
+        False,
+        "--only-cached-embeddings",
+        help="Yeni embedding API çağrısı yapma; yalnızca önbellekte vektörü olan ve gürültü fotoğraflarını planla.",
+    ),
     output: Optional[Path] = typer.Option(
         None, "--output", "-o", help="Çıktı plan.json dosya yolu."
     ),
@@ -225,8 +230,21 @@ def plan(
             enable_borderline_judge=enable_borderline_judge,
             enable_session_smoothing=enable_session_smoothing,
             cluster_algorithm=cluster_algorithm,
+            only_cached_embeddings=only_cached_embeddings,
             output_path=output,
         )
+    except DailyQuotaExhaustedError as exc:
+        console.print(
+            Panel.fit(
+                f"[bold red]{exc}[/bold red]\n\n"
+                "Gemini Free Tier günlük kotası yenilenene kadar yeni embedding isteği gönderilemiyor.\n"
+                "Şimdiden önbellekte vektörü hazır olan + gürültü fotoğraflarını planlamak için:\n"
+                "[green]python main.py plan --cluster-algo hdbscan --only-cached-embeddings[/green]",
+                title="Günlük API Kotası Doldu (Fail-Fast)",
+                border_style="red",
+            )
+        )
+        raise typer.Exit(code=1) from None
     except MissingApiKeyError as exc:
         console.print(
             Panel.fit(

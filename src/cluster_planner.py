@@ -33,10 +33,13 @@ from src.models import (
 from src.preview_report import generate_plan_preview_html
 from src.safety import strip_date_tokens, validate_thematic_album_title
 from src.vision_analyzer import (
+    DailyQuotaExhaustedError,
     _is_retryable_api_error,
     _is_schema_unsupported_error,
     extract_json_object,
+    extract_raw_retry_delay_seconds,
     extract_retry_delay_seconds,
+    is_daily_quota_error,
     resolve_gemini_api_key,
     sanitize_thematic_title,
 )
@@ -382,6 +385,20 @@ class GeminiPlannerService:
                         time.sleep(self.config.vision.request_delay_sec)
                     return [normalize_vector(np.array(emb.values, dtype=np.float32)) for emb in resp.embeddings]
                 except Exception as exc:
+                    if is_daily_quota_error(exc):
+                        raw_delay = extract_raw_retry_delay_seconds(exc)
+                        wait_hint = ""
+                        if raw_delay is not None:
+                            total_mins = max(1, int(round(raw_delay / 60.0)))
+                            hours, mins = divmod(total_mins, 60)
+                            wait_hint = (
+                                f" (yenilenme yaklaşık {hours} sa {mins} dk)"
+                                if hours > 0
+                                else f" (yenilenme yaklaşık {mins} dk)"
+                            )
+                        raise DailyQuotaExhaustedError(
+                            f"Gemini embedding günlük API kotası (RPD) doldu{wait_hint}."
+                        ) from exc
                     if not _is_retryable_api_error(exc):
                         raise
                     last_exc = exc
@@ -709,6 +726,7 @@ def run_plan(
     enable_borderline_judge: bool | None = None,
     enable_session_smoothing: bool | None = None,
     cluster_algorithm: str | None = None,
+    only_cached_embeddings: bool = False,
     output_path: Path | None = None,
     genai_client: Any | None = None,
 ) -> PlanDocument:
@@ -829,45 +847,50 @@ def run_plan(
                 albums_needing_embed.append((akey, texts))
 
         if albums_needing_embed:
-            embed_batch_limit = 40
-            album_groups: list[list[tuple[str, list[str]]]] = []
-            cur_group: list[tuple[str, list[str]]] = []
-            cur_text_count = 0
-            for entry in albums_needing_embed:
-                if cur_group and cur_text_count + len(entry[1]) > embed_batch_limit:
-                    album_groups.append(cur_group)
-                    cur_group = []
-                    cur_text_count = 0
-                cur_group.append(entry)
-                cur_text_count += len(entry[1])
-            if cur_group:
-                album_groups.append(cur_group)
-
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[progress.description]{task.description}"),
-                BarColumn(),
-                TextColumn("{task.completed}/{task.total}"),
-                console=console,
-            ) as progress:
-                task_id = progress.add_task(
-                    "Mevcut albüm centroid'leri hesaplanıyor...",
-                    total=len(albums_needing_embed),
+            if only_cached_embeddings:
+                console.print(
+                    f"[yellow]--only-cached-embeddings etkin: Vektörü önbellekte olmayan {len(albums_needing_embed)} mevcut albüm centroid'i atlandı.[/yellow]"
                 )
-                for group in album_groups:
-                    flat_texts: list[str] = []
-                    slices: list[tuple[str, int, int]] = []
-                    for akey, texts in group:
-                        start = len(flat_texts)
-                        flat_texts.extend(texts)
-                        slices.append((akey, start, len(flat_texts)))
+            else:
+                embed_batch_limit = 40
+                album_groups: list[list[tuple[str, list[str]]]] = []
+                cur_group: list[tuple[str, list[str]]] = []
+                cur_text_count = 0
+                for entry in albums_needing_embed:
+                    if cur_group and cur_text_count + len(entry[1]) > embed_batch_limit:
+                        album_groups.append(cur_group)
+                        cur_group = []
+                        cur_text_count = 0
+                    cur_group.append(entry)
+                    cur_text_count += len(entry[1])
+                if cur_group:
+                    album_groups.append(cur_group)
 
-                    flat_vecs = _get_service().embed_texts(flat_texts, batch_size=embed_batch_limit)
-                    for akey, start, end in slices:
-                        centroid = normalize_vector(np.mean(np.stack(flat_vecs[start:end]), axis=0))
-                        album_centroids[akey] = centroid
-                        db.update_album_centroid(akey, pack_vector(centroid))
-                        progress.advance(task_id)
+                with Progress(
+                    SpinnerColumn(),
+                    TextColumn("[progress.description]{task.description}"),
+                    BarColumn(),
+                    TextColumn("{task.completed}/{task.total}"),
+                    console=console,
+                ) as progress:
+                    task_id = progress.add_task(
+                        "Mevcut albüm centroid'leri hesaplanıyor...",
+                        total=len(albums_needing_embed),
+                    )
+                    for group in album_groups:
+                        flat_texts: list[str] = []
+                        slices: list[tuple[str, int, int]] = []
+                        for akey, texts in group:
+                            start = len(flat_texts)
+                            flat_texts.extend(texts)
+                            slices.append((akey, start, len(flat_texts)))
+
+                        flat_vecs = _get_service().embed_texts(flat_texts, batch_size=embed_batch_limit)
+                        for akey, start, end in slices:
+                            centroid = normalize_vector(np.mean(np.stack(flat_vecs[start:end]), axis=0))
+                            album_centroids[akey] = centroid
+                            db.update_album_centroid(akey, pack_vector(centroid))
+                            progress.advance(task_id)
 
         # --- Stage 1: Partition noise vs non-noise photos ---
         canonical_map_lower = {
@@ -939,30 +962,38 @@ def run_plan(
                 photos_needing_embed.append((row["media_key"], _build_photo_semantic_text(row)))
 
         if photos_needing_embed:
-            embed_batch_limit = 40
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[progress.description]{task.description}"),
-                BarColumn(),
-                TextColumn("{task.completed}/{task.total}"),
-                console=console,
-            ) as progress:
-                task_id = progress.add_task(
-                    "Fotoğraf embedding vektörleri hesaplanıyor...",
-                    total=len(photos_needing_embed),
+            if only_cached_embeddings:
+                deferred_count = len(photos_needing_embed)
+                non_noise_rows = [row for row in non_noise_rows if row["media_key"] in photo_vectors]
+                console.print(
+                    f"[yellow]--only-cached-embeddings etkin: Vektörü olmayan {deferred_count} normal fotoğraf ertelendi; "
+                    f"önbellekteki {len(non_noise_rows)} normal + {len(actions)} gürültü fotoğrafı planlanıyor.[/yellow]"
                 )
-                for idx in range(0, len(photos_needing_embed), embed_batch_limit):
-                    chunk = photos_needing_embed[idx : idx + embed_batch_limit]
-                    vecs = _get_service().embed_texts(
-                        [txt for _, txt in chunk],
-                        batch_size=embed_batch_limit,
+            else:
+                embed_batch_limit = 40
+                with Progress(
+                    SpinnerColumn(),
+                    TextColumn("[progress.description]{task.description}"),
+                    BarColumn(),
+                    TextColumn("{task.completed}/{task.total}"),
+                    console=console,
+                ) as progress:
+                    task_id = progress.add_task(
+                        "Fotoğraf embedding vektörleri hesaplanıyor...",
+                        total=len(photos_needing_embed),
                     )
-                    blob_updates: list[tuple[bytes, str]] = []
-                    for (mkey, _), vec in zip(chunk, vecs, strict=True):
-                        photo_vectors[mkey] = vec
-                        blob_updates.append((pack_vector(vec), mkey))
-                    db.update_photo_embeddings_batch(blob_updates)
-                    progress.advance(task_id, advance=len(chunk))
+                    for idx in range(0, len(photos_needing_embed), embed_batch_limit):
+                        chunk = photos_needing_embed[idx : idx + embed_batch_limit]
+                        vecs = _get_service().embed_texts(
+                            [txt for _, txt in chunk],
+                            batch_size=embed_batch_limit,
+                        )
+                        blob_updates: list[tuple[bytes, str]] = []
+                        for (mkey, _), vec in zip(chunk, vecs, strict=True):
+                            photo_vectors[mkey] = vec
+                            blob_updates.append((pack_vector(vec), mkey))
+                        db.update_photo_embeddings_batch(blob_updates)
+                        progress.advance(task_id, advance=len(chunk))
 
         # --- Stage 2: Priority matching to existing owned albums (ABTT + CSLS + LLM Judge) ---
         unmatched_rows: list[Any] = []
