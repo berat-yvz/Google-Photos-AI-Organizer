@@ -24,6 +24,7 @@ from src.contact_sheet import (
     build_contact_sheet,
     choose_grid_dimensions,
     compute_laplacian_sharpness,
+    compute_ui_flatness_ratio,
 )
 from src.database import Database
 from src.models import (
@@ -37,9 +38,44 @@ logger = logging.getLogger(__name__)
 console = Console()
 
 _SCREENSHOT_FILENAME_RE = re.compile(
-    r"(?:screenshot|screen[_\s-]?shot|screencapture|ekran[_\s-]?g[oö]r[uü]nt[uü]s[uü]|bildschirmfoto)",
+    r"(?:"
+    r"screenshot|screen[_\s-]?shot|screencapture|screen[_\s-]?recording|"
+    r"ekran[_\s-]?g[oö]r[uü]nt[uü]s[uü]|ekran[_\s-]?kayd[ıi]|"
+    r"bildschirmfoto|capture[_\s-]?d['’]?[eé]cran|"
+    r"captura[_\s-]?de[_\s-]?(?:pantalla|tela)|"
+    r"schermata|schermafbeelding|zrzut[_\s-]?ekranu"
+    r")",
     re.IGNORECASE,
 )
+_MESSAGING_FILENAME_RE = re.compile(
+    r"^(?:(?:IMG|VID)-\d{8}-WA\d+|photo_\d{4}-\d{2}-\d{2}|signal-\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+
+
+def _row_get(row: Any, key: str, default: Any = None) -> Any:
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def extract_json_object(raw_text: str) -> str:
+    """Strip markdown code fences and slice out the outermost JSON object or array."""
+    txt = (raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+        txt = txt.strip()
+    obj_start = txt.find("{")
+    obj_end = txt.rfind("}")
+    arr_start = txt.find("[")
+    arr_end = txt.rfind("]")
+    if obj_start != -1 and obj_end > obj_start and (arr_start == -1 or obj_start < arr_start):
+        return txt[obj_start : obj_end + 1]
+    if arr_start != -1 and arr_end > arr_start:
+        return txt[arr_start : arr_end + 1]
+    return txt
 
 _VISION_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Kütüphane Düzenleyicisisin. Görevin görselleri analiz ederek zamana değil, YALNIZCA TEMATİK ve KAPSAMLI ÇATI BAĞLAMLARA göre sınıflandırmaktır.
 
@@ -86,6 +122,86 @@ def resolve_gemini_api_key() -> str:
             "GEMINI_API_KEY bulunamadı. Lütfen proje kökündeki .env dosyasına veya ortam değişkenine ekleyin."
         )
     return key
+
+
+def detect_zero_token_noise(row: Any, config: AppConfig) -> tuple[str, str, float, str] | None:
+    """
+    Detect technical noise locally (or via server index hint) with zero LLM tokens.
+
+    Returns:
+        (noise_type, model_used, confidence, visual_summary) or None.
+    """
+    file_name = str(_row_get(row, "file_name") or "")
+    thumb_path = _row_get(row, "thumb_path")
+    is_video = bool(_row_get(row, "is_video"))
+    server_hint = (_row_get(row, "server_noise_hint") or "").strip()
+
+    if server_hint in {"screenshot", "receipt_doc"}:
+        label = "Ekran görüntüsü" if server_hint == "screenshot" else "Belge/fiş"
+        return (
+            server_hint,
+            "server_index_prefilter",
+            0.97,
+            f"Google Fotoğraflar sunucu indeksi ({label}): {file_name or 'öğe'}",
+        )
+
+    if config.vision.enable_filename_prefilter and is_unambiguous_screenshot_filename(file_name):
+        return (
+            "screenshot",
+            "filename_prefilter",
+            0.99,
+            f"Ekran görüntüsü dosya adı: {file_name}",
+        )
+
+    if config.vision.enable_screen_aspect_prefilter:
+        res_w = _row_get(row, "res_width")
+        res_h = _row_get(row, "res_height")
+        geo_lat = _row_get(row, "geo_lat")
+        if res_w and res_h and int(res_w) > 0 and int(res_h) > 0 and geo_lat is None:
+            short_side = min(int(res_w), int(res_h))
+            long_side = max(int(res_w), int(res_h))
+            aspect = long_side / short_side
+            is_png = file_name.lower().endswith(".png")
+            is_messaging = bool(_MESSAGING_FILENAME_RE.match(file_name))
+            if 2.04 <= aspect <= 2.42 and (is_messaging or is_png):
+                if is_video:
+                    return (
+                        "screenshot",
+                        "aspect_prefilter",
+                        0.94,
+                        f"Mesajlaşma ekran kaydı ({res_w}x{res_h}): {file_name}",
+                    )
+                if thumb_path and Path(thumb_path).exists():
+                    flat_ratio = compute_ui_flatness_ratio(thumb_path)
+                    threshold = (
+                        min(config.vision.screen_aspect_ui_flatness_threshold, 0.15)
+                        if is_png
+                        else config.vision.screen_aspect_ui_flatness_threshold
+                    )
+                    if flat_ratio >= threshold:
+                        return (
+                            "screenshot",
+                            "aspect_prefilter",
+                            0.95,
+                            f"Ekran oranı + arayüz düzlüğü ({res_w}x{res_h}, düzlük={flat_ratio:.2f})",
+                        )
+
+    if (
+        config.vision.enable_blur_prefilter
+        and not is_video
+        and thumb_path
+        and Path(thumb_path).exists()
+    ):
+        sharpness = compute_laplacian_sharpness(thumb_path)
+        if sharpness < config.vision.blur_laplacian_threshold:
+            return (
+                "blurry",
+                "blur_prefilter",
+                0.95,
+                f"Bulanık/odak dışı çekim (keskinlik={sharpness:.1f})",
+            )
+
+    return None
 
 
 def is_unambiguous_screenshot_filename(file_name: str | None) -> bool:
@@ -204,8 +320,32 @@ def _format_photo_hint(row: dict[str, Any] | Any) -> str:
     return ", ".join(parts) if parts else "ipucu yok"
 
 
+def _is_quota_or_rate_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    status_code = getattr(exc, "code", None)
+    return status_code == 429 or any(
+        marker in msg for marker in ("429", "resource_exhausted", "quota", "rate limit")
+    )
+
+
+def _is_schema_unsupported_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "response_schema",
+            "response_mime_type",
+            "json mode",
+            "structured output",
+            "media_resolution",
+            "invalid_argument",
+            "invalid argument",
+        )
+    )
+
+
 class GeminiVisionService:
-    """Structured Gemini Vision wrapper with exponential backoff retries."""
+    """Structured Gemini Vision wrapper with exponential backoff retries and free-tier fallback."""
 
     def __init__(
         self,
@@ -221,9 +361,10 @@ class GeminiVisionService:
             resolved_key = api_key or resolve_gemini_api_key()
             self.client = genai.Client(api_key=resolved_key)
 
-    def _call_structured(
+    def _invoke_model_structured(
         self,
         *,
+        model_name: str,
         contents: list[Any],
         system_instruction: str,
         response_schema: type[Any],
@@ -235,27 +376,83 @@ class GeminiVisionService:
             wait=wait_exponential_jitter(initial=2, max=45),
             reraise=True,
         )
-        def _invoke() -> Any:
-            cfg = types.GenerateContentConfig(
-                temperature=0.0,
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=response_schema,
-                media_resolution=_media_resolution_enum(resolution_level),
-            )
+        def _invoke(use_schema_config: bool) -> Any:
+            if use_schema_config:
+                cfg = types.GenerateContentConfig(
+                    temperature=0.0,
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    media_resolution=_media_resolution_enum(resolution_level),
+                )
+                req_contents = contents
+            else:
+                schema_hint = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
+                req_contents = [
+                    *contents,
+                    (
+                        "\n\nYanıtını SADECE aşağıdaki JSON şemasına tam uyan geçerli bir JSON nesnesi "
+                        f"olarak ver (açıklama veya ek metin yazma):\n{schema_hint}"
+                    ),
+                ]
+                cfg = types.GenerateContentConfig(
+                    temperature=0.0,
+                    system_instruction=system_instruction,
+                )
+
             response = self.client.models.generate_content(
-                model=self.config.vision.model,
-                contents=contents,
+                model=model_name,
+                contents=req_contents,
                 config=cfg,
             )
             if self.config.vision.request_delay_sec > 0:
                 time.sleep(self.config.vision.request_delay_sec)
             if getattr(response, "parsed", None) is not None:
                 return response.parsed
-            raw_text = getattr(response, "text", None) or ""
+            raw_text = extract_json_object(getattr(response, "text", None) or "")
             return response_schema.model_validate_json(raw_text)
 
-        return _invoke()
+        try:
+            return _invoke(True)
+        except Exception as exc:
+            if _is_schema_unsupported_error(exc):
+                return _invoke(False)
+            raise
+
+    def _call_structured(
+        self,
+        *,
+        contents: list[Any],
+        system_instruction: str,
+        response_schema: type[Any],
+        resolution_level: str,
+    ) -> Any:
+        primary = self.config.vision.model
+        fallback = (self.config.vision.fallback_model or "").strip()
+        try:
+            return self._invoke_model_structured(
+                model_name=primary,
+                contents=contents,
+                system_instruction=system_instruction,
+                response_schema=response_schema,
+                resolution_level=resolution_level,
+            )
+        except Exception as exc:
+            if fallback and fallback != primary and _is_quota_or_rate_error(exc):
+                logger.warning(
+                    "Primary vision model '%s' hit quota/429 (%s); switching to fallback '%s'.",
+                    primary,
+                    exc,
+                    fallback,
+                )
+                return self._invoke_model_structured(
+                    model_name=fallback,
+                    contents=contents,
+                    system_instruction=system_instruction,
+                    response_schema=response_schema,
+                    resolution_level=resolution_level,
+                )
+            raise
 
     def enrich_album_batch(
         self,
@@ -471,7 +668,9 @@ def run_analyze(
 
     stats_summary = {
         "enriched_albums": 0,
+        "prefiltered_server_index": 0,
         "prefiltered_screenshots": 0,
+        "prefiltered_aspect": 0,
         "prefiltered_blurry": 0,
         "gemini_analyzed": 0,
         "low_conf_reverified": 0,
@@ -484,6 +683,10 @@ def run_analyze(
             exclude_dated=config.albums.exclude_dated_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
+            exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+            narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+            narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+            narrow_event_min_items=config.albums.narrow_event_min_items,
         )
 
         # Step 1: Propagate any followers whose burst rep was already analyzed in an earlier run
@@ -508,60 +711,58 @@ def run_analyze(
             limit=limit,
         )
 
-        # Step 4: Zero-token filename + Laplacian blur pre-filter
+        # Step 4: Zero-token server-index + filename + aspect/UI + Laplacian blur pre-filter
         prefilter_records: list[dict[str, Any]] = []
         vision_queue: list[Any] = []
+        server_prefilter_count = 0
         screenshot_prefilter_count = 0
+        aspect_prefilter_count = 0
         blur_prefilter_count = 0
         for row in pending_rows:
-            if config.vision.enable_filename_prefilter and is_unambiguous_screenshot_filename(row["file_name"]):
+            hit = detect_zero_token_noise(row, config)
+            if hit is not None:
+                n_type, n_model, n_conf, n_summary = hit
+                if n_type == "screenshot":
+                    album_title = "Ekran Görüntüleri"
+                    tags = ["ekran görüntüsü", "arayüz"]
+                elif n_type == "receipt_doc":
+                    album_title = "Belgeler ve Fişler"
+                    tags = ["belge", "fiş"]
+                else:
+                    album_title = "Bulanık ve Hatalı Çekimler"
+                    tags = ["bulanık", "odak dışı"]
+
                 prefilter_records.append(
                     {
                         "media_key": row["media_key"],
-                        "visual_summary": f"Ekran görüntüsü dosya adı: {row['file_name']}",
-                        "theme": "Ekran Görüntüleri",
-                        "tags": ["ekran görüntüsü", "arayüz"],
-                        "suggested_album": "Ekran Görüntüleri",
+                        "visual_summary": n_summary,
+                        "theme": album_title,
+                        "tags": tags,
+                        "suggested_album": album_title,
                         "matched_existing_album": None,
                         "is_noise": True,
-                        "noise_type": "screenshot",
-                        "confidence": 0.99,
-                        "model_used": "filename_prefilter",
+                        "noise_type": n_type,
+                        "confidence": n_conf,
+                        "model_used": n_model,
                     }
                 )
-                screenshot_prefilter_count += 1
-                continue
-
-            if (
-                config.vision.enable_blur_prefilter
-                and not row["is_video"]
-                and row["thumb_path"]
-                and Path(row["thumb_path"]).exists()
-            ):
-                sharpness = compute_laplacian_sharpness(row["thumb_path"])
-                if sharpness < config.vision.blur_laplacian_threshold:
-                    prefilter_records.append(
-                        {
-                            "media_key": row["media_key"],
-                            "visual_summary": f"Bulanık/odak dışı çekim (keskinlik={sharpness:.1f})",
-                            "theme": "Bulanık ve Hatalı Çekimler",
-                            "tags": ["bulanık", "odak dışı"],
-                            "suggested_album": "Bulanık ve Hatalı Çekimler",
-                            "matched_existing_album": None,
-                            "is_noise": True,
-                            "noise_type": "blurry",
-                            "confidence": 0.95,
-                            "model_used": "blur_prefilter",
-                        }
-                    )
+                if n_model == "server_index_prefilter":
+                    server_prefilter_count += 1
+                elif n_model == "filename_prefilter":
+                    screenshot_prefilter_count += 1
+                elif n_model == "aspect_prefilter":
+                    aspect_prefilter_count += 1
+                elif n_model == "blur_prefilter":
                     blur_prefilter_count += 1
-                    continue
+                continue
 
             vision_queue.append(row)
 
         if prefilter_records:
             db.save_vision_analyses_batch(prefilter_records)
+            stats_summary["prefiltered_server_index"] += server_prefilter_count
             stats_summary["prefiltered_screenshots"] += screenshot_prefilter_count
+            stats_summary["prefiltered_aspect"] += aspect_prefilter_count
             stats_summary["prefiltered_blurry"] += blur_prefilter_count
             stats_summary["noise_detected"] += len(prefilter_records)
 
@@ -684,7 +885,9 @@ def run_analyze(
     table.add_column("Metrik", style="cyan")
     table.add_column("Değer", style="bold green", justify="right")
     table.add_row("Zenginleştirilen Mevcut Albüm", str(stats_summary["enriched_albums"]))
-    table.add_row("Sıfır-Token Ön Filtre (Screenshot)", str(stats_summary["prefiltered_screenshots"]))
+    table.add_row("Sıfır-Token Ön Filtre (Sunucu İndeksi)", str(stats_summary["prefiltered_server_index"]))
+    table.add_row("Sıfır-Token Ön Filtre (Screenshot Dosya)", str(stats_summary["prefiltered_screenshots"]))
+    table.add_row("Sıfır-Token Ön Filtre (Ekran Oranı/UI)", str(stats_summary["prefiltered_aspect"]))
     table.add_row("Sıfır-Token Ön Filtre (Bulanık)", str(stats_summary["prefiltered_blurry"]))
     table.add_row("Gemini ile Analiz Edilen Temsilci", str(stats_summary["gemini_analyzed"]))
     table.add_row("Düşük Güven Tekil Doğrulama", str(stats_summary["low_conf_reverified"]))

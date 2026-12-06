@@ -27,7 +27,7 @@ from src.contact_sheet import (
 from src.database import Database
 from src.gphotos_rpc import AuthenticationRequiredError, GPhotosRpcClient
 from src.models import RpcAlbum, RpcAlbumItem, RpcLibraryItem
-from src.safety import is_existing_album_eligible
+from src.safety import is_existing_album_eligible, is_noise_album_title
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -274,6 +274,10 @@ async def _sync_existing_albums(
         exclude_dated=config.albums.exclude_dated_existing_albums,
         allowlist=config.albums.allowlist_existing_albums,
         blocklist=config.albums.blocklist_existing_albums,
+        exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+        narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+        narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+        narrow_event_min_items=config.albums.narrow_event_min_items,
         prune_missing=True,
     )
 
@@ -296,16 +300,33 @@ async def _sync_existing_albums(
                 exclude_dated=config.albums.exclude_dated_existing_albums,
                 allowlist=config.albums.allowlist_existing_albums,
                 blocklist=config.albums.blocklist_existing_albums,
+                source="existing",
+                item_count=album.item_count,
+                start_ts_ms=album.start_ts_ms,
+                end_ts_ms=album.end_ts_ms,
+                exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+                narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+                narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+                narrow_event_min_items=config.albums.narrow_event_min_items,
             )
+            is_noise_alb = is_noise_album_title(album.title)
             fp = prev_fp.get(album.album_media_key)
+            modified_matches = (
+                album.modified_ts_ms is None
+                or fp is None
+                or fp.get("modified_ts_ms") is None
+                or fp.get("modified_ts_ms") == album.modified_ts_ms
+            )
             can_skip = (
                 incremental
                 and fp is not None
                 and fp["item_count"] == album.item_count
                 and fp["stored_photo_rows"] >= album.item_count
+                and modified_matches
                 and (
                     album.is_shared
                     or not eligible
+                    or is_noise_alb
                     or album.item_count == 0
                     or fp["stored_sample_count"] > 0
                 )
@@ -317,8 +338,8 @@ async def _sync_existing_albums(
 
             items = await rpc.get_all_album_items(album.album_media_key, auth_key=album.auth_key)
             sample_items: list[RpcAlbumItem] = []
-            # Sample thumbnails only for living thematic owned albums; still index dedup_keys for all albums.
-            if not album.is_shared and eligible:
+            # Sample thumbnails only for living thematic owned albums (never technical noise albums).
+            if not album.is_shared and eligible and not is_noise_alb:
                 sample_items = _select_evenly_spaced(items, config.scan.album_sample_count)
             sample_keys = {s.dedup_key for s in sample_items}
             db.replace_album_photos(album.album_media_key, items, sample_dedup_keys=sample_keys)
@@ -565,6 +586,17 @@ async def run_scan(
                 media_infos = await rpc.get_batch_media_info([i.media_key for i in queued_items])
                 db.update_photo_metadata_batch(media_infos)
 
+                if config.scan.enable_server_noise_index and hasattr(rpc, "search_library_keys"):
+                    for query_str, noise_label in (("Screenshots", "screenshot"), ("Receipts", "receipt_doc")):
+                        try:
+                            s_mkeys, s_dkeys = await rpc.search_library_keys(
+                                query_str,
+                                max_pages=config.scan.server_noise_max_pages,
+                            )
+                            db.update_server_noise_hints(s_mkeys, s_dkeys, noise_label)
+                        except Exception as exc:
+                            logger.warning("Server noise index query '%s' failed: %s", query_str, exc)
+
                 sem = asyncio.Semaphore(config.browser.thumbnail_concurrency)
                 downloaded_count = 0
 
@@ -612,6 +644,12 @@ async def run_scan(
                 max_distance=config.scan.burst_hamming_threshold,
             )
             db.update_burst_groups(burst_assignments)
+            geo_propagated = 0
+            if config.scan.enable_temporal_geo_propagation:
+                geo_propagated = db.propagate_temporal_locations(
+                    max_gap_minutes=config.scan.geo_propagation_max_gap_minutes,
+                    max_distance_meters=config.scan.geo_propagation_max_distance_meters,
+                )
             db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
     burst_dups = sum(1 for _, is_rep in burst_assignments.values() if not is_rep)
@@ -627,6 +665,7 @@ async def run_scan(
         "queued": len(queued_items),
         "thumbnails_cached": downloaded_count,
         "burst_duplicates": burst_dups,
+        "geo_propagated": geo_propagated,
         "saved_cursor": saved_cursor,
     }
 
@@ -644,5 +683,6 @@ async def run_scan(
     table.add_row("Analiz Kuyruğuna Alınan (pending)", str(summary["queued"]))
     table.add_row("İndirilen/Önbellekli Thumbnail (=w384-h384-c)", str(summary["thumbnails_cached"]))
     table.add_row("Tespit Edilen Seri Çekim (Burst) Kopyası", str(summary["burst_duplicates"]))
+    table.add_row("Konum Mirası ile Zenginleştirilen", str(summary["geo_propagated"]))
     console.print(table)
     return summary

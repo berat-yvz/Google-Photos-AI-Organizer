@@ -18,7 +18,7 @@ from google.genai import types
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
-from sklearn.cluster import AgglomerativeClustering
+from sklearn.cluster import HDBSCAN, AgglomerativeClustering
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
 from src.config import AppConfig
@@ -34,6 +34,8 @@ from src.preview_report import generate_plan_preview_html
 from src.safety import strip_date_tokens, validate_thematic_album_title
 from src.vision_analyzer import (
     _is_retryable_api_error,
+    _is_schema_unsupported_error,
+    extract_json_object,
     extract_retry_delay_seconds,
     resolve_gemini_api_key,
     sanitize_thematic_title,
@@ -368,47 +370,111 @@ class GeminiPlannerService:
             vectors.extend(_embed_chunk(chunk))
         return vectors
 
+    def _generate_structured_text(
+        self,
+        *,
+        prompt: str,
+        system_instruction: str,
+        response_schema: type[Any],
+        quota_label: str = "LLM",
+    ) -> Any:
+        primary_text = (self.config.vision.text_model or "").strip() or self.config.vision.model
+        fallback_model = self.config.vision.model
+        candidates = [primary_text]
+        if fallback_model and fallback_model != primary_text:
+            candidates.append(fallback_model)
+
+        max_attempts = max(self.config.vision.max_retries, 6)
+        last_exc: Exception | None = None
+
+        for model_name in candidates:
+            use_schema = True
+            for attempt in range(max_attempts):
+                try:
+                    if use_schema:
+                        cfg = types.GenerateContentConfig(
+                            temperature=0.0,
+                            system_instruction=system_instruction,
+                            response_mime_type="application/json",
+                            response_schema=response_schema,
+                        )
+                        req_prompt = prompt
+                    else:
+                        schema_hint = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
+                        req_prompt = (
+                            f"{prompt}\n\n"
+                            "Yanıtını SADECE aşağıdaki JSON şemasına tam uyan geçerli bir JSON nesnesi "
+                            f"olarak ver (açıklama veya ek metin yazma):\n{schema_hint}"
+                        )
+                        cfg = types.GenerateContentConfig(
+                            temperature=0.0,
+                            system_instruction=system_instruction,
+                        )
+
+                    resp = self.client.models.generate_content(
+                        model=model_name,
+                        contents=[req_prompt],
+                        config=cfg,
+                    )
+                    if self.config.vision.request_delay_sec > 0:
+                        time.sleep(self.config.vision.request_delay_sec)
+                    if getattr(resp, "parsed", None) is not None:
+                        return resp.parsed
+                    raw_text = extract_json_object(getattr(resp, "text", None) or "")
+                    return response_schema.model_validate_json(raw_text)
+                except Exception as exc:
+                    if use_schema and _is_schema_unsupported_error(exc):
+                        use_schema = False
+                        continue
+                    if not _is_retryable_api_error(exc):
+                        if model_name != candidates[-1]:
+                            last_exc = exc
+                            break
+                        raise
+                    last_exc = exc
+                    if attempt + 1 >= max_attempts:
+                        break
+                    parsed_delay = extract_retry_delay_seconds(exc)
+                    if parsed_delay is not None:
+                        console.print(
+                            f"[yellow]{quota_label} Free Tier kotası doldu — {parsed_delay:.0f} sn bekleniyor...[/yellow]"
+                        )
+                        time.sleep(parsed_delay)
+                    else:
+                        time.sleep(min(45.0, 2.0 * (2**attempt)))
+
+            if model_name != candidates[-1]:
+                logger.warning(
+                    "Text model '%s' failed (%s); falling back to '%s'.",
+                    model_name,
+                    last_exc,
+                    candidates[-1],
+                )
+
+        assert last_exc is not None
+        raise last_exc
+
     def name_umbrella_clusters(
         self,
         cluster_briefs: list[dict[str, Any]],
         existing_titles: list[str],
     ) -> dict[str, str]:
-        """Use a single text-only Gemini call to standardize umbrella Turkish album titles."""
+        """Use a single text-only LLM call to standardize umbrella Turkish album titles."""
         if not cluster_briefs:
             return {}
 
-        @retry(
-            retry=retry_if_exception(_is_retryable_api_error),
-            stop=stop_after_attempt(self.config.vision.max_retries),
-            wait=wait_exponential_jitter(initial=2, max=45),
-            reraise=True,
+        prompt = (
+            f"Mevcut Albüm Başlıkları (Bunlarla çakışma): {json.dumps(existing_titles, ensure_ascii=False)}\n\n"
+            "Adlandırılacak Kümeler:\n"
+            f"{json.dumps(cluster_briefs, ensure_ascii=False, indent=2)}\n\n"
+            "Her küme için `cluster_id` ile eşleşen tematik Türkçe çatı albüm başlıklarını döndür."
         )
-        def _invoke_naming() -> ClusterNamingResponse:
-            prompt = (
-                f"Mevcut Albüm Başlıkları (Bunlarla çakışma): {json.dumps(existing_titles, ensure_ascii=False)}\n\n"
-                "Adlandırılacak Kümeler:\n"
-                f"{json.dumps(cluster_briefs, ensure_ascii=False, indent=2)}\n\n"
-                "Her küme için `cluster_id` ile eşleşen tematik Türkçe çatı albüm başlıklarını döndür."
-            )
-            cfg = types.GenerateContentConfig(
-                temperature=0.0,
-                system_instruction=_NAMING_SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                response_schema=ClusterNamingResponse,
-            )
-            resp = self.client.models.generate_content(
-                model=self.config.vision.model,
-                contents=[prompt],
-                config=cfg,
-            )
-            if self.config.vision.request_delay_sec > 0:
-                time.sleep(self.config.vision.request_delay_sec)
-            if getattr(resp, "parsed", None) is not None:
-                return resp.parsed
-            raw_text = getattr(resp, "text", None) or ""
-            return ClusterNamingResponse.model_validate_json(raw_text)
-
-        parsed = _invoke_naming()
+        parsed: ClusterNamingResponse = self._generate_structured_text(
+            prompt=prompt,
+            system_instruction=_NAMING_SYSTEM_INSTRUCTION,
+            response_schema=ClusterNamingResponse,
+            quota_label="İsimlendirme LLM",
+        )
         return {p.cluster_id: p.album_title for p in parsed.proposals}
 
     def judge_borderline_matches(
@@ -421,51 +487,8 @@ class GeminiPlannerService:
         if not pairs:
             return {}
 
-        max_attempts = max(self.config.vision.max_retries, 6)
         effective_batch = max(1, int(batch_size))
         verdicts: dict[str, tuple[bool, str]] = {}
-
-        def _invoke_chunk(chunk: list[dict[str, Any]]) -> BorderlineJudgeResponse:
-            prompt = (
-                "Aşağıdaki sınırda kalmış fotoğraf ↔ aday albüm eşleşmelerini denetle ve her `pair_id` için karar ver:\n"
-                f"{json.dumps(chunk, ensure_ascii=False, indent=2)}"
-            )
-            cfg = types.GenerateContentConfig(
-                temperature=0.0,
-                system_instruction=_BORDERLINE_JUDGE_SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                response_schema=BorderlineJudgeResponse,
-            )
-            last_exc: Exception | None = None
-            for attempt in range(max_attempts):
-                try:
-                    resp = self.client.models.generate_content(
-                        model=self.config.vision.model,
-                        contents=[prompt],
-                        config=cfg,
-                    )
-                    if self.config.vision.request_delay_sec > 0:
-                        time.sleep(self.config.vision.request_delay_sec)
-                    if getattr(resp, "parsed", None) is not None:
-                        return resp.parsed
-                    raw_text = getattr(resp, "text", None) or ""
-                    return BorderlineJudgeResponse.model_validate_json(raw_text)
-                except Exception as exc:
-                    if not _is_retryable_api_error(exc):
-                        raise
-                    last_exc = exc
-                    if attempt + 1 >= max_attempts:
-                        raise
-                    parsed_delay = extract_retry_delay_seconds(exc)
-                    if parsed_delay is not None:
-                        console.print(
-                            f"[yellow]Hakem LLM Free Tier kotası doldu — {parsed_delay:.0f} sn bekleniyor...[/yellow]"
-                        )
-                        time.sleep(parsed_delay)
-                    else:
-                        time.sleep(min(45.0, 2.0 * (2**attempt)))
-            assert last_exc is not None
-            raise last_exc
 
         with Progress(
             SpinnerColumn(),
@@ -480,7 +503,16 @@ class GeminiPlannerService:
             )
             for idx in range(0, len(pairs), effective_batch):
                 chunk = pairs[idx : idx + effective_batch]
-                resp = _invoke_chunk(chunk)
+                prompt = (
+                    "Aşağıdaki sınırda kalmış fotoğraf ↔ aday albüm eşleşmelerini denetle ve her `pair_id` için karar ver:\n"
+                    f"{json.dumps(chunk, ensure_ascii=False, indent=2)}"
+                )
+                resp: BorderlineJudgeResponse = self._generate_structured_text(
+                    prompt=prompt,
+                    system_instruction=_BORDERLINE_JUDGE_SYSTEM_INSTRUCTION,
+                    response_schema=BorderlineJudgeResponse,
+                    quota_label="Hakem LLM",
+                )
                 for d in resp.decisions:
                     verdicts[d.pair_id] = (bool(d.approved), d.reason.strip())
                 progress.advance(task_id, advance=len(chunk))
@@ -533,6 +565,93 @@ def _build_cluster_brief(cluster_id: str, member_rows: list[Any]) -> dict[str, A
     }
 
 
+def _cluster_unmatched_vectors(
+    unmatched_mat: np.ndarray,
+    *,
+    algorithm: str = "agglomerative",
+    distance_threshold: float = 0.14,
+    hdbscan_min_cluster_size: int = 5,
+    hdbscan_min_samples: int = 3,
+) -> np.ndarray:
+    """Cluster unmatched photo embeddings using AgglomerativeClustering or HDBSCAN."""
+    n_samples = len(unmatched_mat)
+    if n_samples <= 1:
+        return np.zeros(n_samples, dtype=int)
+
+    algo = (algorithm or "agglomerative").strip().lower()
+    if algo == "hdbscan" and n_samples >= max(hdbscan_min_cluster_size, 4):
+        eff_min_samples = max(1, min(hdbscan_min_samples, hdbscan_min_cluster_size))
+        clusterer = HDBSCAN(
+            min_cluster_size=hdbscan_min_cluster_size,
+            min_samples=eff_min_samples,
+            metric="euclidean",
+            allow_single_cluster=True,
+            copy=True,
+        )
+        raw_labels = clusterer.fit_predict(unmatched_mat)
+        # Convert HDBSCAN noise (-1) into isolated singleton labels so noise is never merged together
+        next_label = int(np.max(raw_labels)) + 1 if np.any(raw_labels >= 0) else 0
+        out = raw_labels.copy()
+        for idx, lbl in enumerate(raw_labels):
+            if int(lbl) < 0:
+                out[idx] = next_label
+                next_label += 1
+        return out
+
+    clustering = AgglomerativeClustering(
+        n_clusters=None,
+        metric="cosine",
+        linkage="average",
+        distance_threshold=max(0.01, float(distance_threshold)),
+    )
+    return clustering.fit_predict(unmatched_mat)
+
+
+def apply_cohesion_guard(
+    members: list[Any],
+    vectors_by_key: dict[str, np.ndarray],
+    *,
+    min_album_size: int,
+    min_cohesion: float,
+    min_member_sim: float,
+) -> tuple[list[Any], list[Any], float]:
+    """
+    Prune low-similarity outlier members from a candidate umbrella cluster and verify
+    that the remaining cluster satisfies `min_cohesion` and `min_album_size`.
+
+    Returns:
+        (kept_members, rejected_members, cohesion_score)
+        If the cluster fails cohesion or size after pruning, kept_members is [].
+    """
+    if not members:
+        return [], [], 0.0
+
+    mat = np.stack([vectors_by_key[r["media_key"]] for r in members])
+    centroid = normalize_vector(np.mean(mat, axis=0))
+    sims = mat @ centroid
+
+    kept: list[Any] = []
+    outliers: list[Any] = []
+    for row, sim in zip(members, sims, strict=True):
+        if float(sim) >= min_member_sim:
+            kept.append(row)
+        else:
+            outliers.append(row)
+
+    if len(kept) < min_album_size:
+        return [], list(members), float(np.mean(sims))
+
+    kept_mat = np.stack([vectors_by_key[r["media_key"]] for r in kept])
+    kept_centroid = normalize_vector(np.mean(kept_mat, axis=0))
+    kept_sims = kept_mat @ kept_centroid
+    cohesion = float(np.mean(kept_sims))
+
+    if cohesion < min_cohesion:
+        return [], list(members), cohesion
+
+    return kept, outliers, cohesion
+
+
 def run_plan(
     config: AppConfig,
     *,
@@ -542,6 +661,7 @@ def run_plan(
     enable_abtt_csls: bool | None = None,
     enable_borderline_judge: bool | None = None,
     enable_session_smoothing: bool | None = None,
+    cluster_algorithm: str | None = None,
     output_path: Path | None = None,
     genai_client: Any | None = None,
 ) -> PlanDocument:
@@ -583,6 +703,11 @@ def run_plan(
         if enable_session_smoothing is None
         else enable_session_smoothing
     )
+    effective_algorithm = (cluster_algorithm or config.clustering.algorithm).strip().lower()
+    if effective_algorithm not in {"agglomerative", "hdbscan"}:
+        raise ValueError(
+            f"Geçersiz kümeleme algoritması: '{effective_algorithm}'. 'agglomerative' veya 'hdbscan' kullanın."
+        )
     target_plan_path = output_path or config.resolve_path(config.paths.plan_path)
 
     db_path = config.resolve_path(config.paths.db_path)
@@ -594,6 +719,10 @@ def run_plan(
             exclude_dated=config.albums.exclude_dated_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
+            exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+            narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+            narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+            narrow_event_min_items=config.albums.narrow_event_min_items,
         )
         analyzed_rows = db.get_analyzed_photos_for_planning(
             skip_in_albums=effective_skip_in_albums
@@ -694,8 +823,14 @@ def run_plan(
                         progress.advance(task_id)
 
         # --- Stage 1: Partition noise vs non-noise photos ---
+        canonical_map_lower = {
+            k.strip().lower(): v.strip()
+            for k, v in config.albums.canonical_album_map.items()
+            if k and v and k.strip() and v.strip()
+        }
         actions: list[PlanActionItem] = []
         non_noise_rows: list[Any] = []
+        noise_album_cache: dict[str, tuple[str, str] | None] = {}
 
         for row in analyzed_rows:
             if row["is_noise"]:
@@ -710,14 +845,26 @@ def run_plan(
                     )
                 else:
                     noise_title = NOISE_ALBUM_TITLES.get(row["noise_type"] or "screenshot", "Ekran Görüntüleri")
-                    existing_key = album_key_by_title_lower.get(noise_title.lower())
-                    if existing_key:
+                    noise_key_lc = noise_title.lower()
+                    if noise_key_lc not in noise_album_cache:
+                        existing_row = db.get_album_by_title(
+                            noise_title,
+                            include_shared=config.albums.allow_shared_album_writes,
+                        )
+                        noise_album_cache[noise_key_lc] = (
+                            (str(existing_row["album_media_key"]), str(existing_row["title"]))
+                            if existing_row is not None
+                            else None
+                        )
+                    cached_noise = noise_album_cache[noise_key_lc]
+                    if cached_noise is not None:
+                        existing_key, existing_title = cached_noise
                         actions.append(
                             PlanActionItem(
                                 media_key=row["media_key"],
                                 dedup_key=row["dedup_key"],
                                 action_type="add_to_existing",
-                                target_album_title=album_title_by_key[existing_key],
+                                target_album_title=existing_title,
                                 target_album_key=existing_key,
                                 reason=f"Mevcut teknik gürültü albümü ({row['noise_type']})",
                             )
@@ -827,6 +974,8 @@ def run_plan(
             if album_matrix is not None and len(album_keys_ordered) > 0:
                 raw_sims = album_matrix @ pvec
                 vision_match = (row["matched_existing_album"] or "").strip().lower()
+                if vision_match in canonical_map_lower:
+                    vision_match = canonical_map_lower[vision_match].lower()
                 vision_key = album_key_by_title_lower.get(vision_match)
                 vision_idx = album_idx_by_key.get(vision_key) if vision_key else None
 
@@ -993,13 +1142,13 @@ def run_plan(
             else:
                 unmatched_mat = np.stack([stage3_vectors[r["media_key"]] for r in unmatched_rows])
                 distance_threshold = max(0.01, 1.0 - stage3_merge_threshold)
-                clustering = AgglomerativeClustering(
-                    n_clusters=None,
-                    metric="cosine",
-                    linkage="average",
+                labels = _cluster_unmatched_vectors(
+                    unmatched_mat,
+                    algorithm=effective_algorithm,
                     distance_threshold=distance_threshold,
+                    hdbscan_min_cluster_size=config.clustering.hdbscan_min_cluster_size,
+                    hdbscan_min_samples=config.clustering.hdbscan_min_samples,
                 )
-                labels = clustering.fit_predict(unmatched_mat)
 
             raw_clusters: dict[int, list[Any]] = {}
             for row, lbl in zip(unmatched_rows, labels, strict=True):
@@ -1008,19 +1157,54 @@ def run_plan(
             large_clusters: dict[str, list[Any]] = {}
             large_centroids: dict[str, np.ndarray] = {}
             micro_clusters: list[tuple[str, list[Any], np.ndarray]] = []
+            cohesion_rejected_clusters: list[tuple[str, list[Any], float]] = []
+
+            min_cohesion = (
+                config.clustering.min_cluster_cohesion_abtt
+                if abtt_active
+                else config.clustering.min_cluster_cohesion_raw
+            )
+            min_member_sim = (
+                config.clustering.min_member_centroid_sim_abtt
+                if abtt_active
+                else config.clustering.min_member_centroid_sim_raw
+            )
 
             large_idx = 1
             micro_idx = 1
             for _, members in sorted(raw_clusters.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                centroid = normalize_vector(
-                    np.mean(np.stack([stage3_vectors[r["media_key"]] for r in members]), axis=0)
-                )
                 if len(members) >= effective_min_album_size:
+                    if config.clustering.enable_cohesion_guard:
+                        kept, rejected, cohesion_score = apply_cohesion_guard(
+                            members,
+                            stage3_vectors,
+                            min_album_size=effective_min_album_size,
+                            min_cohesion=min_cohesion,
+                            min_member_sim=min_member_sim,
+                        )
+                        if not kept:
+                            cid = f"C{len(cohesion_rejected_clusters) + 1}"
+                            cohesion_rejected_clusters.append((cid, rejected, cohesion_score))
+                            continue
+                        members = kept
+                        for out_row in rejected:
+                            cid = f"M{micro_idx}"
+                            micro_idx += 1
+                            micro_clusters.append(
+                                (cid, [out_row], stage3_vectors[out_row["media_key"]])
+                            )
+
                     cid = f"U{large_idx}"
                     large_idx += 1
+                    centroid = normalize_vector(
+                        np.mean(np.stack([stage3_vectors[r["media_key"]] for r in members]), axis=0)
+                    )
                     large_clusters[cid] = members
                     large_centroids[cid] = centroid
                 else:
+                    centroid = normalize_vector(
+                        np.mean(np.stack([stage3_vectors[r["media_key"]] for r in members]), axis=0)
+                    )
                     cid = f"M{micro_idx}"
                     micro_idx += 1
                     micro_clusters.append((cid, members, centroid))
@@ -1129,6 +1313,34 @@ def run_plan(
                             )
                         )
 
+            for cid, members, cohesion_score in cohesion_rejected_clusters:
+                brief = _build_cluster_brief(cid, members)
+                raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or ["Ayrışmayan Kareler"])[0]
+                clean_sug = sanitize_thematic_title(raw_sug, (brief["top_themes"] or [""])[0])
+                cohesion_val = round(max(0.0, cohesion_score), 4)
+                unassigned_summaries.append(
+                    UnassignedClusterSummary(
+                        cluster_id=cid,
+                        suggested_title=clean_sug,
+                        photo_count=len(members),
+                        best_candidate_album=None,
+                        best_similarity=cohesion_val,
+                        media_keys=[r["media_key"] for r in members],
+                    )
+                )
+                for r in members:
+                    actions.append(
+                        PlanActionItem(
+                            media_key=r["media_key"],
+                            dedup_key=r["dedup_key"],
+                            action_type="unassigned_review",
+                            target_album_title=None,
+                            target_album_key=None,
+                            similarity_score=cohesion_val,
+                            reason=f"Küme içi tutarlılık eşik altında (cohesion={cohesion_val:.2f})",
+                        )
+                    )
+
             # --- Stage 4: Standardize Turkish umbrella titles via LLM + Date-Ban Guard ---
             if large_clusters:
                 briefs = [_build_cluster_brief(cid, members) for cid, members in large_clusters.items()]
@@ -1143,10 +1355,28 @@ def run_plan(
                     members = large_clusters[cid]
                     fallback = (brief["top_suggested_albums"] or brief["top_themes"] or ["Tematik Koleksiyon"])[0]
                     raw_title = proposed_map.get(cid) or fallback
+                    mapped_canonical = canonical_map_lower.get(raw_title.strip().lower())
+                    if mapped_canonical:
+                        raw_title = mapped_canonical
                     safe_title = sanitize_thematic_title(raw_title, (brief["top_themes"] or [""])[0])
                     ok, reason = validate_thematic_album_title(safe_title)
                     if not ok:
                         raise RuntimeError(f"Date-ban validator rejected cluster title '{safe_title}': {reason}")
+                    canonical_existing_key = album_key_by_title_lower.get(safe_title.lower())
+                    if canonical_existing_key:
+                        target_existing_title = album_title_by_key[canonical_existing_key]
+                        for r in members:
+                            actions.append(
+                                PlanActionItem(
+                                    media_key=r["media_key"],
+                                    dedup_key=r["dedup_key"],
+                                    action_type="add_to_existing",
+                                    target_album_title=target_existing_title,
+                                    target_album_key=canonical_existing_key,
+                                    reason=f"Kanonik çatı albüm eşlemesi ({len(members)} öğe)",
+                                )
+                            )
+                        continue
                     final_title = _ensure_unique_thematic_title(safe_title, used_titles_lower)
 
                     for r in members:

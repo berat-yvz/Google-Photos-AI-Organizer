@@ -93,6 +93,10 @@ async def run_execute(
             exclude_dated=config.albums.exclude_dated_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
+            exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+            narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+            narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+            narrow_event_min_items=config.albums.narrow_event_min_items,
         )
         completed_keys = db.get_completed_plan_media_keys()
         pending_actions = [a for a in doc.actions if a.media_key not in completed_keys]

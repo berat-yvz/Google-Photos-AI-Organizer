@@ -3,6 +3,43 @@
 from __future__ import annotations
 
 import re
+import time
+
+NOISE_ALBUM_TITLES_SET: frozenset[str] = frozenset(
+    {
+        "ekran görüntüleri",
+        "belgeler ve fişler",
+        "tahta ve slayt notları",
+        "bulanık ve hatalı çekimler",
+        "ürün ve alışveriş referansları",
+        "indirilen görseller ve afişler",
+        "screenshots",
+        "documents and receipts",
+        "slides and whiteboards",
+        "blurry and accidental shots",
+        "product and shopping references",
+        "downloaded images and graphics",
+    }
+)
+
+
+def is_noise_album_title(title: str | None) -> bool:
+    """Return True if title matches a built-in technical/noise album name."""
+    if not title:
+        return False
+    return title.strip().casefold() in NOISE_ALBUM_TITLES_SET
+
+
+def normalize_epoch_ms(ts: int | float | None) -> int | None:
+    """Normalize Unix epoch seconds or milliseconds into milliseconds."""
+    if ts is None:
+        return None
+    val = int(ts)
+    if val <= 0:
+        return None
+    if val < 10_000_000_000:
+        return val * 1000
+    return val
 
 READ_RPC_IDS: frozenset[str] = frozenset({"lcxiM", "EzkLib", "EWgK9e", "Z5xsfc", "snAcKc"})
 WRITE_RPC_IDS: frozenset[str] = frozenset({"OXvT9d", "E1Cajb"})
@@ -84,6 +121,23 @@ _SEASON_TEMPORAL_PATTERN = re.compile(
     r"|\b(?:yaz|kış|kis|ilkbahar|sonbahar|summer|winter|spring|autumn|fall)\s*(?:'?\d{2}|\d{4})\b",
     re.IGNORECASE,
 )
+_HOLIDAY_THEMATIC_ALLOW_RE = re.compile(
+    r"\b(?:"
+    r"doğum\s+günü|dogum\s+gunu|anneler\s+günü|babalar\s+günü|sevgililer\s+günü|"
+    r"mezuniyet\s+günü|düğün\s+günü|nişan\s+günü|yılbaşı|yilbasi|"
+    r"birthday|graduation\s+day|wedding\s+day|mother['’]?s\s+day|father['’]?s\s+day|valentine['’]?s\s+day"
+    r")\b",
+    re.IGNORECASE,
+)
+_SINGLE_EVENT_TEMPORAL_PATTERN = re.compile(
+    r"(?:"
+    r"(?:\b(?:günü|gunu|haftası|haftasi|hafta\s+sonu)\b\s*$)"
+    r"|\b(?:yaz|kış|kis|bahar|ilkbahar|sonbahar|kampüs|kampus|buluşma|bulusma|uçuş|ucus|gezi|etkinlik)\s+(?:günü|gunu|haftası|haftasi)\b"
+    r"|\b(?:summer|winter|spring|autumn|fall)\s+day\b"
+    r"|\bweekend\s+trip\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def validate_thematic_album_title(title: str) -> tuple[bool, str | None]:
@@ -109,6 +163,14 @@ def validate_thematic_album_title(title: str) -> tuple[bool, str | None]:
     if temporal_match:
         return False, f"Temporal/seasonal date label '{temporal_match.group(0)}' detected in album title: '{cleaned}'"
 
+    if not _HOLIDAY_THEMATIC_ALLOW_RE.search(cleaned):
+        single_event_match = _SINGLE_EVENT_TEMPORAL_PATTERN.search(cleaned)
+        if single_event_match:
+            return (
+                False,
+                f"Single-event temporal label '{single_event_match.group(0)}' detected in album title: '{cleaned}'",
+            )
+
     return True, None
 
 
@@ -127,29 +189,100 @@ def strip_date_tokens(text: str) -> str:
     return cleaned
 
 
+def explain_existing_album_eligibility(
+    title: str,
+    *,
+    exclude_dated: bool = True,
+    allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
+    blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+    source: str = "existing",
+    item_count: int | None = None,
+    start_ts_ms: int | None = None,
+    end_ts_ms: int | None = None,
+    exclude_narrow_event_albums: bool = False,
+    narrow_event_max_span_days: float = 4.0,
+    narrow_event_min_age_days: float = 30.0,
+    narrow_event_min_items: int = 10,
+    now_ts_ms: int | None = None,
+) -> tuple[bool, str]:
+    """Evaluate existing album eligibility and return (eligible, reason)."""
+    cleaned = (title or "").strip()
+    if not cleaned:
+        return False, "Boş albüm başlığı"
+
+    normalized = cleaned.casefold()
+    block_set = {item.strip().casefold() for item in (blocklist or ()) if item and item.strip()}
+    if normalized in block_set:
+        return False, "blocklist_existing_albums içinde engelli"
+
+    allow_set = {item.strip().casefold() for item in (allowlist or ()) if item and item.strip()}
+    if normalized in allow_set:
+        return True, "allowlist_existing_albums ile izinli"
+
+    if source == "created_by_tool" and is_noise_album_title(cleaned):
+        return True, "Araç tarafından oluşturulan teknik gürültü albümü"
+
+    if exclude_dated:
+        is_valid, reason = validate_thematic_album_title(cleaned)
+        if not is_valid:
+            return False, reason or "Tarih/tekil etkinlik başlığı tespit edildi"
+
+    if exclude_narrow_event_albums and source == "existing":
+        norm_start = normalize_epoch_ms(start_ts_ms)
+        norm_end = normalize_epoch_ms(end_ts_ms)
+        if (
+            norm_start is not None
+            and norm_end is not None
+            and norm_end >= norm_start > 0
+            and (item_count or 0) >= narrow_event_min_items
+        ):
+            eff_now_ms = now_ts_ms if now_ts_ms is not None else int(time.time() * 1000)
+            span_ms = norm_end - norm_start
+            age_ms = eff_now_ms - norm_end
+            if (
+                span_ms <= narrow_event_max_span_days * 86_400_000
+                and age_ms >= narrow_event_min_age_days * 86_400_000
+            ):
+                span_days = span_ms / 86_400_000
+                age_days = age_ms / 86_400_000
+                return (
+                    False,
+                    f"Dar zaman aralıklı eski etkinlik ({span_days:.1f} gün aralık, {age_days:.0f} gün önce)",
+                )
+
+    return True, "Yaşayan tematik albüm"
+
+
 def is_existing_album_eligible(
     title: str,
     *,
     exclude_dated: bool = True,
     allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
     blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+    source: str = "existing",
+    item_count: int | None = None,
+    start_ts_ms: int | None = None,
+    end_ts_ms: int | None = None,
+    exclude_narrow_event_albums: bool = False,
+    narrow_event_max_span_days: float = 4.0,
+    narrow_event_min_age_days: float = 30.0,
+    narrow_event_min_items: int = 10,
+    now_ts_ms: int | None = None,
 ) -> bool:
     """Determine whether an existing album is eligible as a living thematic target."""
-    cleaned = (title or "").strip()
-    if not cleaned:
-        return False
-
-    normalized = cleaned.casefold()
-    block_set = {item.strip().casefold() for item in (blocklist or ()) if item and item.strip()}
-    if normalized in block_set:
-        return False
-
-    allow_set = {item.strip().casefold() for item in (allowlist or ()) if item and item.strip()}
-    if normalized in allow_set:
-        return True
-
-    if exclude_dated:
-        is_valid, _ = validate_thematic_album_title(cleaned)
-        return is_valid
-
-    return True
+    eligible, _ = explain_existing_album_eligibility(
+        title,
+        exclude_dated=exclude_dated,
+        allowlist=allowlist,
+        blocklist=blocklist,
+        source=source,
+        item_count=item_count,
+        start_ts_ms=start_ts_ms,
+        end_ts_ms=end_ts_ms,
+        exclude_narrow_event_albums=exclude_narrow_event_albums,
+        narrow_event_max_span_days=narrow_event_max_span_days,
+        narrow_event_min_age_days=narrow_event_min_age_days,
+        narrow_event_min_items=narrow_event_min_items,
+        now_ts_ms=now_ts_ms,
+    )
+    return eligible

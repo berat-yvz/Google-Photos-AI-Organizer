@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import json
+import math
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
 from src.models import PlanActionItem, RpcAlbum, RpcAlbumItem, RpcBulkMediaInfo, RpcLibraryItem
-from src.safety import is_existing_album_eligible
+from src.safety import is_existing_album_eligible, is_noise_album_title
 
 _PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized")
 
@@ -24,6 +26,9 @@ CREATE TABLE IF NOT EXISTS albums (
     source TEXT NOT NULL DEFAULT 'existing',
     description_enriched TEXT,
     centroid_blob BLOB,
+    start_ts_ms INTEGER,
+    end_ts_ms INTEGER,
+    modified_ts_ms INTEGER,
     last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -61,6 +66,7 @@ CREATE TABLE IF NOT EXISTS photos (
     is_archived INTEGER NOT NULL DEFAULT 0,
     is_owned INTEGER NOT NULL DEFAULT 1,
     in_existing_album INTEGER NOT NULL DEFAULT 0,
+    server_noise_hint TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     error_message TEXT,
     discovered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -132,6 +138,12 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE albums ADD COLUMN is_thematic_eligible INTEGER NOT NULL DEFAULT 1"
             )
+        if "start_ts_ms" not in album_cols:
+            self.conn.execute("ALTER TABLE albums ADD COLUMN start_ts_ms INTEGER")
+        if "end_ts_ms" not in album_cols:
+            self.conn.execute("ALTER TABLE albums ADD COLUMN end_ts_ms INTEGER")
+        if "modified_ts_ms" not in album_cols:
+            self.conn.execute("ALTER TABLE albums ADD COLUMN modified_ts_ms INTEGER")
 
         photo_cols = {
             row["name"]
@@ -143,6 +155,8 @@ class Database:
             self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lat REAL")
         if "geo_lon" not in photo_cols:
             self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lon REAL")
+        if "server_noise_hint" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN server_noise_hint TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at_ms);"
         )
@@ -163,9 +177,17 @@ class Database:
         exclude_dated: bool = True,
         allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
         blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+        exclude_narrow_event_albums: bool = False,
+        narrow_event_max_span_days: float = 4.0,
+        narrow_event_min_age_days: float = 30.0,
+        narrow_event_min_items: int = 10,
         prune_missing: bool = False,
     ) -> int:
         album_list = list(albums)
+        existing_sources = {
+            str(r["album_media_key"]): str(r["source"] or "existing")
+            for r in self.conn.execute("SELECT album_media_key, source FROM albums").fetchall()
+        }
         rows = [
             (
                 a.album_media_key,
@@ -179,9 +201,20 @@ class Database:
                     exclude_dated=exclude_dated,
                     allowlist=allowlist,
                     blocklist=blocklist,
+                    source=existing_sources.get(a.album_media_key, "existing"),
+                    item_count=a.item_count,
+                    start_ts_ms=a.start_ts_ms,
+                    end_ts_ms=a.end_ts_ms,
+                    exclude_narrow_event_albums=exclude_narrow_event_albums,
+                    narrow_event_max_span_days=narrow_event_max_span_days,
+                    narrow_event_min_age_days=narrow_event_min_age_days,
+                    narrow_event_min_items=narrow_event_min_items,
                 )
                 else 0,
                 a.auth_key,
+                a.start_ts_ms,
+                a.end_ts_ms,
+                a.modified_ts_ms,
             )
             for a in album_list
         ]
@@ -191,9 +224,9 @@ class Database:
                     """
                     INSERT INTO albums (
                         album_media_key, title, url, item_count, is_shared, is_thematic_eligible,
-                        auth_key, source, last_synced_at
+                        auth_key, start_ts_ms, end_ts_ms, modified_ts_ms, source, last_synced_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'existing', CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'existing', CURRENT_TIMESTAMP)
                     ON CONFLICT(album_media_key) DO UPDATE SET
                         title = excluded.title,
                         url = excluded.url,
@@ -205,6 +238,9 @@ class Database:
                             ELSE albums.centroid_blob
                         END,
                         auth_key = COALESCE(excluded.auth_key, albums.auth_key),
+                        start_ts_ms = COALESCE(excluded.start_ts_ms, albums.start_ts_ms),
+                        end_ts_ms = COALESCE(excluded.end_ts_ms, albums.end_ts_ms),
+                        modified_ts_ms = COALESCE(excluded.modified_ts_ms, albums.modified_ts_ms),
                         last_synced_at = CURRENT_TIMESTAMP
                     """,
                     rows,
@@ -232,10 +268,18 @@ class Database:
         exclude_dated: bool = True,
         allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
         blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+        exclude_narrow_event_albums: bool = False,
+        narrow_event_max_span_days: float = 4.0,
+        narrow_event_min_age_days: float = 30.0,
+        narrow_event_min_items: int = 10,
     ) -> dict[str, list[str]]:
         """Re-evaluate is_thematic_eligible for all albums against current config rules."""
         rows = self.conn.execute(
-            "SELECT album_media_key, title, is_shared, is_thematic_eligible FROM albums"
+            """
+            SELECT album_media_key, title, is_shared, is_thematic_eligible,
+                   source, item_count, start_ts_ms, end_ts_ms
+            FROM albums
+            """
         ).fetchall()
         updates: list[tuple[int, str]] = []
         eligible_titles: list[str] = []
@@ -246,6 +290,14 @@ class Database:
                 exclude_dated=exclude_dated,
                 allowlist=allowlist,
                 blocklist=blocklist,
+                source=str(row["source"] or "existing"),
+                item_count=int(row["item_count"] or 0),
+                start_ts_ms=row["start_ts_ms"],
+                end_ts_ms=row["end_ts_ms"],
+                exclude_narrow_event_albums=exclude_narrow_event_albums,
+                narrow_event_max_span_days=narrow_event_max_span_days,
+                narrow_event_min_age_days=narrow_event_min_age_days,
+                narrow_event_min_items=narrow_event_min_items,
             )
             val = 1 if eligible else 0
             if int(row["is_thematic_eligible"]) != val:
@@ -288,6 +340,7 @@ class Database:
                    a.item_count,
                    a.is_shared,
                    a.is_thematic_eligible,
+                   a.modified_ts_ms,
                    COUNT(ap.dedup_key) AS stored_photo_rows,
                    SUM(
                        CASE
@@ -310,6 +363,7 @@ class Database:
                 "item_count": int(row["item_count"] or 0),
                 "is_shared": bool(row["is_shared"]),
                 "is_thematic_eligible": bool(row["is_thematic_eligible"]),
+                "modified_ts_ms": row["modified_ts_ms"],
                 "stored_photo_rows": int(row["stored_photo_rows"] or 0),
                 "stored_sample_count": int(row["stored_sample_count"] or 0),
             }
@@ -536,6 +590,7 @@ class Database:
         *,
         include_shared: bool = False,
         only_eligible: bool = True,
+        exclude_noise_albums: bool = True,
     ) -> list[sqlite3.Row]:
         shared_clause = "" if include_shared else "AND is_shared = 0"
         eligible_clause = "AND is_thematic_eligible = 1" if only_eligible else ""
@@ -549,7 +604,10 @@ class Database:
             ORDER BY item_count DESC, title ASC
             """
         )
-        return cur.fetchall()
+        rows = cur.fetchall()
+        if exclude_noise_albums:
+            rows = [r for r in rows if not is_noise_album_title(r["title"])]
+        return rows
 
     def get_album_sample_paths(self, album_media_key: str) -> list[Path]:
         cur = self.conn.execute(
@@ -587,6 +645,7 @@ class Database:
         *,
         include_shared: bool = False,
         only_eligible: bool = True,
+        exclude_noise_albums: bool = True,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         if not include_shared:
@@ -604,6 +663,8 @@ class Database:
         )
         catalog: list[dict[str, Any]] = []
         for row in cur.fetchall():
+            if exclude_noise_albums and is_noise_album_title(row["title"]):
+                continue
             summary = ""
             raw_desc = row["description_enriched"]
             if raw_desc:
@@ -639,14 +700,151 @@ class Database:
         cur = self.conn.execute(
             f"""
             SELECT media_key, dedup_key, thumb_path, file_name, description, location_name,
+                   taken_at_ms, res_width, res_height, geo_lat, server_noise_hint,
                    is_video, burst_group_id, is_burst_rep, in_existing_album
             FROM photos
             WHERE {where_sql}
-            ORDER BY discovered_at ASC, media_key ASC
+            ORDER BY COALESCE(taken_at_ms, 0) ASC, discovered_at ASC, media_key ASC
             {limit_sql}
             """
         )
         return [row for row in cur.fetchall() if Path(row["thumb_path"]).exists()]
+
+    def propagate_temporal_locations(
+        self,
+        *,
+        max_gap_minutes: int = 60,
+        max_distance_meters: float = 2000.0,
+    ) -> int:
+        """
+        Propagate location_name (and missing GPS coords) from nearest time-window neighbor
+        within `max_gap_minutes` when both photos are taken in the same area.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT media_key, taken_at_ms, location_name, geo_lat, geo_lon
+            FROM photos
+            WHERE taken_at_ms IS NOT NULL
+            ORDER BY taken_at_ms ASC, media_key ASC
+            """
+        ).fetchall()
+        if not rows:
+            return 0
+
+        sources: list[tuple[int, str, float | None, float | None]] = []
+        source_ts: list[int] = []
+        for r in rows:
+            loc = (r["location_name"] or "").strip()
+            if not loc:
+                continue
+            ts = int(r["taken_at_ms"])
+            lat = float(r["geo_lat"]) if r["geo_lat"] is not None else None
+            lon = float(r["geo_lon"]) if r["geo_lon"] is not None else None
+            sources.append((ts, loc, lat, lon))
+            source_ts.append(ts)
+
+        if not sources:
+            return 0
+
+        max_gap_ms = max(1, int(max_gap_minutes)) * 60_000
+
+        def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+            r_earth = 6_371_000.0
+            p1, p2 = math.radians(lat1), math.radians(lat2)
+            dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+            a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+            return 2.0 * r_earth * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+        updates: list[tuple[str, float | None, float | None, str]] = []
+        for r in rows:
+            if (r["location_name"] or "").strip():
+                continue
+            ts = int(r["taken_at_ms"])
+            r_lat = float(r["geo_lat"]) if r["geo_lat"] is not None else None
+            r_lon = float(r["geo_lon"]) if r["geo_lon"] is not None else None
+
+            pos = bisect_left(source_ts, ts)
+            candidates: list[tuple[int, str, float | None, float | None]] = []
+            for idx in (pos - 1, pos):
+                if 0 <= idx < len(sources):
+                    c_ts, c_loc, c_lat, c_lon = sources[idx]
+                    gap = abs(c_ts - ts)
+                    if gap > max_gap_ms:
+                        continue
+                    if (
+                        r_lat is not None
+                        and r_lon is not None
+                        and c_lat is not None
+                        and c_lon is not None
+                        and _haversine_m(r_lat, r_lon, c_lat, c_lon) > max_distance_meters
+                    ):
+                        continue
+                    candidates.append((gap, c_loc, c_lat, c_lon))
+
+            if not candidates:
+                continue
+            candidates.sort(key=lambda item: item[0])
+            _, best_loc, best_lat, best_lon = candidates[0]
+            updates.append((best_loc, best_lat, best_lon, str(r["media_key"])))
+
+        if updates:
+            with self.conn:
+                self.conn.executemany(
+                    """
+                    UPDATE photos
+                    SET location_name = ?,
+                        geo_lat = COALESCE(geo_lat, ?),
+                        geo_lon = COALESCE(geo_lon, ?),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE media_key = ?
+                    """,
+                    updates,
+                )
+        return len(updates)
+
+    def update_server_noise_hints(
+        self,
+        media_keys: set[str],
+        dedup_keys: set[str],
+        noise_type: str,
+    ) -> int:
+        """Tag photos discovered in Google Photos server-side search indexes (e.g. Screenshots)."""
+        if not media_keys and not dedup_keys:
+            return 0
+        updated = 0
+        chunk_size = 400
+        with self.conn:
+            if media_keys:
+                mk_list = list(media_keys)
+                for i in range(0, len(mk_list), chunk_size):
+                    chunk = mk_list[i : i + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = self.conn.execute(
+                        f"""
+                        UPDATE photos
+                        SET server_noise_hint = COALESCE(server_noise_hint, ?),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE media_key IN ({placeholders})
+                        """,
+                        [noise_type, *chunk],
+                    )
+                    updated += cur.rowcount
+            if dedup_keys:
+                dk_list = list(dedup_keys)
+                for i in range(0, len(dk_list), chunk_size):
+                    chunk = dk_list[i : i + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = self.conn.execute(
+                        f"""
+                        UPDATE photos
+                        SET server_noise_hint = COALESCE(server_noise_hint, ?),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE dedup_key IN ({placeholders})
+                        """,
+                        [noise_type, *chunk],
+                    )
+                    updated += cur.rowcount
+        return updated
 
     def save_vision_analyses_batch(self, records: list[dict[str, Any]]) -> int:
         if not records:
@@ -888,6 +1086,7 @@ class Database:
         *,
         include_shared: bool = False,
         only_eligible: bool = True,
+        exclude_noise_albums: bool = True,
     ) -> list[sqlite3.Row]:
         """Return existing candidate target albums (owned & eligible only unless overridden)."""
         clauses: list[str] = []
@@ -901,6 +1100,21 @@ class Database:
             SELECT album_media_key, title, item_count, is_shared, description_enriched, centroid_blob
             FROM albums
             {where_sql}
+            ORDER BY item_count DESC, title ASC
+            """
+        )
+        rows = cur.fetchall()
+        if exclude_noise_albums:
+            rows = [r for r in rows if not is_noise_album_title(r["title"])]
+        return rows
+
+    def get_all_albums_for_audit(self) -> list[sqlite3.Row]:
+        """Return all synced albums with timestamps and centroid blobs for offline auditing."""
+        cur = self.conn.execute(
+            """
+            SELECT album_media_key, title, item_count, is_shared, is_thematic_eligible,
+                   source, start_ts_ms, end_ts_ms, modified_ts_ms, description_enriched, centroid_blob
+            FROM albums
             ORDER BY item_count DESC, title ASC
             """
         )

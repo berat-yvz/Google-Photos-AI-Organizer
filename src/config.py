@@ -16,7 +16,7 @@ class BrowserConfig(BaseModel):
     cdp_url: str | None = None
     rpc_timeout_ms: int = Field(default=60000, ge=5000, le=300000)
     thumbnail_concurrency: int = Field(default=8, ge=1, le=32)
-    thumbnail_size_param: str = "w384-h384-c"
+    thumbnail_size_param: str = "w512-h512-no"
 
 
 class ScanConfig(BaseModel):
@@ -25,6 +25,11 @@ class ScanConfig(BaseModel):
     skip_in_albums: bool = True
     album_sample_count: int = Field(default=5, ge=1, le=20)
     burst_hamming_threshold: int = Field(default=5, ge=0, le=64)
+    enable_server_noise_index: bool = True
+    server_noise_max_pages: int = Field(default=6, ge=1, le=50)
+    enable_temporal_geo_propagation: bool = True
+    geo_propagation_max_gap_minutes: int = Field(default=60, ge=1, le=720)
+    geo_propagation_max_distance_meters: float = Field(default=2000.0, ge=50.0, le=50000.0)
 
 
 class AlbumsConfig(BaseModel):
@@ -32,12 +37,19 @@ class AlbumsConfig(BaseModel):
     exclude_dated_existing_albums: bool = True
     allowlist_existing_albums: list[str] = Field(default_factory=list)
     blocklist_existing_albums: list[str] = Field(default_factory=list)
+    exclude_narrow_event_albums: bool = True
+    narrow_event_max_span_days: float = Field(default=4.0, ge=0.5, le=30.0)
+    narrow_event_min_age_days: float = Field(default=30.0, ge=1.0, le=3650.0)
+    narrow_event_min_items: int = Field(default=10, ge=2, le=1000)
+    canonical_album_map: dict[str, str] = Field(default_factory=dict)
     album_item_limit: int = Field(default=20000, ge=1, le=20000)
     write_batch_size: int = Field(default=250, ge=1, le=500)
 
 
 class VisionConfig(BaseModel):
     model: str = "gemini-3.5-flash-lite"
+    fallback_model: str | None = "gemma-4-31b-it"
+    text_model: str | None = "gemma-4-31b-it"
     embedding_model: str = "gemini-embedding-001"
     mode: Literal["contact_sheet", "multi_image"] = "contact_sheet"
     grid_rows: int = Field(default=3, ge=1, le=6)
@@ -47,6 +59,8 @@ class VisionConfig(BaseModel):
     low_confidence_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
     skip_in_albums: bool = True
     enable_filename_prefilter: bool = True
+    enable_screen_aspect_prefilter: bool = True
+    screen_aspect_ui_flatness_threshold: float = Field(default=0.22, ge=0.05, le=0.95)
     enable_blur_prefilter: bool = True
     blur_laplacian_threshold: float = Field(default=28.0, ge=0.0, le=500.0)
     enrich_existing_albums: bool = True
@@ -56,9 +70,17 @@ class VisionConfig(BaseModel):
 
 
 class ClusteringConfig(BaseModel):
+    algorithm: Literal["agglomerative", "hdbscan"] = "agglomerative"
+    hdbscan_min_cluster_size: int = Field(default=5, ge=2, le=200)
+    hdbscan_min_samples: int = Field(default=3, ge=1, le=100)
     min_album_size: int = Field(default=35, ge=1)
     existing_album_min_similarity: float = Field(default=0.89, ge=0.0, le=1.0)
     merge_min_similarity: float = Field(default=0.86, ge=0.0, le=1.0)
+    enable_cohesion_guard: bool = True
+    min_cluster_cohesion_abtt: float = Field(default=0.32, ge=0.0, le=1.0)
+    min_cluster_cohesion_raw: float = Field(default=0.78, ge=0.0, le=1.0)
+    min_member_centroid_sim_abtt: float = Field(default=0.18, ge=-1.0, le=1.0)
+    min_member_centroid_sim_raw: float = Field(default=0.72, ge=0.0, le=1.0)
     enable_abtt_csls: bool = True
     abtt_top_components: int = Field(default=1, ge=0, le=8)
     abtt_min_samples: int = Field(default=12, ge=4)

@@ -54,6 +54,10 @@ class RpcAlbum(BaseModel):
     cover_thumb_url: str | None = None
     owner_actor_id: str | None = None
     auth_key: str | None = None
+    creation_ts_ms: int | None = None
+    modified_ts_ms: int | None = None
+    start_ts_ms: int | None = None
+    end_ts_ms: int | None = None
 
     @property
     def url(self) -> str:

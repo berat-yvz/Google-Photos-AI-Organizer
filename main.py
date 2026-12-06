@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from src.album_auditor import run_audit_albums
 from src.auth_and_scraper import run_init_login, run_scan, run_sync_albums
 from src.cluster_planner import run_plan
 from src.config import load_config
@@ -107,6 +108,15 @@ def sync_albums_cmd(
     asyncio.run(run_sync_albums(config, force_full=force_full))
 
 
+@app.command("audit-albums")
+def audit_albums_cmd(
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Yerel veritabanındaki mevcut albümleri denetler, dondurma nedenlerini ve örtüşen grupları raporlar."""
+    config = load_config(config_path)
+    run_audit_albums(config)
+
+
 @app.command("analyze")
 def analyze(
     limit: Optional[int] = typer.Option(
@@ -192,6 +202,11 @@ def plan(
         "--session-smoothing/--no-session-smoothing",
         help="Zaman/GPS mikro-oturum tutarlılığı ile sahipsiz kareleri baskın albüme çek.",
     ),
+    cluster_algorithm: Optional[str] = typer.Option(
+        None,
+        "--cluster-algo",
+        help="Kümeleme algoritması: agglomerative veya hdbscan (varsayılan: config.yaml).",
+    ),
     output: Optional[Path] = typer.Option(
         None, "--output", "-o", help="Çıktı plan.json dosya yolu."
     ),
@@ -209,6 +224,7 @@ def plan(
             enable_abtt_csls=enable_abtt_csls,
             enable_borderline_judge=enable_borderline_judge,
             enable_session_smoothing=enable_session_smoothing,
+            cluster_algorithm=cluster_algorithm,
             output_path=output,
         )
     except MissingApiKeyError as exc:
@@ -297,6 +313,10 @@ def status(
             exclude_dated=config.albums.exclude_dated_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
+            exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+            narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+            narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+            narrow_event_min_items=config.albums.narrow_event_min_items,
         )
         stats = db.get_pipeline_stats()
         run_history = db.get_completed_run_history(limit=5)

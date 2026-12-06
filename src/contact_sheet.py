@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 _LH3_SUFFIX_RE = re.compile(r"=[^/?#]+$")
 
 
-def build_sized_thumbnail_url(raw_url: str, size_param: str = "w384-h384-c") -> str:
+def build_sized_thumbnail_url(raw_url: str, size_param: str = "w512-h512-no") -> str:
     """Return a Google Photos thumbnail URL requesting server-side resized output."""
     if not raw_url:
         raise ValueError("raw_url must not be empty")
@@ -30,11 +30,16 @@ def compute_dhash_hex(image_path: Path | str, hash_size: int = 8) -> str:
 
 
 def compute_laplacian_sharpness(image_path: Path | str) -> float:
-    """Compute discrete 3x3 Laplacian variance on grayscale pixels as a blur metric."""
+    """Compute discrete 3x3 Laplacian variance on grayscale pixels (inner 80% crop when >= 64px) as a blur metric."""
     with Image.open(image_path) as img:
         arr = np.asarray(img.convert("L"), dtype=np.float32)
-    if arr.shape[0] < 3 or arr.shape[1] < 3:
+    h, w = arr.shape[:2]
+    if h < 3 or w < 3:
         return 0.0
+    if h >= 64 and w >= 64:
+        my = max(1, int(h * 0.10))
+        mx = max(1, int(w * 0.10))
+        arr = arr[my : h - my, mx : w - mx]
     lap = (
         -4.0 * arr[1:-1, 1:-1]
         + arr[:-2, 1:-1]
@@ -43,6 +48,22 @@ def compute_laplacian_sharpness(image_path: Path | str) -> float:
         + arr[1:-1, 2:]
     )
     return float(lap.var())
+
+
+def compute_ui_flatness_ratio(image_path: Path | str, *, diff_threshold: float = 2.0) -> float:
+    """Compute fraction of adjacent grayscale pixel pairs that are nearly identical (UI/chat backgrounds)."""
+    with Image.open(image_path) as img:
+        arr = np.asarray(img.convert("L"), dtype=np.float32)
+    h, w = arr.shape[:2]
+    if h < 2 or w < 2:
+        return 0.0
+    dx_flat = np.abs(arr[:, 1:] - arr[:, :-1]) <= diff_threshold
+    dy_flat = np.abs(arr[1:, :] - arr[:-1, :]) <= diff_threshold
+    flat_count = int(dx_flat.sum() + dy_flat.sum())
+    total_pairs = int(dx_flat.size + dy_flat.size)
+    if total_pairs <= 0:
+        return 0.0
+    return flat_count / total_pairs
 
 
 def hamming_distance_hex(hex_a: str, hex_b: str) -> int:

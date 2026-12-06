@@ -5,7 +5,7 @@ browser:
   cdp_url: null
   rpc_timeout_ms: 60000
   thumbnail_concurrency: 8
-  thumbnail_size_param: "w384-h384-c"
+  thumbnail_size_param: "w512-h512-no"
 
 scan:
   library_source: "library"
@@ -13,17 +13,29 @@ scan:
   skip_in_albums: true
   album_sample_count: 5
   burst_hamming_threshold: 5
+  enable_server_noise_index: true
+  server_noise_max_pages: 6
+  enable_temporal_geo_propagation: true
+  geo_propagation_max_gap_minutes: 60
+  geo_propagation_max_distance_meters: 2000.0
 
 albums:
   allow_shared_album_writes: false
   exclude_dated_existing_albums: true
   allowlist_existing_albums: []
   blocklist_existing_albums: []
+  exclude_narrow_event_albums: true
+  narrow_event_max_span_days: 4.0
+  narrow_event_min_age_days: 30.0
+  narrow_event_min_items: 10
+  canonical_album_map: {}
   album_item_limit: 20000
   write_batch_size: 250
 
 vision:
   model: "gemini-3.5-flash-lite"
+  fallback_model: "gemma-4-31b-it"
+  text_model: "gemma-4-31b-it"
   embedding_model: "gemini-embedding-001"
   mode: "contact_sheet"
   grid_rows: 3
@@ -33,6 +45,8 @@ vision:
   low_confidence_threshold: 0.65
   skip_in_albums: true
   enable_filename_prefilter: true
+  enable_screen_aspect_prefilter: true
+  screen_aspect_ui_flatness_threshold: 0.22
   enable_blur_prefilter: true
   blur_laplacian_threshold: 28.0
   enrich_existing_albums: true
@@ -41,9 +55,17 @@ vision:
   noise_policy: "separate_albums"
 
 clustering:
+  algorithm: "agglomerative"
+  hdbscan_min_cluster_size: 5
+  hdbscan_min_samples: 3
   min_album_size: 35
   existing_album_min_similarity: 0.89
   merge_min_similarity: 0.86
+  enable_cohesion_guard: true
+  min_cluster_cohesion_abtt: 0.32
+  min_cluster_cohesion_raw: 0.78
+  min_member_centroid_sim_abtt: 0.18
+  min_member_centroid_sim_raw: 0.72
   enable_abtt_csls: true
   abtt_top_components: 1
   abtt_min_samples: 12

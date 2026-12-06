@@ -99,11 +99,29 @@ def parse_wrb_fr_response(response_body: str, rpcid: str) -> Any:
     return json.loads(payload)
 
 
+def _to_epoch_ms(val: Any) -> int | None:
+    """Convert numeric seconds/milliseconds timestamp into integer milliseconds."""
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        num = float(val)
+    elif isinstance(val, str) and val.strip().isdigit():
+        num = float(val.strip())
+    else:
+        return None
+    if num <= 0:
+        return None
+    if num < 10_000_000_000:
+        return int(num * 1000)
+    return int(num)
+
+
 def parse_album_entry(item_data: Any) -> RpcAlbum | None:
     album_key = safe_get(item_data, 0)
     if not isinstance(album_key, str) or not album_key:
         return None
     title = safe_get(item_data, -1, "72930366", 1, default="")
+    meta = safe_get(item_data, -1, "72930366", 2)
     return RpcAlbum(
         album_media_key=album_key,
         owner_actor_id=safe_get(item_data, 6, 0),
@@ -112,6 +130,10 @@ def parse_album_entry(item_data: Any) -> RpcAlbum | None:
         item_count=int(safe_get(item_data, -1, "72930366", 3, default=0) or 0),
         is_shared=bool(safe_get(item_data, -1, "72930366", 4, default=False)),
         auth_key=safe_get(item_data, -1, "72930366", 5),
+        creation_ts_ms=_to_epoch_ms(safe_get(meta, 4)),
+        start_ts_ms=_to_epoch_ms(safe_get(meta, 5)),
+        end_ts_ms=_to_epoch_ms(safe_get(meta, 6)),
+        modified_ts_ms=_to_epoch_ms(safe_get(meta, 9)),
     )
 
 
@@ -209,6 +231,21 @@ def parse_library_timeline_page(data: Any) -> tuple[list[RpcLibraryItem], str | 
     raw_ts = safe_get(data, 2)
     last_ts = int(raw_ts) if raw_ts is not None else None
     return items, (str(next_page_id) if next_page_id else None), last_ts
+
+
+def parse_search_page(data: Any) -> tuple[list[RpcLibraryItem], str | None]:
+    """Parse EzkLib generic search response page."""
+    if not data:
+        return [], None
+    raw_items = safe_get(data, 0, default=[])
+    items: list[RpcLibraryItem] = []
+    if isinstance(raw_items, list):
+        for entry in raw_items:
+            parsed = parse_library_item(entry)
+            if parsed is not None:
+                items.append(parsed)
+    next_page_id = safe_get(data, 1)
+    return items, str(next_page_id) if next_page_id else None
 
 
 def parse_bulk_media_info(data: Any) -> list[RpcBulkMediaInfo]:
@@ -570,6 +607,35 @@ class GPhotosRpcClient:
             [page_id, timestamp, page_size, None, 1, source_map[source]],
         )
         return parse_library_timeline_page(raw)
+
+    async def search_library_page(
+        self,
+        query: str,
+        page_id: str | None = None,
+    ) -> tuple[list[RpcLibraryItem], str | None]:
+        """Query Google Photos built-in server search index via read-only EzkLib RPC."""
+        raw = await self.make_api_request("EzkLib", [query, None, page_id])
+        return parse_search_page(raw)
+
+    async def search_library_keys(
+        self,
+        query: str,
+        *,
+        max_pages: int = 6,
+    ) -> tuple[set[str], set[str]]:
+        """Collect media_key and dedup_key sets from up to `max_pages` of an EzkLib search."""
+        media_keys: set[str] = set()
+        dedup_keys: set[str] = set()
+        next_page_id: str | None = None
+        for _ in range(max(1, int(max_pages))):
+            items, next_cursor = await self.search_library_page(query, page_id=next_page_id)
+            for item in items:
+                media_keys.add(item.media_key)
+                dedup_keys.add(item.dedup_key)
+            if not next_cursor or not items:
+                break
+            next_page_id = next_cursor
+        return media_keys, dedup_keys
 
     async def get_batch_media_info(
         self,

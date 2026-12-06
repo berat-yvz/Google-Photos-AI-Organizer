@@ -84,6 +84,38 @@ def generate_plan_preview_html(
     }
     unassigned_payload = [u.model_dump() for u in doc.unassigned_review]
 
+    albums_by_title_lower: dict[str, dict[str, Any]] = {}
+    for alb in db.get_owned_albums_catalog(
+        include_shared=False,
+        only_eligible=True,
+        exclude_noise_albums=True,
+    ):
+        t = str(alb["title"]).strip()
+        if t:
+            albums_by_title_lower[t.lower()] = {
+                "title": t,
+                "album_media_key": str(alb["album_media_key"]),
+                "kind": "existing",
+            }
+    for act in doc.actions:
+        t = (act.target_album_title or "").strip()
+        if not t:
+            continue
+        if t.lower() not in albums_by_title_lower:
+            albums_by_title_lower[t.lower()] = {
+                "title": t,
+                "album_media_key": act.target_album_key,
+                "kind": (
+                    "existing"
+                    if act.target_album_key
+                    else ("noise" if act.action_type == "noise_album" else "new")
+                ),
+            }
+    available_albums_payload = sorted(
+        albums_by_title_lower.values(),
+        key=lambda a: (0 if a["kind"] == "existing" else (1 if a["kind"] == "new" else 2), a["title"].lower()),
+    )
+
     html_doc = f"""<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -338,6 +370,27 @@ def generate_plan_preview_html(
     color: var(--accent);
     text-decoration: none;
   }}
+  .album-select, .bulk-move-select {{
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 6px;
+    font-size: 0.74rem;
+    cursor: pointer;
+  }}
+  .bulk-move-select {{
+    width: auto;
+    max-width: 210px;
+    padding: 5px 8px;
+    font-size: 0.78rem;
+  }}
+  .badge.edited {{
+    background: rgba(88, 166, 255, 0.22);
+    color: var(--accent);
+    border: 1px solid rgba(88, 166, 255, 0.4);
+  }}
   #lightbox {{
     position: fixed;
     inset: 0;
@@ -416,6 +469,7 @@ def generate_plan_preview_html(
 <script>
 const PLAN_META = {_safe_json_for_script(plan_meta_payload)};
 const UNASSIGNED_REVIEW = {_safe_json_for_script(unassigned_payload)};
+const AVAILABLE_ALBUMS = {_safe_json_for_script(available_albums_payload)};
 const ITEMS = {_safe_json_for_script(items_payload)};
 
 document.getElementById("meta-run-id").textContent = PLAN_META.plan_run_id;
@@ -423,6 +477,96 @@ document.getElementById("meta-gen-at").textContent = PLAN_META.generated_at;
 
 let activeFilter = "all";
 let searchQuery = "";
+
+const DATE_WARNING_RE = /\b(?:199\d|20[0-3]\d|ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık|january|february|march|april|may|june|july|august|september|october|november|december)\b/i;
+
+function isWritableType(t) {{
+  return t === "add_to_existing" || t === "create_and_add" || t === "noise_album";
+}}
+
+function ensureAlbumEntry(title, albumKey, kind) {{
+  const clean = (title || "").trim();
+  if (!clean) return null;
+  let found = AVAILABLE_ALBUMS.find(a => a.title.toLowerCase() === clean.toLowerCase());
+  if (!found) {{
+    found = {{ title: clean, album_media_key: albumKey || null, kind: kind || "new" }};
+    AVAILABLE_ALBUMS.push(found);
+    AVAILABLE_ALBUMS.sort((a, b) => a.title.localeCompare(b.title, "tr"));
+  }}
+  return found;
+}}
+
+function assignItemToAlbum(it, targetTitle) {{
+  const clean = (targetTitle || "").trim();
+  if (!clean) return;
+  const entry = ensureAlbumEntry(clean, null, "new");
+  if (entry && entry.album_media_key) {{
+    it.action_type = "add_to_existing";
+    it.target_album_key = entry.album_media_key;
+    it.target_album_title = entry.title;
+  }} else {{
+    it.action_type = entry && entry.kind === "noise" ? "noise_album" : "create_and_add";
+    it.target_album_key = null;
+    it.target_album_title = entry ? entry.title : clean;
+  }}
+  it.orig_writable = true;
+  it.included = true;
+  it.user_modified = true;
+  it.reason = "Kullanıcı görsel önizlemede atadı/taşıdı";
+}}
+
+function promptNewAlbumTitle(defaultVal) {{
+  const raw = window.prompt("Yeni tematik albüm adını girin (tarih/ay/yıl içermemelidir):", defaultVal || "");
+  if (!raw) return null;
+  const clean = raw.trim();
+  if (!clean) return null;
+  if (DATE_WARNING_RE.test(clean)) {{
+    window.alert("Uyarı: Girdiğiniz başlık tarih/ay/yıl ifadesi içeriyor olabilir; execute sırasında tarih koruması engelleyebilir.");
+  }}
+  return clean;
+}}
+
+function buildAlbumSelect(currentTitle, placeholderLabel, onSelected) {{
+  const sel = document.createElement("select");
+  sel.className = "album-select";
+
+  const optCur = document.createElement("option");
+  optCur.value = "";
+  optCur.textContent = placeholderLabel;
+  sel.appendChild(optCur);
+
+  const optNew = document.createElement("option");
+  optNew.value = "__NEW__";
+  optNew.textContent = "+ Yeni albüm oluştur...";
+  sel.appendChild(optNew);
+
+  for (const alb of AVAILABLE_ALBUMS) {{
+    const opt = document.createElement("option");
+    opt.value = alb.title;
+    const prefix = alb.kind === "existing" ? "[Mevcut] " : (alb.kind === "noise" ? "[Gürültü] " : "[Yeni] ");
+    opt.textContent = prefix + alb.title;
+    if (currentTitle && alb.title.toLowerCase() === currentTitle.toLowerCase()) {{
+      opt.selected = true;
+    }}
+    sel.appendChild(opt);
+  }}
+
+  sel.onchange = () => {{
+    const val = sel.value;
+    if (!val) return;
+    if (val === "__NEW__") {{
+      const newName = promptNewAlbumTitle("");
+      if (!newName) {{
+        sel.value = currentTitle || "";
+        return;
+      }}
+      onSelected(newName);
+    }} else {{
+      onSelected(val);
+    }}
+  }};
+  return sel;
+}}
 
 const TYPE_LABELS = {{
   add_to_existing: "Mevcut Albüme Ekle",
@@ -438,8 +582,10 @@ function updateStats() {{
   let writableIncluded = 0;
   let excludedCount = 0;
   let reviewCount = 0;
+  let editedCount = 0;
   for (const it of ITEMS) {{
-    if (it.orig_writable) {{
+    if (it.user_modified) editedCount++;
+    if (isWritableType(it.action_type)) {{
       if (it.included) writableIncluded++;
       else excludedCount++;
     }} else if (it.action_type === "unassigned_review") {{
@@ -450,7 +596,8 @@ function updateStats() {{
     ["Toplam", ITEMS.length],
     ["Yazılacak", writableIncluded],
     ["Çıkarılan", excludedCount],
-    ["İnceleme", reviewCount]
+    ["İnceleme", reviewCount],
+    ["Düzenlenen", editedCount]
   ];
   for (const [label, val] of defs) {{
     const span = document.createElement("span");
@@ -526,7 +673,7 @@ function renderGroups() {{
     countSpan.style.color = "var(--muted)";
     countSpan.style.fontSize = "0.84rem";
     const refreshGroupCount = () => {{
-      if (grp.items[0].orig_writable) {{
+      if (isWritableType(grp.action_type)) {{
         const sel = grp.items.filter(x => x.included).length;
         countSpan.textContent = `${{sel}} / ${{grp.items.length}} seçili`;
       }} else {{
@@ -537,9 +684,41 @@ function renderGroups() {{
     titleBox.append(badge, h2, countSpan);
     hdr.appendChild(titleBox);
 
-    if (grp.items[0].orig_writable) {{
-      const actBox = document.createElement("div");
-      actBox.className = "group-actions";
+    const actBox = document.createElement("div");
+    actBox.className = "group-actions";
+
+    if (grp.action_type === "create_and_add") {{
+      const btnRename = document.createElement("button");
+      btnRename.className = "btn";
+      btnRename.type = "button";
+      btnRename.textContent = "Başlığı Düzenle";
+      btnRename.onclick = () => {{
+        const renamed = promptNewAlbumTitle(grp.title);
+        if (!renamed || renamed === grp.title) return;
+        const oldLower = grp.title.toLowerCase();
+        const existingIdx = AVAILABLE_ALBUMS.findIndex(a => a.title.toLowerCase() === oldLower && a.kind === "new");
+        if (existingIdx !== -1) AVAILABLE_ALBUMS.splice(existingIdx, 1);
+        ensureAlbumEntry(renamed, null, "new");
+        for (const it of grp.items) {{
+          it.target_album_title = renamed;
+          it.user_modified = true;
+          it.reason = "Kullanıcı albüm başlığını düzenledi";
+        }}
+        renderGroups();
+      }};
+      actBox.appendChild(btnRename);
+    }}
+
+    const bulkMove = buildAlbumSelect("", "Grubu Taşı...", (targetTitle) => {{
+      for (const it of grp.items) {{
+        assignItemToAlbum(it, targetTitle);
+      }}
+      renderGroups();
+    }});
+    bulkMove.className = "bulk-move-select";
+    actBox.appendChild(bulkMove);
+
+    if (isWritableType(grp.action_type)) {{
       const btnAll = document.createElement("button");
       btnAll.className = "btn";
       btnAll.type = "button";
@@ -557,15 +736,16 @@ function renderGroups() {{
         renderGroups();
       }};
       actBox.append(btnAll, btnNone);
-      hdr.appendChild(actBox);
     }}
+    hdr.appendChild(actBox);
 
     const grid = document.createElement("div");
     grid.className = "grid";
 
     for (const it of grp.items) {{
       const card = document.createElement("article");
-      card.className = "card" + (it.orig_writable && !it.included ? " excluded" : "");
+      const writable = isWritableType(it.action_type);
+      card.className = "card" + (writable && !it.included ? " excluded" : "");
 
       const thumbWrap = document.createElement("div");
       thumbWrap.className = "thumb-wrap";
@@ -604,9 +784,18 @@ function renderGroups() {{
       rsn.className = "card-reason";
       rsn.textContent = it.reason || "";
 
+      const selAlbum = buildAlbumSelect(
+        it.target_album_title || "",
+        writable ? "Albüm değiştir..." : "Albüme ata...",
+        (targetTitle) => {{
+          assignItemToAlbum(it, targetTitle);
+          renderGroups();
+        }}
+      );
+
       const ftr = document.createElement("div");
       ftr.className = "card-footer";
-      if (it.orig_writable) {{
+      if (writable) {{
         const lbl = document.createElement("label");
         const cb = document.createElement("input");
         cb.type = "checkbox";
@@ -633,7 +822,7 @@ function renderGroups() {{
       a.textContent = "Aç ↗";
       ftr.appendChild(a);
 
-      body.append(sum, rsn, ftr);
+      body.append(sum, rsn, selAlbum, ftr);
       card.append(thumbWrap, body);
       grid.appendChild(card);
     }}
@@ -696,8 +885,9 @@ document.getElementById("filter-buttons").addEventListener("click", (e) => {{
 }});
 
 document.getElementById("export-btn").onclick = () => {{
+  const assignedKeys = new Set();
   const exportedActions = ITEMS.map((it) => {{
-    if (it.orig_writable && !it.included) {{
+    if (isWritableType(it.action_type) && !it.included) {{
       return {{
         media_key: it.media_key,
         dedup_key: it.dedup_key,
@@ -707,6 +897,9 @@ document.getElementById("export-btn").onclick = () => {{
         similarity_score: it.similarity_score,
         reason: "Kullanıcı görsel önizlemede çıkardı"
       }};
+    }}
+    if (isWritableType(it.action_type)) {{
+      assignedKeys.add(it.media_key);
     }}
     return {{
       media_key: it.media_key,
@@ -718,12 +911,23 @@ document.getElementById("export-btn").onclick = () => {{
       reason: it.reason
     }};
   }});
+  const remainingUnassigned = UNASSIGNED_REVIEW.map((u) => {{
+    const remKeys = (u.media_keys || []).filter(k => !assignedKeys.has(k));
+    return {{
+      cluster_id: u.cluster_id,
+      suggested_title: u.suggested_title,
+      photo_count: remKeys.length,
+      best_candidate_album: u.best_candidate_album,
+      best_similarity: u.best_similarity,
+      media_keys: remKeys
+    }};
+  }}).filter(u => u.photo_count > 0);
   const outDoc = {{
     plan_run_id: PLAN_META.plan_run_id,
     generated_at: PLAN_META.generated_at,
     total_photos: exportedActions.length,
     actions: exportedActions,
-    unassigned_review: UNASSIGNED_REVIEW
+    unassigned_review: remainingUnassigned
   }};
   const blob = new Blob([JSON.stringify(outDoc, null, 2)], {{ type: "application/json;charset=utf-8" }});
   const url = URL.createObjectURL(blob);
