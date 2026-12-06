@@ -47,6 +47,7 @@ class AlbumsConfig(BaseModel):
 
 
 class VisionConfig(BaseModel):
+    language: Literal["tr", "en"] = "tr"
     model: str = "gemini-3.5-flash-lite"
     fallback_model: str | None = "gemma-4-31b-it"
     text_model: str | None = "gemma-4-31b-it"

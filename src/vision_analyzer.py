@@ -101,11 +101,41 @@ KESİN KURALLAR:
    - Normal anı/etkinlik/mekan fotoğrafları için `is_noise: false`, `noise_type: "none"` döndür.
 5. DOĞRULUK PROTOKOLÜ: Contact-sheet görselinde satır satır (`A1, A2, A3...`) ilerle. Her hücre için ÖNCE `visual_summary` (5-12 kelimelik nesnel görsel betimleme) yaz, ardından `theme`, `suggested_album` ve `confidence` üret. EMPTY etiketli boş hücreleri yanıtlama."""
 
+_VISION_SYSTEM_INSTRUCTION_EN = """You are a Google Photos Library Organizer. Your task is to classify images strictly by THEMATIC and INCLUSIVE UMBRELLA CONTEXTS, never by date or time.
+
+STRICT RULES:
+1. NO DATE/TIME ALBUMS: NEVER use month names (January..December, Ocak..Aralik), years (2024, 2026, etc.), dates (14 May, 2025-07), or seasonal/single-event labels (Summer 2024, Last Year, Campus Day, Weekend Trip) in album titles or themes!
+2. INCLUSIVE UMBRELLA ALBUMS: Generate sustainable, natural English umbrella album titles instead of narrow micro-titles. Examples:
+   - "University and Campus Life"
+   - "Nature Hikes and Camping"
+   - "Architecture and City Walks"
+   - "Friends and Social Gatherings"
+   - "Cooking and Food Culture"
+   - "Pets and Animals"
+   - "Hobbies and Projects"
+   - "Travel and Sightseeing"
+3. PRIORITIZE EXISTING ALBUMS: If one of the provided Existing Albums strongly matches the photo's subject and location, write its EXACT title in `matched_existing_album`; otherwise leave `matched_existing_album` as an empty string (`""`).
+4. NOISE FILTER (`is_noise`):
+   - `screenshot`: Phone/desktop screenshots, app UIs, chat screens, social media captures.
+   - `receipt_doc`: Receipts, invoices, documents, IDs, forms, scanned paperwork.
+   - `slide_board`: Lecture/presentation slides, whiteboard/chalkboard notes, projector screens.
+   - `blurry`: Completely blurry, pocket/accidental, or unidentifiable shots.
+   - `product_label`: Product packaging, supplement/medicine bottles, nutrition labels, barcodes, price tags, shopping reference shots.
+   - `meme_graphic`: Downloaded memes, cartoons, posters, wallpapers, QR codes, digital stickers, or stock graphics.
+   - For normal memories/events/places, return `is_noise: false`, `noise_type: "none"`.
+5. ACCURACY PROTOCOL: Process the contact sheet row by row (`A1, A2, A3...`). For each populated cell, FIRST write an objective 5-12 word `visual_summary`, then `theme`, `suggested_album`, and `confidence`. Do NOT output entries for EMPTY slots."""
+
 _ENRICHMENT_SYSTEM_INSTRUCTION = """Sana mevcut Google Fotoğraflar albümleri ve her albümden örnek küçük resimler (R1, R2, R3 satırları) verilecek.
 Her albüm satırı için:
 1. Örnek görsellerin ortak görsel temalarını (`visual_themes`) çıkar.
 2. Gösterilen her örnek kare için 4-8 kelimelik kısa bir görsel özet (`sample_summaries`) yaz.
 3. Bu albüme hangi tür fotoğrafların ait olduğunu anlatan, TARİH/YIL İÇERMEYEN kısa ve doğal bir Türkçe özet (`enriched_summary`) üret."""
+
+_ENRICHMENT_SYSTEM_INSTRUCTION_EN = """You will be given existing Google Photos albums and sample thumbnails for each album (rows R1, R2, R3).
+For each album row:
+1. Extract common visual themes (`visual_themes`).
+2. Write a brief 4-8 word visual summary for each sample (`sample_summaries`).
+3. Produce a concise, natural English `enriched_summary` describing what belongs in this album WITHOUT any dates or years."""
 
 
 class MissingApiKeyError(RuntimeError):
@@ -460,9 +490,18 @@ class GeminiVisionService:
         sheet_path: Path,
     ) -> AlbumEnrichmentBatchResponse:
         """Analyze a sample contact sheet of up to 3 existing albums (R1..R3)."""
-        row_lines = [f"- {row_id}: Albüm Başlığı = \"{title}\"" for row_id, _, title in album_rows]
+        is_en = (self.config.vision.language or "tr").strip().lower() == "en"
+        row_lines = [
+            f"- {row_id}: {'Album Title' if is_en else 'Albüm Başlığı'} = \"{title}\""
+            for row_id, _, title in album_rows
+        ]
         prompt = (
-            "Aşağıdaki görselde her satır (R1, R2, ...) mevcut bir albümün örnek fotoğraflarını gösterir.\n"
+            "Each row (R1, R2, ...) in the image shows sample photos from an existing album.\n"
+            "Rows:\n"
+            + "\n".join(row_lines)
+            + "\nReturn visual themes, brief sample summaries, and a thematic English description per row as JSON."
+            if is_en
+            else "Aşağıdaki görselde her satır (R1, R2, ...) mevcut bir albümün örnek fotoğraflarını gösterir.\n"
             "Satırlar:\n"
             + "\n".join(row_lines)
             + "\nHer satır için görsel temaları, kısa örnek özetlerini ve albümün Türkçe tematik tanımını JSON olarak döndür."
@@ -470,7 +509,7 @@ class GeminiVisionService:
         img_part = types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg")
         return self._call_structured(
             contents=[img_part, prompt],
-            system_instruction=_ENRICHMENT_SYSTEM_INSTRUCTION,
+            system_instruction=_ENRICHMENT_SYSTEM_INSTRUCTION_EN if is_en else _ENRICHMENT_SYSTEM_INSTRUCTION,
             response_schema=AlbumEnrichmentBatchResponse,
             resolution_level="MEDIUM",
         )
@@ -482,10 +521,17 @@ class GeminiVisionService:
         existing_albums: list[dict[str, Any]],
     ) -> dict[str, GridCellAnalysis]:
         """Classify a 3x3 (or compact) contact sheet image and map results by cell coordinate."""
+        is_en = (self.config.vision.language or "tr").strip().lower() == "en"
         hints_block = "\n".join(f"- {coord}: {hint}" for coord, hint in coord_entries)
         albums_block = _format_existing_albums_prompt(existing_albums)
         prompt = (
-            "Mevcut Albümler Kataloğu (Öncelikli Eşleştirme İçin):\n"
+            "Existing Albums Catalog (Prioritize Matching):\n"
+            f"{albums_block}\n\n"
+            "Contact-Sheet Cell Hints (Respond only for populated cells, skip EMPTY cells):\n"
+            f"{hints_block}\n\n"
+            "Go row by row and return the JSON `grid_evaluations` list for every populated cell."
+            if is_en
+            else "Mevcut Albümler Kataloğu (Öncelikli Eşleştirme İçin):\n"
             f"{albums_block}\n\n"
             "Contact-Sheet Hücre İpuçları (Sadece dolu hücreleri yanıtla, EMPTY hücreleri atla):\n"
             f"{hints_block}\n\n"
@@ -494,7 +540,7 @@ class GeminiVisionService:
         img_part = types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg")
         parsed: ContactSheetResponse = self._call_structured(
             contents=[img_part, prompt],
-            system_instruction=_VISION_SYSTEM_INSTRUCTION,
+            system_instruction=_VISION_SYSTEM_INSTRUCTION_EN if is_en else _VISION_SYSTEM_INSTRUCTION,
             response_schema=ContactSheetResponse,
             resolution_level=self.config.vision.contact_sheet_resolution,
         )
@@ -512,9 +558,15 @@ class GeminiVisionService:
         existing_albums: list[dict[str, Any]],
     ) -> GridCellAnalysis:
         """Analyze a single thumbnail at single_image_resolution for re-verification or multi_image mode."""
+        is_en = (self.config.vision.language or "tr").strip().lower() == "en"
         albums_block = _format_existing_albums_prompt(existing_albums)
         prompt = (
-            "Mevcut Albümler Kataloğu:\n"
+            "Existing Albums Catalog:\n"
+            f"{albums_block}\n\n"
+            f"Image Hint: {hint_text}\n"
+            'Evaluate this single image and return one entry in `grid_evaluations` with `cell: "SINGLE"`.'
+            if is_en
+            else "Mevcut Albümler Kataloğu:\n"
             f"{albums_block}\n\n"
             f"Görsel İpucu: {hint_text}\n"
             "Bu tekil görseli değerlendir ve `grid_evaluations` içinde `cell: \"SINGLE\"` olarak tek bir kayıt döndür."
@@ -522,7 +574,7 @@ class GeminiVisionService:
         img_part = types.Part.from_bytes(data=thumb_path.read_bytes(), mime_type="image/jpeg")
         parsed: ContactSheetResponse = self._call_structured(
             contents=[img_part, prompt],
-            system_instruction=_VISION_SYSTEM_INSTRUCTION,
+            system_instruction=_VISION_SYSTEM_INSTRUCTION_EN if is_en else _VISION_SYSTEM_INSTRUCTION,
             response_schema=ContactSheetResponse,
             resolution_level=self.config.vision.single_image_resolution,
         )
@@ -718,19 +770,20 @@ def run_analyze(
         screenshot_prefilter_count = 0
         aspect_prefilter_count = 0
         blur_prefilter_count = 0
+        is_en = (config.vision.language or "tr").strip().lower() == "en"
         for row in pending_rows:
             hit = detect_zero_token_noise(row, config)
             if hit is not None:
                 n_type, n_model, n_conf, n_summary = hit
                 if n_type == "screenshot":
-                    album_title = "Ekran Görüntüleri"
-                    tags = ["ekran görüntüsü", "arayüz"]
+                    album_title = "Screenshots" if is_en else "Ekran Görüntüleri"
+                    tags = ["screenshot", "ui"] if is_en else ["ekran görüntüsü", "arayüz"]
                 elif n_type == "receipt_doc":
-                    album_title = "Belgeler ve Fişler"
-                    tags = ["belge", "fiş"]
+                    album_title = "Documents and Receipts" if is_en else "Belgeler ve Fişler"
+                    tags = ["document", "receipt"] if is_en else ["belge", "fiş"]
                 else:
-                    album_title = "Bulanık ve Hatalı Çekimler"
-                    tags = ["bulanık", "odak dışı"]
+                    album_title = "Blurry and Accidental Shots" if is_en else "Bulanık ve Hatalı Çekimler"
+                    tags = ["blurry", "out of focus"] if is_en else ["bulanık", "odak dışı"]
 
                 prefilter_records.append(
                     {

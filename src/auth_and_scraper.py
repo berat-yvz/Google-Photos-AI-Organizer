@@ -681,7 +681,10 @@ async def run_scan(
     table.add_row("Albümde Olduğu İçin Atlanan", str(summary["skipped_in_album"]))
     table.add_row("Sahiplenilmemiş (Atlanan)", str(summary["skipped_non_owned"]))
     table.add_row("Analiz Kuyruğuna Alınan (pending)", str(summary["queued"]))
-    table.add_row("İndirilen/Önbellekli Thumbnail (=w384-h384-c)", str(summary["thumbnails_cached"]))
+    table.add_row(
+        f"İndirilen/Önbellekli Thumbnail (={config.browser.thumbnail_size_param})",
+        str(summary["thumbnails_cached"]),
+    )
     table.add_row("Tespit Edilen Seri Çekim (Burst) Kopyası", str(summary["burst_duplicates"]))
     table.add_row("Konum Mirası ile Zenginleştirilen", str(summary["geo_propagated"]))
     console.print(table)

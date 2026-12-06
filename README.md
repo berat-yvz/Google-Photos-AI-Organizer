@@ -21,6 +21,7 @@ Sistem; **Patchright** (anti-bot sızıntısız kalıcı Chrome oturumu), Google
 - [Yapılandırma (`config.yaml`)](#yapılandırma-configyaml)
 - [Güvenlik Kuralları ve Korumalar](#güvenlik-kuralları-ve-korumalar)
 - [Testler ve Sorun Giderme](#testler-ve-sorun-giderme)
+- [Lisans](#lisans)
 
 ---
 
@@ -110,7 +111,10 @@ Google AI Studio ücretsiz katmanında günlük istek sınırlarını (`RPD`) a�
 Google-Photos-AI-Organizer/
 ├── main.py                      # Merkezi Typer + Rich CLI giriş noktası
 ├── gphotos.cmd                  # Windows için .venv Python kısayol çalıştırıcısı
-├── config.yaml                  # Model, ön filtre, ABTT/CSLS, HDBSCAN, cohesion ve oturum ayarları
+├── config.yaml                  # Model, dil, ön filtre, ABTT/CSLS, HDBSCAN, cohesion ve oturum ayarları
+├── pyproject.toml               # Pytest yapılandırması (asyncio fixture loop scope)
+├── LICENSE                      # MIT Lisansı
+├── .github/workflows/ci.yml     # Python 3.11 & 3.13 çevrimdışı GitHub Actions CI iş akışı
 ├── requirements.txt             # Hafif bağımlılıklar (patchright, google-genai, scikit-learn, pillow, numpy, vb.)
 ├── .env.example                 # GEMINI_API_KEY şablonu (gerçek anahtar .env içinde tutulur)
 ├── .gitignore                   # .venv/, data/, .env ve önbellekleri hariç tutar
@@ -141,7 +145,8 @@ Google-Photos-AI-Organizer/
 │   ├── test_preview_report.py
 │   ├── test_katman3_resume_and_delta.py
 │   ├── test_phase_a_public_upgrades.py
-│   └── test_phase_bd_intelligence_and_preview.py
+│   ├── test_phase_bd_intelligence_and_preview.py
+│   └── test_i18n_and_public_packaging.py
 └── data/                        # Yerel çalışma verileri (.gitignore'da)
     ├── organizer.db             # SQLite WAL durum veritabanı
     ├── plan.json                # Faz 3'te üretilen onaylanacak aksiyon planı
@@ -301,6 +306,7 @@ Tüm davranış eşikleri [config.yaml](config.yaml) üzerinden kod değiştirme
   - `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`.
   - `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
 * **`vision`**:
+  - `language: "tr"` (`"tr"` | `"en"`, üretilen albüm başlıkları, gürültü albümleri ve LLM sistem talimatlarının dili).
   - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`.
   - `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`.
   - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`.
@@ -339,9 +345,9 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 
 ## Testler ve Sorun Giderme
 
-### Çevrimdışı Test Paketi
+### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **75 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır:
+Projedeki tüm fazları kapsayan **78 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
@@ -354,3 +360,9 @@ Projedeki tüm fazları kapsayan **75 birim ve entegrasyon testi** (`pytest`) Go
 * **Gemini `402 RESOURCE_EXHAUSTED (Your prepayment credits are depleted)`:** Kullandığınız API anahtarı bakiyesi tükenmiş ön ödemeli bir Google Cloud/AI Studio projesine bağlıdır. Ücretsiz katman (Free Tier) kotası kullanmak için Google AI Studio'da faturalandırma bağlı olmayan yeni bir projeden API anahtarı oluşturup `.env` dosyasına kaydedin.
 * **Ücretsiz Katman RPM/RPD Sınırına Takılma:** Görsel analiz birincil modelde günlük 429 kotasına ulaşırsa otomatik `vision.fallback_model` (`gemma-4-31b-it`) devralır; embedding ve hakem çağrıları ise HTTP 429 `retryDelay` süresini otomatik bekler. İsterseniz `config.yaml` içinde `vision.request_delay_sec` değerini (ör. `2.0` veya `4.0`) artırarak istekler arasına sabit bekleme ekleyebilirsiniz.
 * **Plan Önizlemede Hedef Albümü Beğenmediniz veya İnceleme Karesi Kaldı:** `.\gphotos.cmd preview --open` ile açılan galeriden ilgili kartların hedef albümünü değiştirin, yeni albüm adını düzenleyin, istemediklerinizin işaretini kaldırıp **"Güncel plan.json İndir"** butonuna basın ve indirilen dosyayı `data/plan.json` üzerine kaydederek `.\gphotos.cmd execute --execute` çalıştırın.
+
+---
+
+## Lisans
+
+Bu proje [MIT Lisansı](LICENSE) altında açık kaynaklı olarak lisanslanmıştır.

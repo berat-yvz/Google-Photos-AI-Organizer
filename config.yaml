@@ -33,6 +33,7 @@ albums:
   write_batch_size: 250
 
 vision:
+  language: "tr"
   model: "gemini-3.5-flash-lite"
   fallback_model: "gemma-4-31b-it"
   text_model: "gemma-4-31b-it"

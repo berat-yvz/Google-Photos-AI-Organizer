@@ -52,6 +52,23 @@ NOISE_ALBUM_TITLES: dict[str, str] = {
     "product_label": "Ürün ve Alışveriş Referansları",
     "meme_graphic": "İndirilen Görseller ve Afişler",
 }
+NOISE_ALBUM_TITLES_EN: dict[str, str] = {
+    "screenshot": "Screenshots",
+    "receipt_doc": "Documents and Receipts",
+    "slide_board": "Slides and Whiteboards",
+    "blurry": "Blurry and Accidental Shots",
+    "product_label": "Product and Shopping References",
+    "meme_graphic": "Downloaded Images and Graphics",
+}
+
+
+def get_noise_album_title(noise_type: str | None, language: str = "tr") -> str:
+    """Return localized technical/noise album title for the configured output language."""
+    key = noise_type or "screenshot"
+    if (language or "tr").strip().lower() == "en":
+        return NOISE_ALBUM_TITLES_EN.get(key, "Screenshots")
+    return NOISE_ALBUM_TITLES.get(key, "Ekran Görüntüleri")
+
 
 _NAMING_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Tematik Albüm İsimlendirme Uzmanısın.
 Sana küme özetleri ve mevcut albüm isimleri verilecek. Her küme için doğal, sade ve kapsayıcı bir Türkçe çatı albüm başlığı üret.
@@ -61,6 +78,14 @@ KESİN KURALLAR:
 2. Başlıklar 2-5 kelimelik doğal Türkçe ifadeler olmalı (ör. "Doğa Yürüyüşleri ve Kamp", "Üniversite ve Kampüs Hayatı", "Şehir ve Mimari Keşifler").
 3. Verilen `existing_titles` listesiyle birebir aynı başlık üretme; kendi içinde de her kümeye benzersiz bir başlık ver."""
 
+_NAMING_SYSTEM_INSTRUCTION_EN = """You are a Google Photos Thematic Umbrella Album Naming Expert.
+You will be given cluster summaries and existing album titles. Produce a natural, concise, and inclusive English umbrella album title for each cluster.
+
+STRICT RULES:
+1. NEVER include dates, month names (January..December, Ocak..Aralik), years (e.g., 2024, 2026), or seasonal/single-event labels (Summer 2024, Last Year, Weekend Trip, Campus Day).
+2. Titles must be natural 2-5 word English phrases (e.g., "Nature Hikes and Camping", "University and Campus Life", "Architecture and City Walks").
+3. Do NOT duplicate any title from `existing_titles`, and ensure every cluster receives a unique title."""
+
 _BORDERLINE_JUDGE_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Tematik Eşleştirme Hakemisin.
 Sana sınırda kalmış (belirsiz) `fotoğraf özeti ↔ aday mevcut albüm` çiftleri verilecek.
 Her `pair_id` için fotoğrafın görsel özeti, teması, etiketleri ve mekan bilgisinin aday albümün başlığı ve kapsamıyla GERÇEKTEN uyuşup uyuşmadığını sıkı şekilde değerlendir.
@@ -69,6 +94,15 @@ KURALLAR:
 1. Sadece fotoğrafın ana konusu veya bağlamı aday albümle doğrudan ve güçlü şekilde örtüşüyorsa `approved: true` ver.
 2. Genel/torba albüm çekimi, zayıf/dolaylı bağlantı (ör. yalnızca arka planda benzer renk/ortam olması, ilgisiz yemek veya rastgele nesne) varsa KESİNLİKLE `approved: false` ver.
 3. Her çift için kısa ve net bir Türkçe gerekçe (`reason`) yaz."""
+
+_BORDERLINE_JUDGE_SYSTEM_INSTRUCTION_EN = """You are a strict Google Photos Thematic Match Judge.
+You will be given borderline `photo summary ↔ candidate existing album` pairs.
+For each `pair_id`, strictly evaluate whether the photo's visual summary, theme, tags, and location genuinely belong in the candidate album.
+
+RULES:
+1. Return `approved: true` ONLY when the photo's primary subject or context strongly and directly aligns with the candidate album.
+2. Return `approved: false` for weak/incidental matches (e.g., similar background colors, generic grab-bag albums, or unrelated objects).
+3. Write a concise English `reason` for every pair."""
 
 
 def normalize_vector(vec: np.ndarray) -> np.ndarray:
@@ -459,19 +493,26 @@ class GeminiPlannerService:
         cluster_briefs: list[dict[str, Any]],
         existing_titles: list[str],
     ) -> dict[str, str]:
-        """Use a single text-only LLM call to standardize umbrella Turkish album titles."""
+        """Use a single text-only LLM call to standardize umbrella album titles."""
         if not cluster_briefs:
             return {}
 
+        is_en = (self.config.vision.language or "tr").strip().lower() == "en"
+        sys_inst = _NAMING_SYSTEM_INSTRUCTION_EN if is_en else _NAMING_SYSTEM_INSTRUCTION
         prompt = (
-            f"Mevcut Albüm Başlıkları (Bunlarla çakışma): {json.dumps(existing_titles, ensure_ascii=False)}\n\n"
+            f"Existing Album Titles (do not duplicate): {json.dumps(existing_titles, ensure_ascii=False)}\n\n"
+            "Clusters to Name:\n"
+            f"{json.dumps(cluster_briefs, ensure_ascii=False, indent=2)}\n\n"
+            "Return thematic English umbrella album titles mapped to each `cluster_id`."
+            if is_en
+            else f"Mevcut Albüm Başlıkları (Bunlarla çakışma): {json.dumps(existing_titles, ensure_ascii=False)}\n\n"
             "Adlandırılacak Kümeler:\n"
             f"{json.dumps(cluster_briefs, ensure_ascii=False, indent=2)}\n\n"
             "Her küme için `cluster_id` ile eşleşen tematik Türkçe çatı albüm başlıklarını döndür."
         )
         parsed: ClusterNamingResponse = self._generate_structured_text(
             prompt=prompt,
-            system_instruction=_NAMING_SYSTEM_INSTRUCTION,
+            system_instruction=sys_inst,
             response_schema=ClusterNamingResponse,
             quota_label="İsimlendirme LLM",
         )
@@ -490,6 +531,9 @@ class GeminiPlannerService:
         effective_batch = max(1, int(batch_size))
         verdicts: dict[str, tuple[bool, str]] = {}
 
+        is_en = (self.config.vision.language or "tr").strip().lower() == "en"
+        sys_inst = _BORDERLINE_JUDGE_SYSTEM_INSTRUCTION_EN if is_en else _BORDERLINE_JUDGE_SYSTEM_INSTRUCTION
+
         with Progress(
             SpinnerColumn(),
             TextColumn("[progress.description]{task.description}"),
@@ -504,12 +548,15 @@ class GeminiPlannerService:
             for idx in range(0, len(pairs), effective_batch):
                 chunk = pairs[idx : idx + effective_batch]
                 prompt = (
-                    "Aşağıdaki sınırda kalmış fotoğraf ↔ aday albüm eşleşmelerini denetle ve her `pair_id` için karar ver:\n"
+                    f"Evaluate each borderline photo ↔ candidate album pair and return a verdict per `pair_id`:\n"
+                    f"{json.dumps(chunk, ensure_ascii=False, indent=2)}"
+                    if is_en
+                    else f"Aşağıdaki sınırda kalmış fotoğraf ↔ aday albüm eşleşmelerini denetle ve her `pair_id` için karar ver:\n"
                     f"{json.dumps(chunk, ensure_ascii=False, indent=2)}"
                 )
                 resp: BorderlineJudgeResponse = self._generate_structured_text(
                     prompt=prompt,
-                    system_instruction=_BORDERLINE_JUDGE_SYSTEM_INSTRUCTION,
+                    system_instruction=sys_inst,
                     response_schema=BorderlineJudgeResponse,
                     quota_label="Hakem LLM",
                 )
@@ -844,7 +891,7 @@ def run_plan(
                         )
                     )
                 else:
-                    noise_title = NOISE_ALBUM_TITLES.get(row["noise_type"] or "screenshot", "Ekran Görüntüleri")
+                    noise_title = get_noise_album_title(row["noise_type"], config.vision.language)
                     noise_key_lc = noise_title.lower()
                     if noise_key_lc not in noise_album_cache:
                         existing_row = db.get_album_by_title(
@@ -1349,6 +1396,7 @@ def run_plan(
 
                 used_titles_lower = {t.lower() for t in existing_titles}
                 used_titles_lower.update(t.lower() for t in NOISE_ALBUM_TITLES.values())
+                used_titles_lower.update(t.lower() for t in NOISE_ALBUM_TITLES_EN.values())
 
                 for brief in briefs:
                     cid = brief["cluster_id"]
