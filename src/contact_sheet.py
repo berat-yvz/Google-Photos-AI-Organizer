@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 
 import imagehash
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 _LH3_SUFFIX_RE = re.compile(r"=[^/?#]+$")
 
@@ -26,6 +27,22 @@ def compute_dhash_hex(image_path: Path | str, hash_size: int = 8) -> str:
         rgb_img = img.convert("RGB")
         h = imagehash.dhash(rgb_img, hash_size=hash_size)
     return str(h)
+
+
+def compute_laplacian_sharpness(image_path: Path | str) -> float:
+    """Compute discrete 3x3 Laplacian variance on grayscale pixels as a blur metric."""
+    with Image.open(image_path) as img:
+        arr = np.asarray(img.convert("L"), dtype=np.float32)
+    if arr.shape[0] < 3 or arr.shape[1] < 3:
+        return 0.0
+    lap = (
+        -4.0 * arr[1:-1, 1:-1]
+        + arr[:-2, 1:-1]
+        + arr[2:, 1:-1]
+        + arr[1:-1, :-2]
+        + arr[1:-1, 2:]
+    )
+    return float(lap.var())
 
 
 def hamming_distance_hex(hex_a: str, hex_b: str) -> int:
@@ -72,3 +89,174 @@ def assign_burst_groups(
             assignments[media_key] = (group_id, True)
 
     return assignments
+
+
+def cell_coord_label(row_idx: int, col_idx: int) -> str:
+    """Return matrix coordinate label such as A1..C3."""
+    return f"{chr(ord('A') + row_idx)}{col_idx + 1}"
+
+
+def choose_grid_dimensions(
+    batch_size: int,
+    default_rows: int = 3,
+    default_cols: int = 3,
+) -> tuple[int, int]:
+    """Choose a compact (rows, cols) grid layout covering `batch_size` images."""
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    if batch_size == default_rows * default_cols:
+        return default_rows, default_cols
+    if batch_size <= 4:
+        return (2, 2) if batch_size > 2 else (1, batch_size)
+    if batch_size <= 6:
+        return (2, 3)
+    if batch_size <= 9:
+        return (3, 3)
+    if batch_size <= 12:
+        return (3, 4)
+    return (4, 4)
+
+
+def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def build_contact_sheet(
+    items: list[tuple[str, Path, bool]],
+    output_path: Path,
+    *,
+    rows: int = 3,
+    cols: int = 3,
+    cell_size: int = 384,
+    header_height: int = 34,
+    gutter: int = 8,
+) -> dict[str, str]:
+    """
+    Build a high-contrast matrix-labeled contact sheet (A1..C3) JPEG for Gemini Vision.
+
+    Args:
+        items: List of (media_key, thumb_path, is_video).
+        output_path: Destination JPEG path.
+
+    Returns:
+        Mapping of coordinate label (e.g. "A1") -> media_key for populated slots.
+    """
+    if len(items) > rows * cols:
+        raise ValueError(f"Too many items ({len(items)}) for {rows}x{cols} contact sheet")
+
+    slot_w = cell_size
+    slot_h = header_height + cell_size
+    canvas_w = gutter + cols * (slot_w + gutter)
+    canvas_h = gutter + rows * (slot_h + gutter)
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (20, 24, 33))
+    draw = ImageDraw.Draw(canvas)
+    badge_font = _load_font(20)
+    tag_font = _load_font(16)
+
+    coord_map: dict[str, str] = {}
+
+    for r in range(rows):
+        for c in range(cols):
+            idx = r * cols + c
+            x0 = gutter + c * (slot_w + gutter)
+            y0 = gutter + r * (slot_h + gutter)
+            coord = cell_coord_label(r, c)
+
+            if idx >= len(items):
+                draw.rectangle([x0, y0, x0 + slot_w, y0 + slot_h], fill=(32, 36, 46))
+                draw.text((x0 + slot_w // 2 - 36, y0 + slot_h // 2 - 10), "EMPTY", fill=(110, 118, 132), font=badge_font)
+                continue
+
+            media_key, thumb_path, is_video = items[idx]
+            coord_map[coord] = media_key
+
+            # Header bar
+            draw.rectangle([x0, y0, x0 + slot_w, y0 + header_height], fill=(15, 23, 42))
+            draw.rectangle([x0 + 4, y0 + 4, x0 + 60, y0 + header_height - 4], fill=(250, 204, 21))
+            draw.text((x0 + 16, y0 + 5), coord, fill=(10, 12, 16), font=badge_font)
+            if is_video:
+                draw.text((x0 + slot_w - 78, y0 + 8), "[VIDEO]", fill=(248, 113, 113), font=tag_font)
+
+            # Image cell
+            try:
+                with Image.open(thumb_path) as img:
+                    fitted = ImageOps.pad(img.convert("RGB"), (cell_size, cell_size), color=(38, 42, 52))
+                canvas.paste(fitted, (x0, y0 + header_height))
+            except Exception:
+                draw.rectangle(
+                    [x0, y0 + header_height, x0 + slot_w, y0 + slot_h],
+                    fill=(55, 35, 38),
+                )
+                draw.text(
+                    (x0 + 24, y0 + header_height + cell_size // 2 - 10),
+                    "UNREADABLE",
+                    fill=(248, 180, 180),
+                    font=badge_font,
+                )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="JPEG", quality=88)
+    return coord_map
+
+
+def build_album_sample_sheet(
+    album_rows: list[tuple[str, str, list[Path]]],
+    output_path: Path,
+    *,
+    max_samples: int = 5,
+    thumb_size: int = 224,
+    gutter: int = 6,
+) -> dict[str, str]:
+    """
+    Render up to 3 existing albums horizontally (R1..R3) with up to 5 sample thumbnails each.
+
+    Returns:
+        Mapping of row_id ("R1", "R2", ...) -> album_media_key.
+    """
+    if not album_rows:
+        raise ValueError("album_rows must not be empty")
+
+    label_col_w = 180
+    row_header_h = 26
+    row_h = row_header_h + thumb_size
+    canvas_w = gutter + label_col_w + max_samples * (thumb_size + gutter)
+    canvas_h = gutter + len(album_rows) * (row_h + gutter)
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (18, 22, 30))
+    draw = ImageDraw.Draw(canvas)
+    row_font = _load_font(20)
+    sub_font = _load_font(15)
+
+    row_map: dict[str, str] = {}
+    for r_idx, (album_key, album_title, sample_paths) in enumerate(album_rows):
+        row_id = f"R{r_idx + 1}"
+        row_map[row_id] = album_key
+        y0 = gutter + r_idx * (row_h + gutter)
+
+        draw.rectangle([gutter, y0, gutter + label_col_w - gutter, y0 + row_h], fill=(28, 35, 52))
+        draw.rectangle([gutter + 6, y0 + 6, gutter + 54, y0 + 34], fill=(56, 189, 248))
+        draw.text((gutter + 14, y0 + 8), row_id, fill=(10, 12, 16), font=row_font)
+        short_title = album_title[:18] + ("…" if len(album_title) > 18 else "")
+        draw.text((gutter + 8, y0 + 46), short_title, fill=(226, 232, 240), font=sub_font)
+
+        for s_idx in range(max_samples):
+            x0 = gutter + label_col_w + s_idx * (thumb_size + gutter)
+            draw.rectangle([x0, y0, x0 + thumb_size, y0 + row_header_h], fill=(15, 23, 42))
+            draw.text((x0 + 8, y0 + 4), f"{row_id}-{s_idx + 1}", fill=(203, 213, 225), font=sub_font)
+            if s_idx < len(sample_paths):
+                try:
+                    with Image.open(sample_paths[s_idx]) as img:
+                        fitted = ImageOps.pad(img.convert("RGB"), (thumb_size, thumb_size), color=(38, 42, 52))
+                    canvas.paste(fitted, (x0, y0 + row_header_h))
+                except Exception:
+                    draw.rectangle([x0, y0 + row_header_h, x0 + thumb_size, y0 + row_h], fill=(55, 35, 38))
+            else:
+                draw.rectangle([x0, y0 + row_header_h, x0 + thumb_size, y0 + row_h], fill=(32, 36, 46))
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="JPEG", quality=86)
+    return row_map

@@ -1,0 +1,694 @@
+"""Phase 2: Gemini Vision batch image analysis engine (contact-sheet + single fallback)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
+from rich.table import Table
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
+
+from src.config import AppConfig
+from src.contact_sheet import (
+    build_album_sample_sheet,
+    build_contact_sheet,
+    choose_grid_dimensions,
+    compute_laplacian_sharpness,
+)
+from src.database import Database
+from src.models import (
+    AlbumEnrichmentBatchResponse,
+    ContactSheetResponse,
+    GridCellAnalysis,
+)
+from src.safety import strip_date_tokens, validate_thematic_album_title
+
+logger = logging.getLogger(__name__)
+console = Console()
+
+_SCREENSHOT_FILENAME_RE = re.compile(
+    r"(?:screenshot|screen[_\s-]?shot|screencapture|ekran[_\s-]?g[oö]r[uü]nt[uü]s[uü]|bildschirmfoto)",
+    re.IGNORECASE,
+)
+
+_VISION_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Kütüphane Düzenleyicisisin. Görevin görselleri analiz ederek zamana değil, YALNIZCA TEMATİK ve KAPSAMLI ÇATI BAĞLAMLARA göre sınıflandırmaktır.
+
+KESİN KURALLAR:
+1. TARİH/ZAMAN ALBÜMÜ YASAK: Albüm başlıklarında veya temalarda ASLA ay adı (Ocak..Aralık, Jan..Dec), yıl (2024, 2026 vb.), gün/tarih (14 Mayıs, 2025-07) veya dönemsel tarih etiketi (Yaz 2024, Geçen Yıl) kullanma!
+2. KAPSAMLI ÇATI ALBÜMLER: Mikro (çok dar) başlıklar yerine sürdürülebilir, doğal Türkçe çatı albüm isimleri üret. Örnekler:
+   - "Üniversite ve Kampüs Hayatı"
+   - "Doğa Yürüyüşleri ve Kamp"
+   - "Mimari ve Şehir Keşifleri"
+   - "Sosyal Çevre ve Buluşmalar"
+   - "Mutfak ve Yemek Kültürü"
+   - "Evcil Hayvanlar"
+   - "Hobiler ve Projeler"
+   - "Seyahat ve Geziler"
+3. MEVCUT ALBÜMLERE ÖNCELİK: Sana verilen Mevcut Albümler listesinden biri görselin konusuyla ve mekanıyla güçlü biçimde örtüşüyorsa, `matched_existing_album` alanına o albümün TAM adını yaz; örtüşmüyorsa `matched_existing_album` alanını boş string (`""`) bırak.
+4. GÜRÜLTÜ FİLTRESİ (`is_noise`):
+   - `screenshot`: Telefon/bilgisayar ekran görüntüleri, uygulama arayüzleri, sohbet ekranları, sosyal medya ekran yakalamaları.
+   - `receipt_doc`: Fişler, faturalar, belgeler, kimlikler, formlar, evrak taramaları.
+   - `slide_board`: Ders/sunum slaytları, beyaz/kara tahta notları, projeksiyon ekranı çekimleri.
+   - `blurry`: Tamamen bulanık, kazara cepte çekilmiş veya anlaşılmaz kareler.
+   - `product_label`: Ürün kutusu, ilaç/vitamin şişesi, içindekiler tablosu, barkod, fiyat etiketi, alışveriş referansı çekimleri.
+   - `meme_graphic`: İnternetten indirilmiş karikatür/meme, afiş, duvar kağıdı, QR kod, dijital çıkartma veya hazır grafik görselleri.
+   - Normal anı/etkinlik/mekan fotoğrafları için `is_noise: false`, `noise_type: "none"` döndür.
+5. DOĞRULUK PROTOKOLÜ: Contact-sheet görselinde satır satır (`A1, A2, A3...`) ilerle. Her hücre için ÖNCE `visual_summary` (5-12 kelimelik nesnel görsel betimleme) yaz, ardından `theme`, `suggested_album` ve `confidence` üret. EMPTY etiketli boş hücreleri yanıtlama."""
+
+_ENRICHMENT_SYSTEM_INSTRUCTION = """Sana mevcut Google Fotoğraflar albümleri ve her albümden örnek küçük resimler (R1, R2, R3 satırları) verilecek.
+Her albüm satırı için:
+1. Örnek görsellerin ortak görsel temalarını (`visual_themes`) çıkar.
+2. Gösterilen her örnek kare için 4-8 kelimelik kısa bir görsel özet (`sample_summaries`) yaz.
+3. Bu albüme hangi tür fotoğrafların ait olduğunu anlatan, TARİH/YIL İÇERMEYEN kısa ve doğal bir Türkçe özet (`enriched_summary`) üret."""
+
+
+class MissingApiKeyError(RuntimeError):
+    """Raised when GEMINI_API_KEY / GOOGLE_API_KEY is not configured."""
+
+
+def resolve_gemini_api_key() -> str:
+    """Load .env files (workspace and home) and return a valid Gemini API key."""
+    load_dotenv(Path(".env"), override=False)
+    load_dotenv(Path.home() / ".env", override=False)
+    key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if not key or key == "your_api_key_here":
+        raise MissingApiKeyError(
+            "GEMINI_API_KEY bulunamadı. Lütfen proje kökündeki .env dosyasına veya ortam değişkenine ekleyin."
+        )
+    return key
+
+
+def is_unambiguous_screenshot_filename(file_name: str | None) -> bool:
+    """Detect unmistakable screenshot filenames for zero-token pre-classification."""
+    if not file_name:
+        return False
+    return bool(_SCREENSHOT_FILENAME_RE.search(file_name))
+
+
+def sanitize_hint_text(text: str | None) -> str:
+    """Remove camera timestamp/date patterns from metadata hints before sending to Gemini."""
+    if not text:
+        return ""
+    stem = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", text.strip())
+    cleaned = strip_date_tokens(stem)
+    # Strip trailing underscores/hyphens and ignore pure camera prefixes (e.g. IMG, PXL, VID)
+    cleaned = re.sub(r"[_-]+", " ", cleaned).strip()
+    if cleaned.upper() in {"IMG", "PXL", "VID", "DSC", "DCIM", "MVIMG", "PHOTO", "IMAGE"}:
+        return ""
+    return cleaned
+
+
+def sanitize_thematic_title(suggested: str, fallback_theme: str = "") -> str:
+    """Ensure suggested album title strictly satisfies the no-date thematic rule."""
+    ok, _ = validate_thematic_album_title(suggested)
+    if ok:
+        return suggested.strip()
+
+    stripped = strip_date_tokens(suggested)
+    if len(stripped) >= 3:
+        ok_stripped, _ = validate_thematic_album_title(stripped)
+        if ok_stripped:
+            return stripped
+
+    if fallback_theme:
+        theme_stripped = strip_date_tokens(fallback_theme)
+        if len(theme_stripped) >= 3:
+            ok_theme, _ = validate_thematic_album_title(theme_stripped)
+            if ok_theme:
+                return theme_stripped
+
+    return "Genel Anılar"
+
+
+def _media_resolution_enum(level: str) -> types.MediaResolution:
+    name = f"MEDIA_RESOLUTION_{level.upper()}"
+    return getattr(types.MediaResolution, name, types.MediaResolution.MEDIA_RESOLUTION_LOW)
+
+
+def _is_retryable_api_error(exc: BaseException) -> bool:
+    """Retry transient network, timeout, and HTTP 429/5xx errors; fail fast on deterministic 4xx errors."""
+    if isinstance(exc, (MissingApiKeyError, ValueError, FileNotFoundError)):
+        return False
+    status_code = getattr(exc, "code", None)
+    if isinstance(status_code, int) and 400 <= status_code < 500 and status_code != 429:
+        return False
+    msg = str(exc).lower()
+    if any(code in msg for code in ("400 ", "401 ", "403 ", "404 ")):
+        return False
+    non_retryable_markers = (
+        "api_key_invalid",
+        "invalid api key",
+        "permission_denied",
+        "invalid_argument",
+        "invalid argument",
+        "not_found",
+    )
+    if any(m in msg for m in non_retryable_markers):
+        return False
+    return True
+
+
+_RETRY_DELAY_RE = re.compile(
+    r"(?:retry in\s+(\d+(?:\.\d+)?)s|retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s)",
+    re.IGNORECASE,
+)
+
+
+def extract_retry_delay_seconds(exc: BaseException) -> float | None:
+    """Parse Google 429 retryDelay seconds from an exception message, adding a 2s safety buffer."""
+    match = _RETRY_DELAY_RE.search(str(exc))
+    if not match:
+        return None
+    raw = match.group(1) or match.group(2)
+    if not raw:
+        return None
+    return min(120.0, float(raw) + 2.0)
+
+
+def _format_existing_albums_prompt(existing_albums: list[dict[str, Any]]) -> str:
+    if not existing_albums:
+        return "Mevcut albüm yok."
+    lines = []
+    for alb in existing_albums:
+        summary = alb.get("summary") or ""
+        if summary and summary.lower() != alb["title"].lower():
+            lines.append(f"- {alb['title']} ({alb['item_count']} öğe): {summary}")
+        else:
+            lines.append(f"- {alb['title']} ({alb['item_count']} öğe)")
+    return "\n".join(lines)
+
+
+def _format_photo_hint(row: dict[str, Any] | Any) -> str:
+    parts: list[str] = []
+    loc = sanitize_hint_text(row["location_name"])
+    if loc:
+        parts.append(f"mekan={loc}")
+    desc = sanitize_hint_text(row["description"])
+    if desc:
+        parts.append(f"not={desc[:80]}")
+    fname = sanitize_hint_text(row["file_name"])
+    if fname:
+        parts.append(f"dosya_ipucu={fname[:50]}")
+    if row["is_video"]:
+        parts.append("tür=video")
+    return ", ".join(parts) if parts else "ipucu yok"
+
+
+class GeminiVisionService:
+    """Structured Gemini Vision wrapper with exponential backoff retries."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        api_key: str | None = None,
+        genai_client: Any | None = None,
+    ) -> None:
+        self.config = config
+        if genai_client is not None:
+            self.client = genai_client
+        else:
+            resolved_key = api_key or resolve_gemini_api_key()
+            self.client = genai.Client(api_key=resolved_key)
+
+    def _call_structured(
+        self,
+        *,
+        contents: list[Any],
+        system_instruction: str,
+        response_schema: type[Any],
+        resolution_level: str,
+    ) -> Any:
+        @retry(
+            retry=retry_if_exception(_is_retryable_api_error),
+            stop=stop_after_attempt(self.config.vision.max_retries),
+            wait=wait_exponential_jitter(initial=2, max=45),
+            reraise=True,
+        )
+        def _invoke() -> Any:
+            cfg = types.GenerateContentConfig(
+                temperature=0.0,
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                response_schema=response_schema,
+                media_resolution=_media_resolution_enum(resolution_level),
+            )
+            response = self.client.models.generate_content(
+                model=self.config.vision.model,
+                contents=contents,
+                config=cfg,
+            )
+            if self.config.vision.request_delay_sec > 0:
+                time.sleep(self.config.vision.request_delay_sec)
+            if getattr(response, "parsed", None) is not None:
+                return response.parsed
+            raw_text = getattr(response, "text", None) or ""
+            return response_schema.model_validate_json(raw_text)
+
+        return _invoke()
+
+    def enrich_album_batch(
+        self,
+        album_rows: list[tuple[str, str, str]],
+        sheet_path: Path,
+    ) -> AlbumEnrichmentBatchResponse:
+        """Analyze a sample contact sheet of up to 3 existing albums (R1..R3)."""
+        row_lines = [f"- {row_id}: Albüm Başlığı = \"{title}\"" for row_id, _, title in album_rows]
+        prompt = (
+            "Aşağıdaki görselde her satır (R1, R2, ...) mevcut bir albümün örnek fotoğraflarını gösterir.\n"
+            "Satırlar:\n"
+            + "\n".join(row_lines)
+            + "\nHer satır için görsel temaları, kısa örnek özetlerini ve albümün Türkçe tematik tanımını JSON olarak döndür."
+        )
+        img_part = types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg")
+        return self._call_structured(
+            contents=[img_part, prompt],
+            system_instruction=_ENRICHMENT_SYSTEM_INSTRUCTION,
+            response_schema=AlbumEnrichmentBatchResponse,
+            resolution_level="MEDIUM",
+        )
+
+    def analyze_contact_sheet(
+        self,
+        sheet_path: Path,
+        coord_entries: list[tuple[str, str]],
+        existing_albums: list[dict[str, Any]],
+    ) -> dict[str, GridCellAnalysis]:
+        """Classify a 3x3 (or compact) contact sheet image and map results by cell coordinate."""
+        hints_block = "\n".join(f"- {coord}: {hint}" for coord, hint in coord_entries)
+        albums_block = _format_existing_albums_prompt(existing_albums)
+        prompt = (
+            "Mevcut Albümler Kataloğu (Öncelikli Eşleştirme İçin):\n"
+            f"{albums_block}\n\n"
+            "Contact-Sheet Hücre İpuçları (Sadece dolu hücreleri yanıtla, EMPTY hücreleri atla):\n"
+            f"{hints_block}\n\n"
+            "Satır satır ilerleyerek her dolu hücre için JSON `grid_evaluations` listesini üret."
+        )
+        img_part = types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg")
+        parsed: ContactSheetResponse = self._call_structured(
+            contents=[img_part, prompt],
+            system_instruction=_VISION_SYSTEM_INSTRUCTION,
+            response_schema=ContactSheetResponse,
+            resolution_level=self.config.vision.contact_sheet_resolution,
+        )
+        by_coord: dict[str, GridCellAnalysis] = {}
+        for item in parsed.grid_evaluations:
+            norm_coord = item.cell.strip().upper()
+            if norm_coord not in by_coord:
+                by_coord[norm_coord] = item
+        return by_coord
+
+    def analyze_single_photo(
+        self,
+        thumb_path: Path,
+        hint_text: str,
+        existing_albums: list[dict[str, Any]],
+    ) -> GridCellAnalysis:
+        """Analyze a single thumbnail at single_image_resolution for re-verification or multi_image mode."""
+        albums_block = _format_existing_albums_prompt(existing_albums)
+        prompt = (
+            "Mevcut Albümler Kataloğu:\n"
+            f"{albums_block}\n\n"
+            f"Görsel İpucu: {hint_text}\n"
+            "Bu tekil görseli değerlendir ve `grid_evaluations` içinde `cell: \"SINGLE\"` olarak tek bir kayıt döndür."
+        )
+        img_part = types.Part.from_bytes(data=thumb_path.read_bytes(), mime_type="image/jpeg")
+        parsed: ContactSheetResponse = self._call_structured(
+            contents=[img_part, prompt],
+            system_instruction=_VISION_SYSTEM_INSTRUCTION,
+            response_schema=ContactSheetResponse,
+            resolution_level=self.config.vision.single_image_resolution,
+        )
+        if not parsed.grid_evaluations:
+            raise RuntimeError("Gemini returned empty grid_evaluations for single photo")
+        return parsed.grid_evaluations[0]
+
+
+def _analysis_to_record(
+    media_key: str,
+    analysis: GridCellAnalysis,
+    *,
+    existing_album_titles: set[str],
+    model_used: str,
+) -> dict[str, Any]:
+    clean_album = sanitize_thematic_title(analysis.suggested_album, analysis.theme)
+    matched = (analysis.matched_existing_album or "").strip()
+    if matched not in existing_album_titles:
+        matched_or_none: str | None = None
+        for title in existing_album_titles:
+            if title.lower() == matched.lower():
+                matched_or_none = title
+                break
+    else:
+        matched_or_none = matched
+
+    is_noise = bool(analysis.is_noise or analysis.noise_type != "none")
+    noise_type = analysis.noise_type if is_noise else "none"
+    if is_noise and noise_type == "none":
+        noise_type = "screenshot"
+
+    return {
+        "media_key": media_key,
+        "visual_summary": analysis.visual_summary.strip() or clean_album,
+        "theme": strip_date_tokens(analysis.theme) or "Genel",
+        "tags": [t.strip() for t in analysis.tags if t.strip()],
+        "suggested_album": clean_album,
+        "matched_existing_album": matched_or_none,
+        "is_noise": is_noise,
+        "noise_type": noise_type,
+        "confidence": max(0.0, min(1.0, float(analysis.confidence))),
+        "model_used": model_used,
+    }
+
+
+def _enrich_existing_albums(
+    config: AppConfig,
+    db: Database,
+    service: GeminiVisionService,
+) -> int:
+    include_shared = config.albums.allow_shared_album_writes
+    pending_albums = db.get_albums_needing_enrichment(
+        include_shared=include_shared,
+        only_eligible=True,
+    )
+    if not pending_albums:
+        return 0
+
+    sheets_dir = config.resolve_path(config.paths.contact_sheets_dir)
+    albums_with_samples: list[tuple[str, str, list[Path]]] = []
+    enriched_count = 0
+
+    for row in pending_albums:
+        sample_paths = db.get_album_sample_paths(row["album_media_key"])
+        if not sample_paths:
+            payload = {
+                "summary": row["title"],
+                "sample_summaries": [],
+                "themes": [],
+            }
+            db.update_album_enrichment(row["album_media_key"], json.dumps(payload, ensure_ascii=False))
+            enriched_count += 1
+        else:
+            albums_with_samples.append((row["album_media_key"], row["title"], sample_paths))
+
+    if not albums_with_samples:
+        return enriched_count
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TextColumn("{task.completed}/{task.total}"),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task("Mevcut albüm profilleri zenginleştiriliyor...", total=len(albums_with_samples))
+        for batch_idx in range(0, len(albums_with_samples), 3):
+            chunk = albums_with_samples[batch_idx : batch_idx + 3]
+            sheet_path = sheets_dir / f"album_enrich_{batch_idx // 3 + 1}.jpg"
+            row_map = build_album_sample_sheet(
+                chunk,
+                sheet_path,
+                max_samples=config.scan.album_sample_count,
+            )
+            row_entries = [(f"R{i + 1}", key, title) for i, (key, title, _) in enumerate(chunk)]
+            resp = service.enrich_album_batch(row_entries, sheet_path)
+            resp_by_row = {item.row_id.strip().upper(): item for item in resp.albums}
+
+            for row_id, album_key, album_title in row_entries:
+                item = resp_by_row.get(row_id)
+                if item is not None:
+                    summary = sanitize_thematic_title(item.enriched_summary, album_title)
+                    payload = {
+                        "summary": summary,
+                        "sample_summaries": [s.strip() for s in item.sample_summaries if s.strip()],
+                        "themes": [t.strip() for t in item.visual_themes if t.strip()],
+                    }
+                else:
+                    payload = {"summary": album_title, "sample_summaries": [], "themes": []}
+                db.update_album_enrichment(album_key, json.dumps(payload, ensure_ascii=False))
+                enriched_count += 1
+                progress.advance(task_id)
+
+            _ = row_map
+
+    return enriched_count
+
+
+def run_analyze(
+    config: AppConfig,
+    *,
+    limit: int | None = None,
+    batch_size: int | None = None,
+    mode: str | None = None,
+    skip_in_albums: bool | None = None,
+    enrich_albums: bool | None = None,
+    genai_client: Any | None = None,
+) -> dict[str, int]:
+    """Run Phase 2 Gemini Vision analysis over pending representative photos."""
+    config.ensure_directories()
+    effective_skip_in_albums = config.vision.skip_in_albums if skip_in_albums is None else skip_in_albums
+    effective_enrich = config.vision.enrich_existing_albums if enrich_albums is None else enrich_albums
+    effective_mode = (mode or config.vision.mode).strip().lower()
+    if effective_mode not in {"contact_sheet", "multi_image"}:
+        raise ValueError(f"Geçersiz analiz modu: '{effective_mode}'. 'contact_sheet' veya 'multi_image' kullanın.")
+
+    default_batch = config.vision.grid_rows * config.vision.grid_cols
+    effective_batch_size = max(1, min(16, batch_size or default_batch))
+
+    service = GeminiVisionService(config, genai_client=genai_client)
+    db_path = config.resolve_path(config.paths.db_path)
+    sheets_dir = config.resolve_path(config.paths.contact_sheets_dir)
+
+    stats_summary = {
+        "enriched_albums": 0,
+        "prefiltered_screenshots": 0,
+        "prefiltered_blurry": 0,
+        "gemini_analyzed": 0,
+        "low_conf_reverified": 0,
+        "burst_inherited": 0,
+        "noise_detected": 0,
+    }
+
+    with Database(db_path) as db:
+        db.recompute_album_eligibility(
+            exclude_dated=config.albums.exclude_dated_existing_albums,
+            allowlist=config.albums.allowlist_existing_albums,
+            blocklist=config.albums.blocklist_existing_albums,
+        )
+
+        # Step 1: Propagate any followers whose burst rep was already analyzed in an earlier run
+        stats_summary["burst_inherited"] += db.propagate_burst_analyses(
+            skip_in_albums=effective_skip_in_albums
+        )
+
+        # Step 2: Enrich existing owned album descriptions via sample thumbnails
+        if effective_enrich:
+            stats_summary["enriched_albums"] = _enrich_existing_albums(config, db, service)
+
+        existing_catalog = db.get_owned_albums_catalog(
+            include_shared=config.albums.allow_shared_album_writes,
+            only_eligible=True,
+        )
+        existing_titles = {a["title"] for a in existing_catalog}
+
+        # Step 3: Load pending representative photos
+        pending_rows = db.get_pending_photos_for_analysis(
+            skip_in_albums=effective_skip_in_albums,
+            only_representatives=True,
+            limit=limit,
+        )
+
+        # Step 4: Zero-token filename + Laplacian blur pre-filter
+        prefilter_records: list[dict[str, Any]] = []
+        vision_queue: list[Any] = []
+        screenshot_prefilter_count = 0
+        blur_prefilter_count = 0
+        for row in pending_rows:
+            if config.vision.enable_filename_prefilter and is_unambiguous_screenshot_filename(row["file_name"]):
+                prefilter_records.append(
+                    {
+                        "media_key": row["media_key"],
+                        "visual_summary": f"Ekran görüntüsü dosya adı: {row['file_name']}",
+                        "theme": "Ekran Görüntüleri",
+                        "tags": ["ekran görüntüsü", "arayüz"],
+                        "suggested_album": "Ekran Görüntüleri",
+                        "matched_existing_album": None,
+                        "is_noise": True,
+                        "noise_type": "screenshot",
+                        "confidence": 0.99,
+                        "model_used": "filename_prefilter",
+                    }
+                )
+                screenshot_prefilter_count += 1
+                continue
+
+            if (
+                config.vision.enable_blur_prefilter
+                and not row["is_video"]
+                and row["thumb_path"]
+                and Path(row["thumb_path"]).exists()
+            ):
+                sharpness = compute_laplacian_sharpness(row["thumb_path"])
+                if sharpness < config.vision.blur_laplacian_threshold:
+                    prefilter_records.append(
+                        {
+                            "media_key": row["media_key"],
+                            "visual_summary": f"Bulanık/odak dışı çekim (keskinlik={sharpness:.1f})",
+                            "theme": "Bulanık ve Hatalı Çekimler",
+                            "tags": ["bulanık", "odak dışı"],
+                            "suggested_album": "Bulanık ve Hatalı Çekimler",
+                            "matched_existing_album": None,
+                            "is_noise": True,
+                            "noise_type": "blurry",
+                            "confidence": 0.95,
+                            "model_used": "blur_prefilter",
+                        }
+                    )
+                    blur_prefilter_count += 1
+                    continue
+
+            vision_queue.append(row)
+
+        if prefilter_records:
+            db.save_vision_analyses_batch(prefilter_records)
+            stats_summary["prefiltered_screenshots"] += screenshot_prefilter_count
+            stats_summary["prefiltered_blurry"] += blur_prefilter_count
+            stats_summary["noise_detected"] += len(prefilter_records)
+
+        # Step 5: Process remaining representatives with Gemini Vision
+        if vision_queue:
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                TextColumn("{task.completed}/{task.total}"),
+                console=console,
+            ) as progress:
+                task_id = progress.add_task(
+                    f"Gemini Vision analizi ({effective_mode})...",
+                    total=len(vision_queue),
+                )
+
+                if effective_mode == "multi_image":
+                    for row in vision_queue:
+                        hint = _format_photo_hint(row)
+                        cell_res = service.analyze_single_photo(
+                            Path(row["thumb_path"]),
+                            hint,
+                            existing_catalog,
+                        )
+                        rec = _analysis_to_record(
+                            row["media_key"],
+                            cell_res,
+                            existing_album_titles=existing_titles,
+                            model_used=config.vision.model,
+                        )
+                        db.save_vision_analyses_batch([rec])
+                        stats_summary["gemini_analyzed"] += 1
+                        if rec["is_noise"]:
+                            stats_summary["noise_detected"] += 1
+                        progress.advance(task_id)
+                else:
+                    for b_idx in range(0, len(vision_queue), effective_batch_size):
+                        batch = vision_queue[b_idx : b_idx + effective_batch_size]
+                        rows, cols = choose_grid_dimensions(
+                            len(batch),
+                            default_rows=config.vision.grid_rows,
+                            default_cols=config.vision.grid_cols,
+                        )
+                        sheet_path = sheets_dir / f"batch_{b_idx // effective_batch_size + 1:04d}.jpg"
+                        grid_items = [
+                            (r["media_key"], Path(r["thumb_path"]), bool(r["is_video"]))
+                            for r in batch
+                        ]
+                        coord_map = build_contact_sheet(grid_items, sheet_path, rows=rows, cols=cols)
+                        row_by_key = {r["media_key"]: r for r in batch}
+                        coord_entries = [
+                            (coord, _format_photo_hint(row_by_key[mkey]))
+                            for coord, mkey in coord_map.items()
+                        ]
+
+                        grid_results = service.analyze_contact_sheet(
+                            sheet_path,
+                            coord_entries,
+                            existing_catalog,
+                        )
+
+                        batch_records: list[dict[str, Any]] = []
+                        for coord, mkey in coord_map.items():
+                            row = row_by_key[mkey]
+                            cell_res = grid_results.get(coord)
+                            used_model = f"{config.vision.model}:grid"
+
+                            needs_reverify = (
+                                cell_res is None
+                                or cell_res.confidence < config.vision.low_confidence_threshold
+                            )
+                            if needs_reverify:
+                                try:
+                                    cell_res = service.analyze_single_photo(
+                                        Path(row["thumb_path"]),
+                                        _format_photo_hint(row),
+                                        existing_catalog,
+                                    )
+                                    used_model = f"{config.vision.model}:single_reverify"
+                                    stats_summary["low_conf_reverified"] += 1
+                                except Exception as exc:
+                                    logger.warning("Single re-verify failed for %s: %s", mkey, exc)
+
+                            if cell_res is None:
+                                cell_res = GridCellAnalysis(
+                                    cell=coord,
+                                    visual_summary="Belirsiz içerik",
+                                    theme="Genel Anılar",
+                                    tags=[],
+                                    suggested_album="Genel Anılar",
+                                    matched_existing_album="",
+                                    is_noise=False,
+                                    noise_type="none",
+                                    confidence=0.3,
+                                )
+                                used_model = "fallback"
+
+                            rec = _analysis_to_record(
+                                mkey,
+                                cell_res,
+                                existing_album_titles=existing_titles,
+                                model_used=used_model,
+                            )
+                            batch_records.append(rec)
+                            stats_summary["gemini_analyzed"] += 1
+                            if rec["is_noise"]:
+                                stats_summary["noise_detected"] += 1
+
+                        db.save_vision_analyses_batch(batch_records)
+                        progress.advance(task_id, advance=len(batch))
+
+        # Step 6: Propagate newly analyzed burst representatives to followers
+        inherited_after = db.propagate_burst_analyses(
+            skip_in_albums=effective_skip_in_albums
+        )
+        stats_summary["burst_inherited"] += inherited_after
+
+    table = Table(title="Faz 2 Görsel Analiz Özeti (Gemini Vision)")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="bold green", justify="right")
+    table.add_row("Zenginleştirilen Mevcut Albüm", str(stats_summary["enriched_albums"]))
+    table.add_row("Sıfır-Token Ön Filtre (Screenshot)", str(stats_summary["prefiltered_screenshots"]))
+    table.add_row("Sıfır-Token Ön Filtre (Bulanık)", str(stats_summary["prefiltered_blurry"]))
+    table.add_row("Gemini ile Analiz Edilen Temsilci", str(stats_summary["gemini_analyzed"]))
+    table.add_row("Düşük Güven Tekil Doğrulama", str(stats_summary["low_conf_reverified"]))
+    table.add_row("Burst Mirası ile Etiketlenen", str(stats_summary["burst_inherited"]))
+    table.add_row("Tespit Edilen Gürültü (Noise)", str(stats_summary["noise_detected"]))
+    console.print(table)
+    return stats_summary

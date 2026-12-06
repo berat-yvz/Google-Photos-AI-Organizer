@@ -110,3 +110,46 @@ def validate_thematic_album_title(title: str) -> tuple[bool, str | None]:
         return False, f"Temporal/seasonal date label '{temporal_match.group(0)}' detected in album title: '{cleaned}'"
 
     return True, None
+
+
+_TIMESTAMP_HINT_PATTERN = re.compile(r"(?:^|(?<=[\W_]))(?:19|20)\d{6}(?:[_-]?\d{4,6})?(?=$|[\W_])")
+
+
+def strip_date_tokens(text: str) -> str:
+    """Remove numeric dates, years, quarters, timestamps, and month tokens from text."""
+    cleaned = _TIMESTAMP_HINT_PATTERN.sub(" ", text)
+    cleaned = _NUMERIC_DATE_PATTERN.sub(" ", cleaned)
+    cleaned = _QUARTER_PATTERN.sub(" ", cleaned)
+    cleaned = _YEAR_PATTERN.sub(" ", cleaned)
+    cleaned = _MONTH_PATTERN.sub(" ", cleaned)
+    cleaned = _SEASON_TEMPORAL_PATTERN.sub(" ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" -_:,./|")
+    return cleaned
+
+
+def is_existing_album_eligible(
+    title: str,
+    *,
+    exclude_dated: bool = True,
+    allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
+    blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> bool:
+    """Determine whether an existing album is eligible as a living thematic target."""
+    cleaned = (title or "").strip()
+    if not cleaned:
+        return False
+
+    normalized = cleaned.casefold()
+    block_set = {item.strip().casefold() for item in (blocklist or ()) if item and item.strip()}
+    if normalized in block_set:
+        return False
+
+    allow_set = {item.strip().casefold() for item in (allowlist or ()) if item and item.strip()}
+    if normalized in allow_set:
+        return True
+
+    if exclude_dated:
+        is_valid, _ = validate_thematic_album_title(cleaned)
+        return is_valid
+
+    return True

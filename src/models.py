@@ -6,7 +6,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-NoiseType = Literal["none", "screenshot", "receipt_doc", "slide_board", "blurry"]
+NoiseType = Literal[
+    "none",
+    "screenshot",
+    "receipt_doc",
+    "slide_board",
+    "blurry",
+    "product_label",
+    "meme_graphic",
+]
 ActionType = Literal[
     "add_to_existing",
     "create_and_add",
@@ -102,7 +110,10 @@ class GridCellAnalysis(BaseModel):
     theme: str = Field(description="Broad thematic context, e.g. Doğa & Kamp, Seyahat, Sosyal, Hobi, Akademik")
     tags: list[str] = Field(default_factory=list)
     suggested_album: str = Field(description="Natural Turkish thematic umbrella album title (NO dates/years/months)")
-    matched_existing_album: str | None = None
+    matched_existing_album: str = Field(
+        default="",
+        description="Exact title from existing albums catalog if strongly matching, else empty string",
+    )
     is_noise: bool = False
     noise_type: NoiseType = "none"
     confidence: float = Field(ge=0.0, le=1.0)
@@ -112,6 +123,26 @@ class ContactSheetResponse(BaseModel):
     """Structured batch output for a 3x3 contact sheet."""
 
     grid_evaluations: list[GridCellAnalysis]
+
+
+class AlbumRowEnrichment(BaseModel):
+    """Enriched thematic profile for an existing album row from its sample thumbnails."""
+
+    row_id: str = Field(description="Row identifier such as R1, R2, R3")
+    visual_themes: list[str] = Field(default_factory=list)
+    sample_summaries: list[str] = Field(
+        default_factory=list,
+        description="Brief visual summary for each sample photo shown in this row",
+    )
+    enriched_summary: str = Field(
+        description="Concise Turkish thematic description of what belongs in this album (NO dates/years)"
+    )
+
+
+class AlbumEnrichmentBatchResponse(BaseModel):
+    """Structured batch output for up to 3 existing albums."""
+
+    albums: list[AlbumRowEnrichment]
 
 
 class PlanActionItem(BaseModel):
@@ -145,3 +176,35 @@ class PlanDocument(BaseModel):
     total_photos: int
     actions: list[PlanActionItem] = Field(default_factory=list)
     unassigned_review: list[UnassignedClusterSummary] = Field(default_factory=list)
+
+
+class ClusterNameProposal(BaseModel):
+    """LLM-proposed umbrella album title for a semantic cluster."""
+
+    cluster_id: str
+    album_title: str = Field(
+        description="Natural Turkish thematic umbrella album title (NO dates, years, or months)"
+    )
+
+
+class ClusterNamingResponse(BaseModel):
+    """Structured response naming all large thematic clusters."""
+
+    proposals: list[ClusterNameProposal]
+
+
+class BorderlineMatchDecision(BaseModel):
+    """LLM verification result for a borderline photo-to-album candidate pair."""
+
+    pair_id: str
+    approved: bool
+    reason: str = Field(
+        default="",
+        description="Kısa Türkçe gerekçe (neden uyumlu veya neden elendi)",
+    )
+
+
+class BorderlineJudgeResponse(BaseModel):
+    """Structured batch verdict for borderline existing-album matches."""
+
+    decisions: list[BorderlineMatchDecision] = Field(default_factory=list)

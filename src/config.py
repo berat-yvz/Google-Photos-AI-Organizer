@@ -29,25 +29,52 @@ class ScanConfig(BaseModel):
 
 class AlbumsConfig(BaseModel):
     allow_shared_album_writes: bool = False
+    exclude_dated_existing_albums: bool = True
+    allowlist_existing_albums: list[str] = Field(default_factory=list)
+    blocklist_existing_albums: list[str] = Field(default_factory=list)
     album_item_limit: int = Field(default=20000, ge=1, le=20000)
     write_batch_size: int = Field(default=250, ge=1, le=500)
 
 
 class VisionConfig(BaseModel):
-    model: str = "gemini-2.5-flash"
+    model: str = "gemini-3.5-flash-lite"
     embedding_model: str = "gemini-embedding-001"
     mode: Literal["contact_sheet", "multi_image"] = "contact_sheet"
     grid_rows: int = Field(default=3, ge=1, le=6)
     grid_cols: int = Field(default=3, ge=1, le=6)
+    contact_sheet_resolution: Literal["LOW", "MEDIUM", "HIGH"] = "HIGH"
+    single_image_resolution: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
     low_confidence_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
     skip_in_albums: bool = True
+    enable_filename_prefilter: bool = True
+    enable_blur_prefilter: bool = True
+    blur_laplacian_threshold: float = Field(default=28.0, ge=0.0, le=500.0)
+    enrich_existing_albums: bool = True
+    max_retries: int = Field(default=5, ge=1, le=10)
+    request_delay_sec: float = Field(default=0.0, ge=0.0, le=30.0)
     noise_policy: Literal["skip", "separate_albums"] = "separate_albums"
 
 
 class ClusteringConfig(BaseModel):
     min_album_size: int = Field(default=35, ge=1)
-    existing_album_min_similarity: float = Field(default=0.76, ge=0.0, le=1.0)
-    merge_min_similarity: float = Field(default=0.68, ge=0.0, le=1.0)
+    existing_album_min_similarity: float = Field(default=0.89, ge=0.0, le=1.0)
+    merge_min_similarity: float = Field(default=0.86, ge=0.0, le=1.0)
+    enable_abtt_csls: bool = True
+    abtt_top_components: int = Field(default=1, ge=0, le=8)
+    abtt_min_samples: int = Field(default=12, ge=4)
+    csls_k_albums: int = Field(default=5, ge=1, le=20)
+    csls_k_photos: int = Field(default=10, ge=1, le=50)
+    csls_auto_match_threshold: float = Field(default=0.16, ge=-1.0, le=2.0)
+    csls_vision_confirm_threshold: float = Field(default=0.06, ge=-1.0, le=2.0)
+    csls_borderline_threshold: float = Field(default=0.04, ge=-1.0, le=2.0)
+    abtt_cluster_min_similarity: float = Field(default=0.25, ge=0.0, le=1.0)
+    enable_borderline_judge: bool = True
+    borderline_judge_batch_size: int = Field(default=25, ge=1, le=100)
+    enable_session_smoothing: bool = True
+    session_max_gap_minutes: int = Field(default=45, ge=1, le=720)
+    session_max_distance_meters: float = Field(default=500.0, ge=10.0, le=50000.0)
+    session_min_size: int = Field(default=3, ge=2, le=50)
+    session_majority_ratio: float = Field(default=0.70, ge=0.5, le=1.0)
 
 
 class PathsConfig(BaseModel):
@@ -56,6 +83,7 @@ class PathsConfig(BaseModel):
     album_samples_dir: str = "data/.cache/album_samples"
     contact_sheets_dir: str = "data/.cache/contact_sheets"
     plan_path: str = "data/plan.json"
+    plan_preview_path: str = "data/plan_preview.html"
     logs_dir: str = "data/logs"
 
 

@@ -16,23 +16,50 @@ scan:
 
 albums:
   allow_shared_album_writes: false
+  exclude_dated_existing_albums: true
+  allowlist_existing_albums: []
+  blocklist_existing_albums: []
   album_item_limit: 20000
   write_batch_size: 250
 
 vision:
-  model: "gemini-2.5-flash"
+  model: "gemini-3.5-flash-lite"
   embedding_model: "gemini-embedding-001"
   mode: "contact_sheet"
   grid_rows: 3
   grid_cols: 3
+  contact_sheet_resolution: "HIGH"
+  single_image_resolution: "LOW"
   low_confidence_threshold: 0.65
   skip_in_albums: true
+  enable_filename_prefilter: true
+  enable_blur_prefilter: true
+  blur_laplacian_threshold: 28.0
+  enrich_existing_albums: true
+  max_retries: 5
+  request_delay_sec: 0.0
   noise_policy: "separate_albums"
 
 clustering:
   min_album_size: 35
-  existing_album_min_similarity: 0.76
-  merge_min_similarity: 0.68
+  existing_album_min_similarity: 0.89
+  merge_min_similarity: 0.86
+  enable_abtt_csls: true
+  abtt_top_components: 1
+  abtt_min_samples: 12
+  csls_k_albums: 5
+  csls_k_photos: 10
+  csls_auto_match_threshold: 0.16
+  csls_vision_confirm_threshold: 0.06
+  csls_borderline_threshold: 0.04
+  abtt_cluster_min_similarity: 0.25
+  enable_borderline_judge: true
+  borderline_judge_batch_size: 25
+  enable_session_smoothing: true
+  session_max_gap_minutes: 45
+  session_max_distance_meters: 500.0
+  session_min_size: 3
+  session_majority_ratio: 0.70
 
 paths:
   db_path: "data/organizer.db"
@@ -40,4 +67,5 @@ paths:
   album_samples_dir: "data/.cache/album_samples"
   contact_sheets_dir: "data/.cache/contact_sheets"
   plan_path: "data/plan.json"
+  plan_preview_path: "data/plan_preview.html"
   logs_dir: "data/logs"

@@ -1,0 +1,1285 @@
+"""Phase 3: Global vector + LLM thematic consolidation and Dry-Run plan generator."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import time
+import uuid
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from google import genai
+from google.genai import types
+from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
+from rich.table import Table
+from sklearn.cluster import AgglomerativeClustering
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
+
+from src.config import AppConfig
+from src.database import Database
+from src.models import (
+    BorderlineJudgeResponse,
+    ClusterNamingResponse,
+    PlanActionItem,
+    PlanDocument,
+    UnassignedClusterSummary,
+)
+from src.preview_report import generate_plan_preview_html
+from src.safety import strip_date_tokens, validate_thematic_album_title
+from src.vision_analyzer import (
+    _is_retryable_api_error,
+    extract_retry_delay_seconds,
+    resolve_gemini_api_key,
+    sanitize_thematic_title,
+)
+
+logger = logging.getLogger(__name__)
+console = Console()
+
+NOISE_ALBUM_TITLES: dict[str, str] = {
+    "screenshot": "Ekran Görüntüleri",
+    "receipt_doc": "Belgeler ve Fişler",
+    "slide_board": "Tahta ve Slayt Notları",
+    "blurry": "Bulanık ve Hatalı Çekimler",
+    "product_label": "Ürün ve Alışveriş Referansları",
+    "meme_graphic": "İndirilen Görseller ve Afişler",
+}
+
+_NAMING_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Tematik Albüm İsimlendirme Uzmanısın.
+Sana küme özetleri ve mevcut albüm isimleri verilecek. Her küme için doğal, sade ve kapsayıcı bir Türkçe çatı albüm başlığı üret.
+
+KESİN KURALLAR:
+1. Başlıklarda ASLA tarih, ay adı (Ocak..Aralık, Jan..Dec), yıl (2024, 2026 vb.) veya dönemsel tarih etiketi (Yaz 2024, Geçen Yıl) kullanma.
+2. Başlıklar 2-5 kelimelik doğal Türkçe ifadeler olmalı (ör. "Doğa Yürüyüşleri ve Kamp", "Üniversite ve Kampüs Hayatı", "Şehir ve Mimari Keşifler").
+3. Verilen `existing_titles` listesiyle birebir aynı başlık üretme; kendi içinde de her kümeye benzersiz bir başlık ver."""
+
+_BORDERLINE_JUDGE_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Tematik Eşleştirme Hakemisin.
+Sana sınırda kalmış (belirsiz) `fotoğraf özeti ↔ aday mevcut albüm` çiftleri verilecek.
+Her `pair_id` için fotoğrafın görsel özeti, teması, etiketleri ve mekan bilgisinin aday albümün başlığı ve kapsamıyla GERÇEKTEN uyuşup uyuşmadığını sıkı şekilde değerlendir.
+
+KURALLAR:
+1. Sadece fotoğrafın ana konusu veya bağlamı aday albümle doğrudan ve güçlü şekilde örtüşüyorsa `approved: true` ver.
+2. Genel/torba albüm çekimi, zayıf/dolaylı bağlantı (ör. yalnızca arka planda benzer renk/ortam olması, ilgisiz yemek veya rastgele nesne) varsa KESİNLİKLE `approved: false` ver.
+3. Her çift için kısa ve net bir Türkçe gerekçe (`reason`) yaz."""
+
+
+def normalize_vector(vec: np.ndarray) -> np.ndarray:
+    """Return L2-normalized float32 vector."""
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    norm = float(np.linalg.norm(arr))
+    if norm <= 1e-12:
+        return arr
+    return (arr / norm).astype(np.float32)
+
+
+def pack_vector(vec: np.ndarray) -> bytes:
+    """Serialize float32 vector to raw bytes for SQLite BLOB storage."""
+    return np.asarray(vec, dtype=np.float32).tobytes()
+
+
+def unpack_vector(blob: bytes) -> np.ndarray:
+    """Deserialize float32 vector from SQLite BLOB."""
+    return np.frombuffer(blob, dtype=np.float32).copy()
+
+
+def _l2_normalize_rows(matrix: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    return (matrix / np.maximum(norms, 1e-12)).astype(np.float32)
+
+
+def apply_abtt(
+    photo_matrix: np.ndarray,
+    album_matrix: np.ndarray | None = None,
+    *,
+    n_components: int = 1,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Apply All-but-the-Top (mean-centering + top-PC removal) over stacked vectors."""
+    p_mat = np.asarray(photo_matrix, dtype=np.float32)
+    a_mat = np.asarray(album_matrix, dtype=np.float32) if album_matrix is not None else None
+
+    if p_mat.ndim != 2 or p_mat.shape[0] == 0:
+        return p_mat, a_mat
+
+    has_albums = a_mat is not None and a_mat.ndim == 2 and a_mat.shape[0] > 0
+    all_vecs = np.vstack([p_mat, a_mat]) if has_albums else p_mat
+
+    mu = all_vecs.mean(axis=0, keepdims=True)
+    p_centered = p_mat - mu
+    a_centered = (a_mat - mu) if has_albums and a_mat is not None else a_mat
+
+    if n_components > 0 and min(all_vecs.shape) > 1:
+        max_remove = min(int(n_components), min(all_vecs.shape) - 1)
+        if max_remove > 0:
+            _, _, vt = np.linalg.svd(all_vecs - mu, full_matrices=False)
+            u_top = vt[:max_remove]
+            p_centered = p_centered - (p_centered @ u_top.T) @ u_top
+            if has_albums and a_centered is not None:
+                a_centered = a_centered - (a_centered @ u_top.T) @ u_top
+
+    p_out = _l2_normalize_rows(p_centered)
+    a_out = _l2_normalize_rows(a_centered) if has_albums and a_centered is not None else a_centered
+    return p_out, a_out
+
+
+def compute_csls(
+    sim_matrix: np.ndarray,
+    *,
+    k_albums: int = 5,
+    k_photos: int = 10,
+) -> np.ndarray:
+    """Compute Cross-Domain Similarity Local Scaling: 2*cos(p, a) - r_A(p) - r_P(a)."""
+    sims = np.asarray(sim_matrix, dtype=np.float32)
+    if sims.ndim != 2 or sims.shape[0] == 0 or sims.shape[1] == 0:
+        return sims
+    ka = max(1, min(int(k_albums), sims.shape[1]))
+    kp = max(1, min(int(k_photos), sims.shape[0]))
+    r_a = np.sort(sims, axis=1)[:, -ka:].mean(axis=1, keepdims=True)
+    r_p = np.sort(sims, axis=0)[-kp:, :].mean(axis=0, keepdims=True)
+    return (2.0 * sims - r_a - r_p).astype(np.float32)
+
+
+def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute great-circle distance in meters between two WGS84 coordinates."""
+    radius = 6_371_000.0
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_phi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
+    )
+    return 2.0 * radius * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def apply_session_smoothing(
+    actions: list[PlanActionItem],
+    photo_rows_by_key: dict[str, Any],
+    *,
+    max_gap_minutes: int = 45,
+    max_distance_meters: float = 500.0,
+    min_session_size: int = 3,
+    majority_ratio: float = 0.70,
+    rejected_album_by_media: dict[str, set[str]] | None = None,
+) -> tuple[list[PlanActionItem], set[str]]:
+    """
+    Smooth `unassigned_review` strays into their shooting session's dominant thematic album
+    when photos captured within the same temporal/spatial window overwhelmingly agree.
+    """
+    rejected_map = rejected_album_by_media or {}
+    eligible_types = {"add_to_existing", "create_and_add", "unassigned_review"}
+    timeline: list[tuple[int, str, float | None, float | None, int]] = []
+
+    for idx, act in enumerate(actions):
+        if act.action_type not in eligible_types:
+            continue
+        row = photo_rows_by_key.get(act.media_key)
+        if row is None or row["taken_at_ms"] is None:
+            continue
+        ts = int(row["taken_at_ms"])
+        lat = float(row["geo_lat"]) if row["geo_lat"] is not None else None
+        lon = float(row["geo_lon"]) if row["geo_lon"] is not None else None
+        timeline.append((ts, act.media_key, lat, lon, idx))
+
+    if len(timeline) < min_session_size:
+        return actions, set()
+
+    timeline.sort(key=lambda item: (item[0], item[1]))
+    max_gap_ms = max(1, int(max_gap_minutes)) * 60_000
+
+    sessions: list[list[tuple[int, str, float | None, float | None, int]]] = [[timeline[0]]]
+    for entry in timeline[1:]:
+        prev = sessions[-1][-1]
+        time_gap = entry[0] - prev[0]
+        split = time_gap > max_gap_ms
+        if (
+            not split
+            and prev[2] is not None
+            and prev[3] is not None
+            and entry[2] is not None
+            and entry[3] is not None
+        ):
+            if haversine_meters(prev[2], prev[3], entry[2], entry[3]) > max_distance_meters:
+                split = True
+        if split:
+            sessions.append([entry])
+        else:
+            sessions[-1].append(entry)
+
+    updated = list(actions)
+    smoothed_keys: set[str] = set()
+
+    for session in sessions:
+        if len(session) < min_session_size:
+            continue
+
+        target_counts: Counter[tuple[str, str | None, str]] = Counter()
+        for _, _, _, _, act_idx in session:
+            act = updated[act_idx]
+            if act.action_type in {"add_to_existing", "create_and_add"} and act.target_album_title:
+                target_counts[(act.action_type, act.target_album_key, act.target_album_title)] += 1
+
+        if not target_counts:
+            continue
+
+        (dom_type, dom_key, dom_title), dom_count = target_counts.most_common(1)[0]
+        if dom_count < 2 or (dom_count / len(session)) < majority_ratio:
+            continue
+
+        span_min = max(1, round((session[-1][0] - session[0][0]) / 60_000))
+        for _, mkey, _, _, act_idx in session:
+            act = updated[act_idx]
+            if act.action_type != "unassigned_review":
+                continue
+            if dom_key is not None and dom_key in rejected_map.get(mkey, ()):
+                continue
+            updated[act_idx] = act.model_copy(
+                update={
+                    "action_type": dom_type,
+                    "target_album_key": dom_key,
+                    "target_album_title": dom_title,
+                    "reason": (
+                        f"Mikro-oturum tutarlılığı ({dom_count}/{len(session)} kare, "
+                        f"{span_min} dk pencere)"
+                    ),
+                }
+            )
+            smoothed_keys.add(mkey)
+
+    return updated, smoothed_keys
+
+
+def _build_photo_semantic_text(row: Any) -> str:
+    tags: list[str] = []
+    try:
+        tags = json.loads(row["tags_json"] or "[]")
+    except Exception:
+        tags = []
+
+    theme = strip_date_tokens(str(row["theme"] or ""))
+    suggested = strip_date_tokens(str(row["suggested_album"] or ""))
+    summary = strip_date_tokens(str(row["visual_summary"] or ""))
+    location = strip_date_tokens(str(row["location_name"] or ""))
+    clean_tags = [strip_date_tokens(str(t)) for t in tags if strip_date_tokens(str(t))]
+
+    parts = [
+        f"Tema: {theme}" if theme else "",
+        f"Öneri: {suggested}" if suggested else "",
+        f"Özet: {summary}" if summary else "",
+        f"Etiketler: {', '.join(clean_tags)}" if clean_tags else "",
+        f"Mekan: {location}" if location else "",
+    ]
+    text = " | ".join(p for p in parts if p)
+    return text or "Genel Fotoğraf"
+
+
+def _parse_album_enrichment_texts(title: str, raw_enriched: str | None) -> list[str]:
+    clean_title = strip_date_tokens(title) or title.strip()
+    if not raw_enriched:
+        return [f"Albüm: {clean_title}"]
+
+    try:
+        data = json.loads(raw_enriched)
+    except Exception:
+        cleaned = strip_date_tokens(str(raw_enriched))
+        return [f"Albüm: {clean_title} | {cleaned}".strip(" |")]
+
+    summary = strip_date_tokens(str(data.get("summary") or ""))
+    themes = [strip_date_tokens(str(t)) for t in (data.get("themes") or []) if strip_date_tokens(str(t))]
+    sample_summaries = [
+        strip_date_tokens(str(s))
+        for s in (data.get("sample_summaries") or [])
+        if strip_date_tokens(str(s))
+    ]
+
+    header_parts = [f"Albüm: {clean_title}"]
+    if summary and summary.lower() != clean_title.lower():
+        header_parts.append(summary)
+    if themes:
+        header_parts.append(f"Temalar: {', '.join(themes)}")
+
+    texts = [" | ".join(header_parts)]
+    texts.extend(sample_summaries)
+    return texts
+
+
+class GeminiPlannerService:
+    """Gemini Embedding & Umbrella Cluster Naming client."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        api_key: str | None = None,
+        genai_client: Any | None = None,
+    ) -> None:
+        self.config = config
+        if genai_client is not None:
+            self.client = genai_client
+        else:
+            resolved_key = api_key or resolve_gemini_api_key()
+            self.client = genai.Client(api_key=resolved_key)
+
+    def embed_texts(self, texts: list[str], *, batch_size: int = 40) -> list[np.ndarray]:
+        """Compute L2-normalized embeddings using gemini-embedding-001, honoring 429 retryDelay."""
+        if not texts:
+            return []
+
+        max_attempts = max(self.config.vision.max_retries, 6)
+
+        def _embed_chunk(chunk: list[str]) -> list[np.ndarray]:
+            last_exc: Exception | None = None
+            for attempt in range(max_attempts):
+                try:
+                    resp = self.client.models.embed_content(
+                        model=self.config.vision.embedding_model,
+                        contents=chunk,
+                        config=types.EmbedContentConfig(task_type="CLUSTERING"),
+                    )
+                    if self.config.vision.request_delay_sec > 0:
+                        time.sleep(self.config.vision.request_delay_sec)
+                    return [normalize_vector(np.array(emb.values, dtype=np.float32)) for emb in resp.embeddings]
+                except Exception as exc:
+                    if not _is_retryable_api_error(exc):
+                        raise
+                    last_exc = exc
+                    if attempt + 1 >= max_attempts:
+                        raise
+                    parsed_delay = extract_retry_delay_seconds(exc)
+                    if parsed_delay is not None:
+                        console.print(
+                            f"[yellow]Embedding Free Tier RPM kotası doldu — {parsed_delay:.0f} sn bekleniyor...[/yellow]"
+                        )
+                        time.sleep(parsed_delay)
+                    else:
+                        time.sleep(min(45.0, 2.0 * (2**attempt)))
+            assert last_exc is not None
+            raise last_exc
+
+        vectors: list[np.ndarray] = []
+        for idx in range(0, len(texts), batch_size):
+            chunk = texts[idx : idx + batch_size]
+            vectors.extend(_embed_chunk(chunk))
+        return vectors
+
+    def name_umbrella_clusters(
+        self,
+        cluster_briefs: list[dict[str, Any]],
+        existing_titles: list[str],
+    ) -> dict[str, str]:
+        """Use a single text-only Gemini call to standardize umbrella Turkish album titles."""
+        if not cluster_briefs:
+            return {}
+
+        @retry(
+            retry=retry_if_exception(_is_retryable_api_error),
+            stop=stop_after_attempt(self.config.vision.max_retries),
+            wait=wait_exponential_jitter(initial=2, max=45),
+            reraise=True,
+        )
+        def _invoke_naming() -> ClusterNamingResponse:
+            prompt = (
+                f"Mevcut Albüm Başlıkları (Bunlarla çakışma): {json.dumps(existing_titles, ensure_ascii=False)}\n\n"
+                "Adlandırılacak Kümeler:\n"
+                f"{json.dumps(cluster_briefs, ensure_ascii=False, indent=2)}\n\n"
+                "Her küme için `cluster_id` ile eşleşen tematik Türkçe çatı albüm başlıklarını döndür."
+            )
+            cfg = types.GenerateContentConfig(
+                temperature=0.0,
+                system_instruction=_NAMING_SYSTEM_INSTRUCTION,
+                response_mime_type="application/json",
+                response_schema=ClusterNamingResponse,
+            )
+            resp = self.client.models.generate_content(
+                model=self.config.vision.model,
+                contents=[prompt],
+                config=cfg,
+            )
+            if self.config.vision.request_delay_sec > 0:
+                time.sleep(self.config.vision.request_delay_sec)
+            if getattr(resp, "parsed", None) is not None:
+                return resp.parsed
+            raw_text = getattr(resp, "text", None) or ""
+            return ClusterNamingResponse.model_validate_json(raw_text)
+
+        parsed = _invoke_naming()
+        return {p.cluster_id: p.album_title for p in parsed.proposals}
+
+    def judge_borderline_matches(
+        self,
+        pairs: list[dict[str, Any]],
+        *,
+        batch_size: int = 25,
+    ) -> dict[str, tuple[bool, str]]:
+        """Batch-verify borderline photo-to-album assignments via structured LLM judge."""
+        if not pairs:
+            return {}
+
+        max_attempts = max(self.config.vision.max_retries, 6)
+        effective_batch = max(1, int(batch_size))
+        verdicts: dict[str, tuple[bool, str]] = {}
+
+        def _invoke_chunk(chunk: list[dict[str, Any]]) -> BorderlineJudgeResponse:
+            prompt = (
+                "Aşağıdaki sınırda kalmış fotoğraf ↔ aday albüm eşleşmelerini denetle ve her `pair_id` için karar ver:\n"
+                f"{json.dumps(chunk, ensure_ascii=False, indent=2)}"
+            )
+            cfg = types.GenerateContentConfig(
+                temperature=0.0,
+                system_instruction=_BORDERLINE_JUDGE_SYSTEM_INSTRUCTION,
+                response_mime_type="application/json",
+                response_schema=BorderlineJudgeResponse,
+            )
+            last_exc: Exception | None = None
+            for attempt in range(max_attempts):
+                try:
+                    resp = self.client.models.generate_content(
+                        model=self.config.vision.model,
+                        contents=[prompt],
+                        config=cfg,
+                    )
+                    if self.config.vision.request_delay_sec > 0:
+                        time.sleep(self.config.vision.request_delay_sec)
+                    if getattr(resp, "parsed", None) is not None:
+                        return resp.parsed
+                    raw_text = getattr(resp, "text", None) or ""
+                    return BorderlineJudgeResponse.model_validate_json(raw_text)
+                except Exception as exc:
+                    if not _is_retryable_api_error(exc):
+                        raise
+                    last_exc = exc
+                    if attempt + 1 >= max_attempts:
+                        raise
+                    parsed_delay = extract_retry_delay_seconds(exc)
+                    if parsed_delay is not None:
+                        console.print(
+                            f"[yellow]Hakem LLM Free Tier kotası doldu — {parsed_delay:.0f} sn bekleniyor...[/yellow]"
+                        )
+                        time.sleep(parsed_delay)
+                    else:
+                        time.sleep(min(45.0, 2.0 * (2**attempt)))
+            assert last_exc is not None
+            raise last_exc
+
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            console=console,
+        ) as progress:
+            task_id = progress.add_task(
+                "Sınırda eşleşmeler LLM Hakemi ile doğrulanıyor...",
+                total=len(pairs),
+            )
+            for idx in range(0, len(pairs), effective_batch):
+                chunk = pairs[idx : idx + effective_batch]
+                resp = _invoke_chunk(chunk)
+                for d in resp.decisions:
+                    verdicts[d.pair_id] = (bool(d.approved), d.reason.strip())
+                progress.advance(task_id, advance=len(chunk))
+
+        return verdicts
+
+
+def _ensure_unique_thematic_title(base_title: str, used_titles_lower: set[str]) -> str:
+    candidate = base_title.strip()
+    if candidate.lower() not in used_titles_lower:
+        used_titles_lower.add(candidate.lower())
+        return candidate
+    suffix = 2
+    while True:
+        numbered = f"{candidate} ({suffix})"
+        if numbered.lower() not in used_titles_lower:
+            ok, _ = validate_thematic_album_title(numbered)
+            if ok:
+                used_titles_lower.add(numbered.lower())
+                return numbered
+        suffix += 1
+
+
+def _build_cluster_brief(cluster_id: str, member_rows: list[Any]) -> dict[str, Any]:
+    themes = Counter(strip_date_tokens(str(r["theme"] or "")) for r in member_rows if r["theme"])
+    suggested = Counter(
+        strip_date_tokens(str(r["suggested_album"] or "")) for r in member_rows if r["suggested_album"]
+    )
+    locations = Counter(
+        strip_date_tokens(str(r["location_name"] or "")) for r in member_rows if r["location_name"]
+    )
+    tags: Counter[str] = Counter()
+    for r in member_rows:
+        try:
+            for t in json.loads(r["tags_json"] or "[]"):
+                ct = strip_date_tokens(str(t))
+                if ct:
+                    tags[ct] += 1
+        except Exception:
+            pass
+
+    return {
+        "cluster_id": cluster_id,
+        "photo_count": len(member_rows),
+        "top_themes": [k for k, _ in themes.most_common(4)],
+        "top_suggested_albums": [k for k, _ in suggested.most_common(4)],
+        "top_tags": [k for k, _ in tags.most_common(8)],
+        "top_locations": [k for k, _ in locations.most_common(4)],
+        "sample_summaries": [str(r["visual_summary"]) for r in member_rows[:4]],
+    }
+
+
+def run_plan(
+    config: AppConfig,
+    *,
+    min_album_size: int | None = None,
+    merge_min_similarity: float | None = None,
+    skip_in_albums: bool | None = None,
+    enable_abtt_csls: bool | None = None,
+    enable_borderline_judge: bool | None = None,
+    enable_session_smoothing: bool | None = None,
+    output_path: Path | None = None,
+    genai_client: Any | None = None,
+) -> PlanDocument:
+    """
+    Phase 3 Dry-Run planner:
+    1. Computes multi-sample centroids for owned existing albums.
+    2. Embeds analyzed non-noise photos (cached in SQLite) and optionally applies ABTT + CSLS.
+    3. Prioritizes existing albums (with optional batched LLM judge for borderline matches),
+       clusters remaining photos with AgglomerativeClustering, safely merges micro-clusters,
+       and routes low-similarity micro-clusters to `unassigned_review`.
+    4. Writes `plan.json` and `plan_actions` without touching Google Photos in the browser.
+    """
+    config.ensure_directories()
+    effective_min_album_size = (
+        min_album_size if min_album_size is not None else config.clustering.min_album_size
+    )
+    effective_merge_min_sim = (
+        merge_min_similarity
+        if merge_min_similarity is not None
+        else config.clustering.merge_min_similarity
+    )
+    effective_existing_min_sim = max(
+        effective_merge_min_sim,
+        config.clustering.existing_album_min_similarity,
+    )
+    effective_skip_in_albums = (
+        config.vision.skip_in_albums if skip_in_albums is None else skip_in_albums
+    )
+    effective_abtt = (
+        config.clustering.enable_abtt_csls if enable_abtt_csls is None else enable_abtt_csls
+    )
+    effective_judge = (
+        config.clustering.enable_borderline_judge
+        if enable_borderline_judge is None
+        else enable_borderline_judge
+    )
+    effective_session_smoothing = (
+        config.clustering.enable_session_smoothing
+        if enable_session_smoothing is None
+        else enable_session_smoothing
+    )
+    target_plan_path = output_path or config.resolve_path(config.paths.plan_path)
+
+    db_path = config.resolve_path(config.paths.db_path)
+    plan_run_id = f"plan_{uuid.uuid4().hex[:10]}"
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with Database(db_path) as db:
+        db.recompute_album_eligibility(
+            exclude_dated=config.albums.exclude_dated_existing_albums,
+            allowlist=config.albums.allowlist_existing_albums,
+            blocklist=config.albums.blocklist_existing_albums,
+        )
+        analyzed_rows = db.get_analyzed_photos_for_planning(
+            skip_in_albums=effective_skip_in_albums
+        )
+        target_album_rows = db.get_target_albums_for_planning(
+            include_shared=config.albums.allow_shared_album_writes,
+            only_eligible=True,
+        )
+
+        if not analyzed_rows:
+            doc = PlanDocument(
+                plan_run_id=plan_run_id,
+                generated_at=generated_at,
+                total_photos=0,
+                actions=[],
+                unassigned_review=[],
+            )
+            target_plan_path.parent.mkdir(parents=True, exist_ok=True)
+            target_plan_path.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
+            console.print("[yellow]Planlanacak analiz edilmiş fotoğraf bulunamadı. Önce `analyze` çalıştırın.[/yellow]")
+            return doc
+
+        # Lazily instantiate GeminiPlannerService only if embeddings or cluster naming are needed
+        service: GeminiPlannerService | None = None
+
+        def _get_service() -> GeminiPlannerService:
+            nonlocal service
+            if service is None:
+                service = GeminiPlannerService(config, genai_client=genai_client)
+            return service
+
+        # --- Prepare multi-sample centroids for owned existing albums ---
+        album_centroids: dict[str, np.ndarray] = {}
+        album_title_by_key: dict[str, str] = {}
+        album_summary_by_key: dict[str, str] = {}
+        album_key_by_title_lower: dict[str, str] = {}
+        albums_needing_embed: list[tuple[str, list[str]]] = []
+
+        for alb in target_album_rows:
+            akey = alb["album_media_key"]
+            title = alb["title"]
+            album_title_by_key[akey] = title
+            album_key_by_title_lower.setdefault(title.lower(), akey)
+            summary_text = title
+            raw_desc = alb["description_enriched"]
+            if raw_desc:
+                try:
+                    parsed_desc = json.loads(raw_desc)
+                    summary_text = str(parsed_desc.get("summary") or title).strip() or title
+                except Exception:
+                    summary_text = str(raw_desc).strip() or title
+            album_summary_by_key[akey] = strip_date_tokens(summary_text) or summary_text
+            if alb["centroid_blob"]:
+                album_centroids[akey] = normalize_vector(unpack_vector(alb["centroid_blob"]))
+            else:
+                texts = _parse_album_enrichment_texts(title, alb["description_enriched"])
+                albums_needing_embed.append((akey, texts))
+
+        if albums_needing_embed:
+            embed_batch_limit = 40
+            album_groups: list[list[tuple[str, list[str]]]] = []
+            cur_group: list[tuple[str, list[str]]] = []
+            cur_text_count = 0
+            for entry in albums_needing_embed:
+                if cur_group and cur_text_count + len(entry[1]) > embed_batch_limit:
+                    album_groups.append(cur_group)
+                    cur_group = []
+                    cur_text_count = 0
+                cur_group.append(entry)
+                cur_text_count += len(entry[1])
+            if cur_group:
+                album_groups.append(cur_group)
+
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                TextColumn("{task.completed}/{task.total}"),
+                console=console,
+            ) as progress:
+                task_id = progress.add_task(
+                    "Mevcut albüm centroid'leri hesaplanıyor...",
+                    total=len(albums_needing_embed),
+                )
+                for group in album_groups:
+                    flat_texts: list[str] = []
+                    slices: list[tuple[str, int, int]] = []
+                    for akey, texts in group:
+                        start = len(flat_texts)
+                        flat_texts.extend(texts)
+                        slices.append((akey, start, len(flat_texts)))
+
+                    flat_vecs = _get_service().embed_texts(flat_texts, batch_size=embed_batch_limit)
+                    for akey, start, end in slices:
+                        centroid = normalize_vector(np.mean(np.stack(flat_vecs[start:end]), axis=0))
+                        album_centroids[akey] = centroid
+                        db.update_album_centroid(akey, pack_vector(centroid))
+                        progress.advance(task_id)
+
+        # --- Stage 1: Partition noise vs non-noise photos ---
+        actions: list[PlanActionItem] = []
+        non_noise_rows: list[Any] = []
+
+        for row in analyzed_rows:
+            if row["is_noise"]:
+                if config.vision.noise_policy == "skip":
+                    actions.append(
+                        PlanActionItem(
+                            media_key=row["media_key"],
+                            dedup_key=row["dedup_key"],
+                            action_type="skip",
+                            reason=f"Gürültü politikası=skip ({row['noise_type']})",
+                        )
+                    )
+                else:
+                    noise_title = NOISE_ALBUM_TITLES.get(row["noise_type"] or "screenshot", "Ekran Görüntüleri")
+                    existing_key = album_key_by_title_lower.get(noise_title.lower())
+                    if existing_key:
+                        actions.append(
+                            PlanActionItem(
+                                media_key=row["media_key"],
+                                dedup_key=row["dedup_key"],
+                                action_type="add_to_existing",
+                                target_album_title=album_title_by_key[existing_key],
+                                target_album_key=existing_key,
+                                reason=f"Mevcut teknik gürültü albümü ({row['noise_type']})",
+                            )
+                        )
+                    else:
+                        actions.append(
+                            PlanActionItem(
+                                media_key=row["media_key"],
+                                dedup_key=row["dedup_key"],
+                                action_type="noise_album",
+                                target_album_title=noise_title,
+                                reason=f"Teknik gürültü ayrıştırma ({row['noise_type']})",
+                            )
+                        )
+            else:
+                non_noise_rows.append(row)
+
+        # --- Embed non-noise photos missing cached embedding_blob ---
+        photo_vectors: dict[str, np.ndarray] = {}
+        photos_needing_embed: list[tuple[str, str]] = []
+        for row in non_noise_rows:
+            if row["embedding_blob"]:
+                photo_vectors[row["media_key"]] = normalize_vector(unpack_vector(row["embedding_blob"]))
+            else:
+                photos_needing_embed.append((row["media_key"], _build_photo_semantic_text(row)))
+
+        if photos_needing_embed:
+            embed_batch_limit = 40
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                TextColumn("{task.completed}/{task.total}"),
+                console=console,
+            ) as progress:
+                task_id = progress.add_task(
+                    "Fotoğraf embedding vektörleri hesaplanıyor...",
+                    total=len(photos_needing_embed),
+                )
+                for idx in range(0, len(photos_needing_embed), embed_batch_limit):
+                    chunk = photos_needing_embed[idx : idx + embed_batch_limit]
+                    vecs = _get_service().embed_texts(
+                        [txt for _, txt in chunk],
+                        batch_size=embed_batch_limit,
+                    )
+                    blob_updates: list[tuple[bytes, str]] = []
+                    for (mkey, _), vec in zip(chunk, vecs, strict=True):
+                        photo_vectors[mkey] = vec
+                        blob_updates.append((pack_vector(vec), mkey))
+                    db.update_photo_embeddings_batch(blob_updates)
+                    progress.advance(task_id, advance=len(chunk))
+
+        # --- Stage 2: Priority matching to existing owned albums (ABTT + CSLS + LLM Judge) ---
+        unmatched_rows: list[Any] = []
+        album_keys_ordered = list(album_centroids.keys())
+        album_idx_by_key = {k: idx for idx, k in enumerate(album_keys_ordered)}
+        album_matrix = (
+            np.stack([album_centroids[k] for k in album_keys_ordered])
+            if album_keys_ordered
+            else None
+        )
+
+        total_vec_samples = len(non_noise_rows) + len(album_keys_ordered)
+        abtt_active = bool(
+            effective_abtt
+            and non_noise_rows
+            and total_vec_samples >= config.clustering.abtt_min_samples
+        )
+        photo_abtt_vectors: dict[str, np.ndarray] = {}
+        album_abtt_centroids: dict[str, np.ndarray] = {}
+        csls_matrix: np.ndarray | None = None
+        csls_r_p: np.ndarray | None = None
+
+        if abtt_active:
+            raw_photo_mat = np.stack([photo_vectors[r["media_key"]] for r in non_noise_rows])
+            p_abtt_mat, a_abtt_mat = apply_abtt(
+                raw_photo_mat,
+                album_matrix,
+                n_components=config.clustering.abtt_top_components,
+            )
+            photo_abtt_vectors = {
+                r["media_key"]: p_abtt_mat[idx] for idx, r in enumerate(non_noise_rows)
+            }
+            if a_abtt_mat is not None and len(album_keys_ordered) > 0:
+                album_abtt_centroids = {
+                    akey: a_abtt_mat[idx] for idx, akey in enumerate(album_keys_ordered)
+                }
+                if len(album_keys_ordered) >= 2:
+                    pa_abtt_sims = p_abtt_mat @ a_abtt_mat.T
+                    kp = max(1, min(config.clustering.csls_k_photos, pa_abtt_sims.shape[0]))
+                    csls_r_p = np.sort(pa_abtt_sims, axis=0)[-kp:, :].mean(axis=0)
+                    csls_matrix = compute_csls(
+                        pa_abtt_sims,
+                        k_albums=config.clustering.csls_k_albums,
+                        k_photos=config.clustering.csls_k_photos,
+                    )
+
+        borderline_candidates: list[tuple[str, Any, str, float, float]] = []
+        for row_idx, row in enumerate(non_noise_rows):
+            mkey = row["media_key"]
+            pvec = photo_vectors[mkey]
+            matched_key: str | None = None
+            matched_sim: float = 0.0
+            match_reason = "Mevcut albüm centroid eşleşmesi"
+            queued_borderline = False
+
+            if album_matrix is not None and len(album_keys_ordered) > 0:
+                raw_sims = album_matrix @ pvec
+                vision_match = (row["matched_existing_album"] or "").strip().lower()
+                vision_key = album_key_by_title_lower.get(vision_match)
+                vision_idx = album_idx_by_key.get(vision_key) if vision_key else None
+
+                if abtt_active and csls_matrix is not None:
+                    csls_row = csls_matrix[row_idx]
+                    best_idx = int(np.argmax(csls_row))
+                    best_key = album_keys_ordered[best_idx]
+                    best_csls = float(csls_row[best_idx])
+                    best_raw = float(raw_sims[best_idx])
+
+                    if (
+                        vision_idx is not None
+                        and float(csls_row[vision_idx]) >= config.clustering.csls_vision_confirm_threshold
+                        and float(raw_sims[vision_idx]) >= effective_merge_min_sim
+                    ):
+                        matched_key = vision_key
+                        matched_sim = float(raw_sims[vision_idx])
+                        match_reason = "Mevcut albüm eşleşmesi (Vision + ABTT+CSLS)"
+                    elif (
+                        best_csls >= config.clustering.csls_auto_match_threshold
+                        and best_raw >= effective_merge_min_sim
+                    ):
+                        matched_key = best_key
+                        matched_sim = best_raw
+                        match_reason = "Mevcut albüm eşleşmesi (ABTT+CSLS yüksek güven)"
+                    elif effective_judge:
+                        if (
+                            vision_idx is not None
+                            and float(csls_row[vision_idx]) >= 0.0
+                            and float(raw_sims[vision_idx]) >= effective_merge_min_sim - 0.02
+                        ):
+                            borderline_candidates.append(
+                                (
+                                    f"J{len(borderline_candidates) + 1}",
+                                    row,
+                                    str(vision_key),
+                                    float(csls_row[vision_idx]),
+                                    float(raw_sims[vision_idx]),
+                                )
+                            )
+                            queued_borderline = True
+                        elif (
+                            best_csls >= config.clustering.csls_borderline_threshold
+                            and best_raw >= effective_merge_min_sim - 0.02
+                        ):
+                            borderline_candidates.append(
+                                (
+                                    f"J{len(borderline_candidates) + 1}",
+                                    row,
+                                    best_key,
+                                    best_csls,
+                                    best_raw,
+                                )
+                            )
+                            queued_borderline = True
+                else:
+                    best_idx = int(np.argmax(raw_sims))
+                    best_key = album_keys_ordered[best_idx]
+                    best_sim = float(raw_sims[best_idx])
+
+                    if vision_idx is not None and float(raw_sims[vision_idx]) >= effective_merge_min_sim:
+                        matched_key = vision_key
+                        matched_sim = float(raw_sims[vision_idx])
+                        match_reason = "Mevcut albüm centroid eşleşmesi"
+                    elif best_sim >= effective_existing_min_sim:
+                        matched_key = best_key
+                        matched_sim = best_sim
+                        match_reason = "Mevcut albüm centroid eşleşmesi"
+                    elif effective_judge and effective_merge_min_sim <= best_sim < effective_existing_min_sim:
+                        borderline_candidates.append(
+                            (
+                                f"J{len(borderline_candidates) + 1}",
+                                row,
+                                best_key,
+                                best_sim,
+                                best_sim,
+                            )
+                        )
+                        queued_borderline = True
+
+            if matched_key is not None:
+                actions.append(
+                    PlanActionItem(
+                        media_key=mkey,
+                        dedup_key=row["dedup_key"],
+                        action_type="add_to_existing",
+                        target_album_title=album_title_by_key[matched_key],
+                        target_album_key=matched_key,
+                        similarity_score=round(matched_sim, 4),
+                        reason=match_reason,
+                    )
+                )
+            elif not queued_borderline:
+                unmatched_rows.append(row)
+
+        judge_total = len(borderline_candidates)
+        judge_approved = 0
+        judge_rejected = 0
+        rejected_album_by_media: dict[str, set[str]] = {}
+        if borderline_candidates:
+            pair_briefs: list[dict[str, Any]] = []
+            for pair_id, row, cand_key, _cand_score, _cand_raw in borderline_candidates:
+                try:
+                    raw_tags = json.loads(row["tags_json"] or "[]")
+                except Exception:
+                    raw_tags = []
+                clean_tags = [
+                    strip_date_tokens(str(t)) for t in raw_tags if strip_date_tokens(str(t))
+                ][:6]
+                pair_briefs.append(
+                    {
+                        "pair_id": pair_id,
+                        "photo_summary": strip_date_tokens(str(row["visual_summary"] or ""))
+                        or str(row["visual_summary"] or ""),
+                        "photo_theme": strip_date_tokens(str(row["theme"] or "")),
+                        "photo_tags": clean_tags,
+                        "photo_location": strip_date_tokens(str(row["location_name"] or "")),
+                        "candidate_album_title": album_title_by_key[cand_key],
+                        "candidate_album_summary": album_summary_by_key.get(
+                            cand_key, album_title_by_key[cand_key]
+                        ),
+                    }
+                )
+            decisions = _get_service().judge_borderline_matches(
+                pair_briefs,
+                batch_size=config.clustering.borderline_judge_batch_size,
+            )
+            for pair_id, row, cand_key, _cand_score, cand_raw_sim in borderline_candidates:
+                approved, why = decisions.get(pair_id, (False, ""))
+                if approved:
+                    judge_approved += 1
+                    reason_text = (
+                        f"Mevcut albüm eşleşmesi (LLM Hakem onaylı: {why})"
+                        if why
+                        else "Mevcut albüm eşleşmesi (LLM Hakem onaylı)"
+                    )
+                    actions.append(
+                        PlanActionItem(
+                            media_key=row["media_key"],
+                            dedup_key=row["dedup_key"],
+                            action_type="add_to_existing",
+                            target_album_title=album_title_by_key[cand_key],
+                            target_album_key=cand_key,
+                            similarity_score=round(cand_raw_sim, 4),
+                            reason=reason_text,
+                        )
+                    )
+                else:
+                    judge_rejected += 1
+                    rejected_album_by_media.setdefault(row["media_key"], set()).add(cand_key)
+                    unmatched_rows.append(row)
+
+        # --- Stage 3: Agglomerative Clustering & Anti-Fragmentation Safe Merge ---
+        unassigned_summaries: list[UnassignedClusterSummary] = []
+        stage3_vectors = photo_abtt_vectors if abtt_active else photo_vectors
+        stage3_album_centroids = album_abtt_centroids if abtt_active else album_centroids
+        stage3_merge_threshold = (
+            config.clustering.abtt_cluster_min_similarity if abtt_active else effective_merge_min_sim
+        )
+
+        if unmatched_rows:
+            if len(unmatched_rows) == 1:
+                labels = np.array([0], dtype=int)
+            else:
+                unmatched_mat = np.stack([stage3_vectors[r["media_key"]] for r in unmatched_rows])
+                distance_threshold = max(0.01, 1.0 - stage3_merge_threshold)
+                clustering = AgglomerativeClustering(
+                    n_clusters=None,
+                    metric="cosine",
+                    linkage="average",
+                    distance_threshold=distance_threshold,
+                )
+                labels = clustering.fit_predict(unmatched_mat)
+
+            raw_clusters: dict[int, list[Any]] = {}
+            for row, lbl in zip(unmatched_rows, labels, strict=True):
+                raw_clusters.setdefault(int(lbl), []).append(row)
+
+            large_clusters: dict[str, list[Any]] = {}
+            large_centroids: dict[str, np.ndarray] = {}
+            micro_clusters: list[tuple[str, list[Any], np.ndarray]] = []
+
+            large_idx = 1
+            micro_idx = 1
+            for _, members in sorted(raw_clusters.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+                centroid = normalize_vector(
+                    np.mean(np.stack([stage3_vectors[r["media_key"]] for r in members]), axis=0)
+                )
+                if len(members) >= effective_min_album_size:
+                    cid = f"U{large_idx}"
+                    large_idx += 1
+                    large_clusters[cid] = members
+                    large_centroids[cid] = centroid
+                else:
+                    cid = f"M{micro_idx}"
+                    micro_idx += 1
+                    micro_clusters.append((cid, members, centroid))
+
+            # Evaluate micro-clusters against existing albums AND large umbrella clusters
+            for cid, members, m_centroid in micro_clusters:
+                best_target_type: str | None = None  # "existing" | "umbrella"
+                best_target_id: str | None = None
+                best_sim = -1.0
+                raw_m_centroid = (
+                    normalize_vector(
+                        np.mean(np.stack([photo_vectors[r["media_key"]] for r in members]), axis=0)
+                    )
+                    if abtt_active and stage3_album_centroids
+                    else None
+                )
+
+                m_csls: np.ndarray | None = None
+                if abtt_active and csls_r_p is not None and album_keys_ordered:
+                    m_abtt_sims = np.array(
+                        [float(np.dot(m_centroid, album_abtt_centroids[k])) for k in album_keys_ordered],
+                        dtype=np.float32,
+                    )
+                    ka = max(1, min(config.clustering.csls_k_albums, len(m_abtt_sims)))
+                    r_m = float(np.sort(m_abtt_sims)[-ka:].mean())
+                    m_csls = 2.0 * m_abtt_sims - r_m - csls_r_p
+
+                for akey, a_centroid in stage3_album_centroids.items():
+                    if any(akey in rejected_album_by_media.get(r["media_key"], ()) for r in members):
+                        continue
+                    if (
+                        abtt_active
+                        and raw_m_centroid is not None
+                        and float(np.dot(raw_m_centroid, album_centroids[akey]))
+                        < effective_merge_min_sim - 0.02
+                    ):
+                        continue
+                    if m_csls is not None:
+                        aidx = album_idx_by_key[akey]
+                        if float(m_csls[aidx]) < config.clustering.csls_auto_match_threshold:
+                            continue
+                    sim = float(np.dot(m_centroid, a_centroid))
+                    if sim > best_sim:
+                        best_sim = sim
+                        best_target_type = "existing"
+                        best_target_id = akey
+
+                for u_id, u_centroid in large_centroids.items():
+                    sim = float(np.dot(m_centroid, u_centroid))
+                    if sim > best_sim:
+                        best_sim = sim
+                        best_target_type = "umbrella"
+                        best_target_id = u_id
+
+                if best_target_id is not None and best_sim >= stage3_merge_threshold:
+                    if best_target_type == "existing":
+                        for r in members:
+                            actions.append(
+                                PlanActionItem(
+                                    media_key=r["media_key"],
+                                    dedup_key=r["dedup_key"],
+                                    action_type="add_to_existing",
+                                    target_album_title=album_title_by_key[best_target_id],
+                                    target_album_key=best_target_id,
+                                    similarity_score=round(best_sim, 4),
+                                    reason=f"Mikro küme ({len(members)}) mevcut albümle birleştirildi",
+                                )
+                            )
+                    else:
+                        large_clusters[best_target_id].extend(members)
+                else:
+                    # Below stage3_merge_threshold -> do NOT force-merge; mark as unassigned_review
+                    best_cand_title: str | None = None
+                    if best_target_id is not None:
+                        if best_target_type == "existing":
+                            best_cand_title = album_title_by_key[best_target_id]
+                        else:
+                            brief = _build_cluster_brief(best_target_id, large_clusters[best_target_id])
+                            best_cand_title = (brief["top_suggested_albums"] or brief["top_themes"] or [best_target_id])[0]
+
+                    brief = _build_cluster_brief(cid, members)
+                    raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or ["Ayrışmayan Kareler"])[0]
+                    clean_sug = sanitize_thematic_title(raw_sug, (brief["top_themes"] or [""])[0])
+                    sim_val = round(max(0.0, best_sim), 4)
+
+                    unassigned_summaries.append(
+                        UnassignedClusterSummary(
+                            cluster_id=cid,
+                            suggested_title=clean_sug,
+                            photo_count=len(members),
+                            best_candidate_album=best_cand_title,
+                            best_similarity=sim_val,
+                            media_keys=[r["media_key"] for r in members],
+                        )
+                    )
+                    for r in members:
+                        actions.append(
+                            PlanActionItem(
+                                media_key=r["media_key"],
+                                dedup_key=r["dedup_key"],
+                                action_type="unassigned_review",
+                                target_album_title=None,
+                                target_album_key=None,
+                                similarity_score=sim_val,
+                                reason=f"Küme ({len(members)}<{effective_min_album_size}) eşik ({stage3_merge_threshold:.2f}) altında kaldı",
+                            )
+                        )
+
+            # --- Stage 4: Standardize Turkish umbrella titles via LLM + Date-Ban Guard ---
+            if large_clusters:
+                briefs = [_build_cluster_brief(cid, members) for cid, members in large_clusters.items()]
+                existing_titles = list(album_title_by_key.values())
+                proposed_map = _get_service().name_umbrella_clusters(briefs, existing_titles)
+
+                used_titles_lower = {t.lower() for t in existing_titles}
+                used_titles_lower.update(t.lower() for t in NOISE_ALBUM_TITLES.values())
+
+                for brief in briefs:
+                    cid = brief["cluster_id"]
+                    members = large_clusters[cid]
+                    fallback = (brief["top_suggested_albums"] or brief["top_themes"] or ["Tematik Koleksiyon"])[0]
+                    raw_title = proposed_map.get(cid) or fallback
+                    safe_title = sanitize_thematic_title(raw_title, (brief["top_themes"] or [""])[0])
+                    ok, reason = validate_thematic_album_title(safe_title)
+                    if not ok:
+                        raise RuntimeError(f"Date-ban validator rejected cluster title '{safe_title}': {reason}")
+                    final_title = _ensure_unique_thematic_title(safe_title, used_titles_lower)
+
+                    for r in members:
+                        actions.append(
+                            PlanActionItem(
+                                media_key=r["media_key"],
+                                dedup_key=r["dedup_key"],
+                                action_type="create_and_add",
+                                target_album_title=final_title,
+                                target_album_key=None,
+                                reason=f"Yeni çatı albüm ({len(members)} öğe)",
+                            )
+                        )
+
+        # --- Stage 5: Temporal/Geo Micro-Session Smoothing (without Date Albums) ---
+        smoothed_keys: set[str] = set()
+        if effective_session_smoothing and actions:
+            photo_rows_by_key = {r["media_key"]: r for r in analyzed_rows}
+            actions, smoothed_keys = apply_session_smoothing(
+                actions,
+                photo_rows_by_key,
+                max_gap_minutes=config.clustering.session_max_gap_minutes,
+                max_distance_meters=config.clustering.session_max_distance_meters,
+                min_session_size=config.clustering.session_min_size,
+                majority_ratio=config.clustering.session_majority_ratio,
+                rejected_album_by_media=rejected_album_by_media,
+            )
+            if smoothed_keys:
+                reconciled_summaries: list[UnassignedClusterSummary] = []
+                for summary in unassigned_summaries:
+                    remaining_keys = [mk for mk in summary.media_keys if mk not in smoothed_keys]
+                    if remaining_keys:
+                        reconciled_summaries.append(
+                            summary.model_copy(
+                                update={
+                                    "media_keys": remaining_keys,
+                                    "photo_count": len(remaining_keys),
+                                }
+                            )
+                        )
+                unassigned_summaries = reconciled_summaries
+
+        doc = PlanDocument(
+            plan_run_id=plan_run_id,
+            generated_at=generated_at,
+            total_photos=len(actions),
+            actions=actions,
+            unassigned_review=unassigned_summaries,
+        )
+        target_plan_path.parent.mkdir(parents=True, exist_ok=True)
+        target_plan_path.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
+        db.replace_plan_actions(plan_run_id, actions)
+        preview_path = (
+            target_plan_path.with_suffix(".html")
+            if output_path is not None
+            else config.resolve_path(config.paths.plan_preview_path)
+        )
+        generate_plan_preview_html(doc, db, preview_path)
+
+    planner_meta = {
+        "abtt_active": abtt_active,
+        "judge_total": judge_total,
+        "judge_approved": judge_approved,
+        "judge_rejected": judge_rejected,
+        "session_smoothed": len(smoothed_keys),
+    }
+    _render_plan_tables(
+        doc,
+        target_plan_path,
+        preview_path=preview_path,
+        planner_meta=planner_meta,
+    )
+    return doc
+
+
+def _render_plan_tables(
+    doc: PlanDocument,
+    plan_path: Path,
+    *,
+    preview_path: Path | None = None,
+    planner_meta: dict[str, Any] | None = None,
+) -> None:
+    if planner_meta is not None:
+        abtt_label = "[green]Açık (ABTT + CSLS)[/green]" if planner_meta["abtt_active"] else "[yellow]Kapalı (Ham Kosinüs)[/yellow]"
+        console.print(
+            f"[cyan]Eşleştirme Motoru:[/cyan] {abtt_label} | "
+            f"[cyan]Sınırda Hakem (Judge):[/cyan] {planner_meta['judge_total']} incelendi "
+            f"([green]{planner_meta['judge_approved']} onay[/green], [red]{planner_meta['judge_rejected']} ret[/red]) | "
+            f"[cyan]Oturum Tutarlılığı (Smoothing):[/cyan] {planner_meta.get('session_smoothed', 0)} kare kurtarıldı"
+        )
+    counts = Counter(a.action_type for a in doc.actions)
+    summary_table = Table(title=f"Faz 3 Dry-Run Aksiyon Planı ({doc.plan_run_id})")
+    summary_table.add_column("Aksiyon Türü", style="cyan")
+    summary_table.add_column("Fotoğraf Sayısı", style="bold green", justify="right")
+    summary_table.add_row("Mevcut Albüme Ekleme (add_to_existing)", str(counts.get("add_to_existing", 0)))
+    summary_table.add_row("Yeni Çatı Albüm Oluşturma (create_and_add)", str(counts.get("create_and_add", 0)))
+    summary_table.add_row("Teknik Gürültü Albümü (noise_album)", str(counts.get("noise_album", 0)))
+    summary_table.add_row("İncelemeye Ayrılan (unassigned_review)", str(counts.get("unassigned_review", 0)))
+    summary_table.add_row("Atlanan (skip)", str(counts.get("skip", 0)))
+    summary_table.add_row("Toplam Planlanan", str(doc.total_photos))
+    console.print(summary_table)
+
+    album_groups: dict[tuple[str, str], int] = Counter()
+    for a in doc.actions:
+        if a.action_type in {"add_to_existing", "create_and_add", "noise_album"} and a.target_album_title:
+            album_groups[(a.action_type, a.target_album_title)] += 1
+
+    if album_groups:
+        alb_table = Table(title="Hedef Albüm Dağılımı")
+        alb_table.add_column("İşlem", style="magenta")
+        alb_table.add_column("Hedef Albüm Başlığı", style="cyan")
+        alb_table.add_column("Eklenecek Adet", style="bold green", justify="right")
+        for (atype, title), cnt in sorted(album_groups.items(), key=lambda x: (-x[1], x[0][1])):
+            alb_table.add_row(atype, title, str(cnt))
+        console.print(alb_table)
+
+    if doc.unassigned_review:
+        rev_table = Table(title="Eşik Altı Ayrılan Kümeler (unassigned_review)")
+        rev_table.add_column("Küme", style="yellow")
+        rev_table.add_column("Önerilen Konu", style="cyan")
+        rev_table.add_column("Adet", justify="right")
+        rev_table.add_column("En Yakın Aday", style="white")
+        rev_table.add_column("Benzerlik", style="red", justify="right")
+        for u in doc.unassigned_review:
+            rev_table.add_row(
+                u.cluster_id,
+                u.suggested_title,
+                str(u.photo_count),
+                u.best_candidate_album or "-",
+                f"{u.best_similarity:.3f}",
+            )
+        console.print(rev_table)
+
+    console.print(f"[bold green]Plan kaydedildi (Dry-Run, tarayıcıda değişiklik yapılmadı):[/bold green] {plan_path}")
+    if preview_path is not None:
+        console.print(f"[bold cyan]Görsel Önizleme (HTML):[/bold cyan] {preview_path}")

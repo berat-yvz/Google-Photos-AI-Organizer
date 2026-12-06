@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
-from src.models import RpcAlbum, RpcAlbumItem, RpcBulkMediaInfo, RpcLibraryItem
+from src.models import PlanActionItem, RpcAlbum, RpcAlbumItem, RpcBulkMediaInfo, RpcLibraryItem
+from src.safety import is_existing_album_eligible
 
 _PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized")
 
@@ -17,6 +19,7 @@ CREATE TABLE IF NOT EXISTS albums (
     url TEXT NOT NULL,
     item_count INTEGER DEFAULT 0,
     is_shared INTEGER NOT NULL DEFAULT 0,
+    is_thematic_eligible INTEGER NOT NULL DEFAULT 1,
     auth_key TEXT,
     source TEXT NOT NULL DEFAULT 'existing',
     description_enriched TEXT,
@@ -49,6 +52,9 @@ CREATE TABLE IF NOT EXISTS photos (
     file_name TEXT,
     description TEXT,
     location_name TEXT,
+    taken_at_ms INTEGER,
+    geo_lat REAL,
+    geo_lon REAL,
     res_width INTEGER,
     res_height INTEGER,
     is_video INTEGER NOT NULL DEFAULT 0,
@@ -113,7 +119,33 @@ class Database:
         self.conn.execute("PRAGMA foreign_keys=ON;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
         self.conn.executescript(SCHEMA_SQL)
+        self._ensure_schema_migrations()
         self.conn.commit()
+
+    def _ensure_schema_migrations(self) -> None:
+        """Apply idempotent column migrations for existing databases."""
+        album_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(albums)").fetchall()
+        }
+        if "is_thematic_eligible" not in album_cols:
+            self.conn.execute(
+                "ALTER TABLE albums ADD COLUMN is_thematic_eligible INTEGER NOT NULL DEFAULT 1"
+            )
+
+        photo_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(photos)").fetchall()
+        }
+        if "taken_at_ms" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN taken_at_ms INTEGER")
+        if "geo_lat" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lat REAL")
+        if "geo_lon" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lon REAL")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at_ms);"
+        )
 
     def close(self) -> None:
         self.conn.close()
@@ -124,7 +156,16 @@ class Database:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
 
-    def upsert_albums(self, albums: Iterable[RpcAlbum]) -> int:
+    def upsert_albums(
+        self,
+        albums: Iterable[RpcAlbum],
+        *,
+        exclude_dated: bool = True,
+        allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
+        blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+        prune_missing: bool = False,
+    ) -> int:
+        album_list = list(albums)
         rows = [
             (
                 a.album_media_key,
@@ -132,30 +173,147 @@ class Database:
                 a.url,
                 a.item_count,
                 1 if a.is_shared else 0,
+                1
+                if is_existing_album_eligible(
+                    a.title,
+                    exclude_dated=exclude_dated,
+                    allowlist=allowlist,
+                    blocklist=blocklist,
+                )
+                else 0,
                 a.auth_key,
             )
-            for a in albums
+            for a in album_list
         ]
-        if not rows:
-            return 0
         with self.conn:
-            self.conn.executemany(
-                """
-                INSERT INTO albums (
-                    album_media_key, title, url, item_count, is_shared, auth_key, source, last_synced_at
+            if rows:
+                self.conn.executemany(
+                    """
+                    INSERT INTO albums (
+                        album_media_key, title, url, item_count, is_shared, is_thematic_eligible,
+                        auth_key, source, last_synced_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'existing', CURRENT_TIMESTAMP)
+                    ON CONFLICT(album_media_key) DO UPDATE SET
+                        title = excluded.title,
+                        url = excluded.url,
+                        item_count = excluded.item_count,
+                        is_shared = excluded.is_shared,
+                        is_thematic_eligible = excluded.is_thematic_eligible,
+                        centroid_blob = CASE
+                            WHEN albums.title != excluded.title THEN NULL
+                            ELSE albums.centroid_blob
+                        END,
+                        auth_key = COALESCE(excluded.auth_key, albums.auth_key),
+                        last_synced_at = CURRENT_TIMESTAMP
+                    """,
+                    rows,
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 'existing', CURRENT_TIMESTAMP)
-                ON CONFLICT(album_media_key) DO UPDATE SET
-                    title = excluded.title,
-                    url = excluded.url,
-                    item_count = excluded.item_count,
-                    is_shared = excluded.is_shared,
-                    auth_key = COALESCE(excluded.auth_key, albums.auth_key),
-                    last_synced_at = CURRENT_TIMESTAMP
-                """,
-                rows,
-            )
+            if prune_missing:
+                synced_keys = [a.album_media_key for a in album_list]
+                if synced_keys:
+                    placeholders = ",".join("?" for _ in synced_keys)
+                    self.conn.execute(
+                        f"DELETE FROM album_photos WHERE album_media_key NOT IN ({placeholders})",
+                        synced_keys,
+                    )
+                    self.conn.execute(
+                        f"DELETE FROM albums WHERE album_media_key NOT IN ({placeholders})",
+                        synced_keys,
+                    )
+                else:
+                    self.conn.execute("DELETE FROM album_photos")
+                    self.conn.execute("DELETE FROM albums")
         return len(rows)
+
+    def recompute_album_eligibility(
+        self,
+        *,
+        exclude_dated: bool = True,
+        allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
+        blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+    ) -> dict[str, list[str]]:
+        """Re-evaluate is_thematic_eligible for all albums against current config rules."""
+        rows = self.conn.execute(
+            "SELECT album_media_key, title, is_shared, is_thematic_eligible FROM albums"
+        ).fetchall()
+        updates: list[tuple[int, str]] = []
+        eligible_titles: list[str] = []
+        frozen_titles: list[str] = []
+        for row in rows:
+            eligible = is_existing_album_eligible(
+                str(row["title"]),
+                exclude_dated=exclude_dated,
+                allowlist=allowlist,
+                blocklist=blocklist,
+            )
+            val = 1 if eligible else 0
+            if int(row["is_thematic_eligible"]) != val:
+                updates.append((val, str(row["album_media_key"])))
+            if not row["is_shared"]:
+                if eligible:
+                    eligible_titles.append(str(row["title"]))
+                else:
+                    frozen_titles.append(str(row["title"]))
+        if updates:
+            with self.conn:
+                self.conn.executemany(
+                    "UPDATE albums SET is_thematic_eligible = ? WHERE album_media_key = ?",
+                    updates,
+                )
+        return {
+            "updated": [u[1] for u in updates],
+            "eligible_owned_titles": eligible_titles,
+            "frozen_owned_titles": frozen_titles,
+        }
+
+    def get_frozen_owned_albums(self) -> list[tuple[str, int]]:
+        """Return (title, item_count) for owned albums marked ineligible (frozen)."""
+        cur = self.conn.execute(
+            """
+            SELECT title, item_count
+            FROM albums
+            WHERE is_shared = 0 AND is_thematic_eligible = 0
+            ORDER BY item_count DESC, title ASC
+            """
+        )
+        return [(str(row["title"]), int(row["item_count"] or 0)) for row in cur.fetchall()]
+
+    def get_album_sync_fingerprints(self) -> dict[str, dict[str, Any]]:
+        """Return per-album stored item/sample counts to allow incremental delta syncing."""
+        cur = self.conn.execute(
+            """
+            SELECT a.album_media_key,
+                   a.title,
+                   a.item_count,
+                   a.is_shared,
+                   a.is_thematic_eligible,
+                   COUNT(ap.dedup_key) AS stored_photo_rows,
+                   SUM(
+                       CASE
+                           WHEN ap.is_sample = 1
+                            AND ap.sample_thumb_path IS NOT NULL
+                            AND ap.sample_thumb_path != ''
+                           THEN 1
+                           ELSE 0
+                       END
+                   ) AS stored_sample_count
+            FROM albums a
+            LEFT JOIN album_photos ap ON ap.album_media_key = a.album_media_key
+            GROUP BY a.album_media_key
+            """
+        )
+        fingerprints: dict[str, dict[str, Any]] = {}
+        for row in cur.fetchall():
+            fingerprints[str(row["album_media_key"])] = {
+                "title": str(row["title"]),
+                "item_count": int(row["item_count"] or 0),
+                "is_shared": bool(row["is_shared"]),
+                "is_thematic_eligible": bool(row["is_thematic_eligible"]),
+                "stored_photo_rows": int(row["stored_photo_rows"] or 0),
+                "stored_sample_count": int(row["stored_sample_count"] or 0),
+            }
+        return fingerprints
 
     def replace_album_photos(
         self,
@@ -226,6 +384,17 @@ class Database:
         for item in items:
             in_album = 1 if item.dedup_key in album_keys else 0
             status = overrides.get(item.media_key, "pending")
+            taken_at_ms = item.timestamp if item.timestamp is not None else item.creation_timestamp
+            geo_lat = (
+                float(item.location_coords[0])
+                if item.location_coords and len(item.location_coords) >= 2
+                else None
+            )
+            geo_lon = (
+                float(item.location_coords[1])
+                if item.location_coords and len(item.location_coords) >= 2
+                else None
+            )
             rows.append(
                 (
                     item.media_key,
@@ -234,6 +403,9 @@ class Database:
                     item.thumbnail_url,
                     item.description_short,
                     item.location_name,
+                    taken_at_ms,
+                    geo_lat,
+                    geo_lon,
                     item.res_width,
                     item.res_height,
                     1 if item.video_duration is not None else 0,
@@ -251,15 +423,19 @@ class Database:
                 f"""
                 INSERT INTO photos (
                     media_key, dedup_key, url, thumbnail_url, description,
-                    location_name, res_width, res_height, is_video,
+                    location_name, taken_at_ms, geo_lat, geo_lon,
+                    res_width, res_height, is_video,
                     is_archived, is_owned, in_existing_album, status, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(media_key) DO UPDATE SET
                     dedup_key = excluded.dedup_key,
                     thumbnail_url = excluded.thumbnail_url,
                     description = COALESCE(photos.description, excluded.description),
                     location_name = COALESCE(excluded.location_name, photos.location_name),
+                    taken_at_ms = COALESCE(excluded.taken_at_ms, photos.taken_at_ms),
+                    geo_lat = COALESCE(excluded.geo_lat, photos.geo_lat),
+                    geo_lon = COALESCE(excluded.geo_lon, photos.geo_lon),
                     res_width = COALESCE(excluded.res_width, photos.res_width),
                     res_height = COALESCE(excluded.res_height, photos.res_height),
                     is_video = excluded.is_video,
@@ -355,6 +531,247 @@ class Database:
         )
         return {row[0] for row in cur.fetchall()}
 
+    def get_albums_needing_enrichment(
+        self,
+        *,
+        include_shared: bool = False,
+        only_eligible: bool = True,
+    ) -> list[sqlite3.Row]:
+        shared_clause = "" if include_shared else "AND is_shared = 0"
+        eligible_clause = "AND is_thematic_eligible = 1" if only_eligible else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT album_media_key, title, item_count, is_shared
+            FROM albums
+            WHERE (description_enriched IS NULL OR description_enriched = '')
+            {shared_clause}
+            {eligible_clause}
+            ORDER BY item_count DESC, title ASC
+            """
+        )
+        return cur.fetchall()
+
+    def get_album_sample_paths(self, album_media_key: str) -> list[Path]:
+        cur = self.conn.execute(
+            """
+            SELECT sample_thumb_path
+            FROM album_photos
+            WHERE album_media_key = ?
+              AND is_sample = 1
+              AND sample_thumb_path IS NOT NULL
+            ORDER BY rowid ASC
+            """,
+            (album_media_key,),
+        )
+        paths: list[Path] = []
+        for row in cur.fetchall():
+            p = Path(row["sample_thumb_path"])
+            if p.exists() and p.is_file():
+                paths.append(p)
+        return paths
+
+    def update_album_enrichment(self, album_media_key: str, enriched_json: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE albums
+                SET description_enriched = ?,
+                    last_synced_at = CURRENT_TIMESTAMP
+                WHERE album_media_key = ?
+                """,
+                (enriched_json, album_media_key),
+            )
+
+    def get_owned_albums_catalog(
+        self,
+        *,
+        include_shared: bool = False,
+        only_eligible: bool = True,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        if not include_shared:
+            clauses.append("is_shared = 0")
+        if only_eligible:
+            clauses.append("is_thematic_eligible = 1")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT album_media_key, title, item_count, description_enriched
+            FROM albums
+            {where_sql}
+            ORDER BY item_count DESC, title ASC
+            """
+        )
+        catalog: list[dict[str, Any]] = []
+        for row in cur.fetchall():
+            summary = ""
+            raw_desc = row["description_enriched"]
+            if raw_desc:
+                try:
+                    parsed = json.loads(raw_desc)
+                    summary = str(parsed.get("summary") or "")
+                except Exception:
+                    summary = str(raw_desc)
+            catalog.append(
+                {
+                    "album_media_key": row["album_media_key"],
+                    "title": row["title"],
+                    "item_count": row["item_count"],
+                    "summary": summary,
+                }
+            )
+        return catalog
+
+    def get_pending_photos_for_analysis(
+        self,
+        *,
+        skip_in_albums: bool = True,
+        only_representatives: bool = True,
+        limit: int | None = None,
+    ) -> list[sqlite3.Row]:
+        clauses = ["status = 'pending'", "thumb_path IS NOT NULL", "thumb_path != ''"]
+        if skip_in_albums:
+            clauses.append("in_existing_album = 0")
+        if only_representatives:
+            clauses.append("is_burst_rep = 1")
+        where_sql = " AND ".join(clauses)
+        limit_sql = f"LIMIT {int(limit)}" if limit is not None else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT media_key, dedup_key, thumb_path, file_name, description, location_name,
+                   is_video, burst_group_id, is_burst_rep, in_existing_album
+            FROM photos
+            WHERE {where_sql}
+            ORDER BY discovered_at ASC, media_key ASC
+            {limit_sql}
+            """
+        )
+        return [row for row in cur.fetchall() if Path(row["thumb_path"]).exists()]
+
+    def save_vision_analyses_batch(self, records: list[dict[str, Any]]) -> int:
+        if not records:
+            return 0
+        analysis_rows = [
+            (
+                r["media_key"],
+                r["visual_summary"],
+                r["theme"],
+                json.dumps(r["tags"], ensure_ascii=False),
+                r["suggested_album"],
+                r.get("matched_existing_album"),
+                1 if r.get("is_noise") else 0,
+                r.get("noise_type") or "none",
+                float(r["confidence"]),
+                r.get("model_used") or "",
+            )
+            for r in records
+        ]
+        photo_keys = [(r["media_key"],) for r in records]
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO vision_analyses (
+                    media_key, visual_summary, theme, tags_json, suggested_album,
+                    matched_existing_album, is_noise, noise_type, confidence, model_used,
+                    analyzed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(media_key) DO UPDATE SET
+                    visual_summary = excluded.visual_summary,
+                    theme = excluded.theme,
+                    tags_json = excluded.tags_json,
+                    suggested_album = excluded.suggested_album,
+                    matched_existing_album = excluded.matched_existing_album,
+                    is_noise = excluded.is_noise,
+                    noise_type = excluded.noise_type,
+                    confidence = excluded.confidence,
+                    model_used = excluded.model_used,
+                    analyzed_at = CURRENT_TIMESTAMP
+                """,
+                analysis_rows,
+            )
+            self.conn.executemany(
+                """
+                UPDATE photos
+                SET status = 'analyzed',
+                    error_message = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE media_key = ?
+                """,
+                photo_keys,
+            )
+        return len(records)
+
+    def propagate_burst_analyses(self, *, skip_in_albums: bool = True) -> int:
+        """Copy analysis from analyzed burst representatives to pending burst followers."""
+        album_filter = "AND p.in_existing_album = 0" if skip_in_albums else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT p.media_key AS follower_key,
+                   va.visual_summary,
+                   va.theme,
+                   va.tags_json,
+                   va.suggested_album,
+                   va.matched_existing_album,
+                   va.is_noise,
+                   va.noise_type,
+                   va.confidence,
+                   va.model_used
+            FROM photos p
+            JOIN photos rep
+              ON rep.burst_group_id = p.burst_group_id
+             AND rep.is_burst_rep = 1
+            JOIN vision_analyses va
+              ON va.media_key = rep.media_key
+            WHERE p.status = 'pending'
+              AND p.is_burst_rep = 0
+              AND p.burst_group_id IS NOT NULL
+              {album_filter}
+            """
+        )
+        rows = cur.fetchall()
+        if not rows:
+            return 0
+        insert_rows = [
+            (
+                r["follower_key"],
+                r["visual_summary"],
+                r["theme"],
+                r["tags_json"],
+                r["suggested_album"],
+                r["matched_existing_album"],
+                r["is_noise"],
+                r["noise_type"],
+                r["confidence"],
+                f"burst_inherit:{r['model_used']}",
+            )
+            for r in rows
+        ]
+        follower_keys = [(r["follower_key"],) for r in rows]
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT OR REPLACE INTO vision_analyses (
+                    media_key, visual_summary, theme, tags_json, suggested_album,
+                    matched_existing_album, is_noise, noise_type, confidence, model_used,
+                    analyzed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """,
+                insert_rows,
+            )
+            self.conn.executemany(
+                """
+                UPDATE photos
+                SET status = 'analyzed',
+                    error_message = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE media_key = ?
+                """,
+                follower_keys,
+            )
+        return len(rows)
+
     def set_scan_state(self, key: str, value: str) -> None:
         with self.conn:
             self.conn.execute(
@@ -379,6 +796,8 @@ class Database:
             SELECT
                 COUNT(*) AS total_albums,
                 SUM(CASE WHEN is_shared = 0 THEN 1 ELSE 0 END) AS owned_albums,
+                SUM(CASE WHEN is_shared = 0 AND is_thematic_eligible = 1 THEN 1 ELSE 0 END) AS eligible_owned_albums,
+                SUM(CASE WHEN is_shared = 0 AND is_thematic_eligible = 0 THEN 1 ELSE 0 END) AS frozen_owned_albums,
                 SUM(CASE WHEN is_shared = 1 THEN 1 ELSE 0 END) AS shared_albums
             FROM albums
             """
@@ -402,15 +821,394 @@ class Database:
         cached_thumbs = self.conn.execute(
             "SELECT COUNT(*) AS cnt FROM photos WHERE thumb_path IS NOT NULL"
         ).fetchone()["cnt"]
+        analyzed_count = self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM vision_analyses"
+        ).fetchone()["cnt"]
+        noise_count = self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM vision_analyses WHERE is_noise = 1"
+        ).fetchone()["cnt"]
+        enriched_albums = self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM albums WHERE description_enriched IS NOT NULL AND description_enriched != ''"
+        ).fetchone()["cnt"]
 
         return {
             "total_albums": album_row["total_albums"] or 0,
             "owned_albums": album_row["owned_albums"] or 0,
+            "eligible_owned_albums": album_row["eligible_owned_albums"] or 0,
+            "frozen_owned_albums": album_row["frozen_owned_albums"] or 0,
             "shared_albums": album_row["shared_albums"] or 0,
+            "enriched_albums_count": enriched_albums or 0,
             "albumed_dedup_keys": album_photos_count or 0,
             "album_samples_cached": sample_count or 0,
             "total_photos": total_photos,
             "photos_by_status": by_status,
             "pending_burst_duplicates": burst_dups or 0,
             "cached_thumbnails": cached_thumbs or 0,
+            "analyzed_count": analyzed_count or 0,
+            "noise_count": noise_count or 0,
         }
+
+    def get_analyzed_photos_for_planning(
+        self,
+        *,
+        skip_in_albums: bool = True,
+    ) -> list[sqlite3.Row]:
+        """Return analyzed/planned photos joined with vision_analyses for Phase 3 clustering."""
+        album_filter = "AND p.in_existing_album = 0" if skip_in_albums else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT p.media_key,
+                   p.dedup_key,
+                   p.location_name,
+                   p.taken_at_ms,
+                   p.geo_lat,
+                   p.geo_lon,
+                   p.file_name,
+                   p.status,
+                   va.visual_summary,
+                   va.theme,
+                   va.tags_json,
+                   va.suggested_album,
+                   va.matched_existing_album,
+                   va.is_noise,
+                   va.noise_type,
+                   va.confidence,
+                   va.embedding_blob
+            FROM photos p
+            JOIN vision_analyses va ON va.media_key = p.media_key
+            WHERE p.status IN ('analyzed', 'planned')
+              {album_filter}
+            ORDER BY p.discovered_at ASC, p.media_key ASC
+            """
+        )
+        return cur.fetchall()
+
+    def get_target_albums_for_planning(
+        self,
+        *,
+        include_shared: bool = False,
+        only_eligible: bool = True,
+    ) -> list[sqlite3.Row]:
+        """Return existing candidate target albums (owned & eligible only unless overridden)."""
+        clauses: list[str] = []
+        if not include_shared:
+            clauses.append("is_shared = 0")
+        if only_eligible:
+            clauses.append("is_thematic_eligible = 1")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT album_media_key, title, item_count, is_shared, description_enriched, centroid_blob
+            FROM albums
+            {where_sql}
+            ORDER BY item_count DESC, title ASC
+            """
+        )
+        return cur.fetchall()
+
+    def update_photo_embeddings_batch(self, items: list[tuple[bytes, str]]) -> int:
+        """Persist serialized float32 embeddings into vision_analyses."""
+        if not items:
+            return 0
+        with self.conn:
+            self.conn.executemany(
+                "UPDATE vision_analyses SET embedding_blob = ? WHERE media_key = ?",
+                items,
+            )
+        return len(items)
+
+    def update_album_centroid(self, album_media_key: str, centroid_blob: bytes) -> None:
+        """Persist serialized float32 multi-sample centroid into albums."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE albums SET centroid_blob = ? WHERE album_media_key = ?",
+                (centroid_blob, album_media_key),
+            )
+
+    def replace_plan_actions(
+        self,
+        plan_run_id: str,
+        actions: list[PlanActionItem],
+    ) -> int:
+        """Persist pending Phase 3 plan actions without overwriting completed executions."""
+        rows = [
+            (
+                plan_run_id,
+                a.media_key,
+                a.action_type,
+                a.target_album_title,
+                a.target_album_key,
+                a.similarity_score,
+            )
+            for a in actions
+        ]
+        planned_keys = [(a.media_key,) for a in actions]
+        with self.conn:
+            self.conn.execute("DELETE FROM plan_actions WHERE execution_status != 'completed'")
+            if rows:
+                self.conn.executemany(
+                    """
+                    INSERT INTO plan_actions (
+                        plan_run_id, media_key, action_type, target_album_title,
+                        target_album_key, similarity_score, execution_status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending')
+                    ON CONFLICT(media_key) DO UPDATE SET
+                        plan_run_id = excluded.plan_run_id,
+                        action_type = excluded.action_type,
+                        target_album_title = excluded.target_album_title,
+                        target_album_key = excluded.target_album_key,
+                        similarity_score = excluded.similarity_score,
+                        execution_status = CASE
+                            WHEN plan_actions.execution_status = 'completed' THEN 'completed'
+                            ELSE 'pending'
+                        END,
+                        error_log = NULL
+                    """,
+                    rows,
+                )
+                self.conn.executemany(
+                    """
+                    UPDATE photos
+                    SET status = 'planned',
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE media_key = ? AND status = 'analyzed'
+                    """,
+                    planned_keys,
+                )
+        return len(rows)
+
+    def get_completed_plan_media_keys(self) -> set[str]:
+        """Return media_keys already organized or completed in plan_actions."""
+        cur = self.conn.execute(
+            """
+            SELECT media_key FROM photos WHERE status = 'organized'
+            UNION
+            SELECT media_key FROM plan_actions WHERE execution_status = 'completed'
+            """
+        )
+        return {row[0] for row in cur.fetchall()}
+
+    def get_album_by_key(self, album_media_key: str) -> sqlite3.Row | None:
+        cur = self.conn.execute(
+            """
+            SELECT album_media_key, title, item_count, is_shared, is_thematic_eligible, source
+            FROM albums
+            WHERE album_media_key = ?
+            """,
+            (album_media_key,),
+        )
+        return cur.fetchone()
+
+    def get_album_by_title(self, title: str, *, include_shared: bool = False) -> sqlite3.Row | None:
+        shared_clause = "" if include_shared else "AND is_shared = 0"
+        cur = self.conn.execute(
+            f"""
+            SELECT album_media_key, title, item_count, is_shared, is_thematic_eligible, source
+            FROM albums
+            WHERE LOWER(title) = LOWER(?)
+            {shared_clause}
+            ORDER BY CASE WHEN source = 'created_by_tool' THEN 0 ELSE 1 END, item_count DESC
+            LIMIT 1
+            """,
+            (title.strip(),),
+        )
+        return cur.fetchone()
+
+    def register_created_album(self, album_media_key: str, title: str) -> None:
+        url = f"https://photos.google.com/album/{album_media_key}"
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO albums (
+                    album_media_key, title, url, item_count, is_shared, is_thematic_eligible,
+                    source, last_synced_at
+                )
+                VALUES (?, ?, ?, 0, 0, 1, 'created_by_tool', CURRENT_TIMESTAMP)
+                ON CONFLICT(album_media_key) DO UPDATE SET
+                    title = excluded.title,
+                    is_thematic_eligible = 1,
+                    last_synced_at = CURRENT_TIMESTAMP
+                """,
+                (album_media_key, title, url),
+            )
+
+    def mark_actions_completed(
+        self,
+        media_keys: list[str],
+        *,
+        target_album_key: str,
+        target_album_title: str,
+        dedup_map: dict[str, str] | None = None,
+    ) -> int:
+        if not media_keys:
+            return 0
+        key_rows = [(k,) for k in media_keys]
+        pa_rows = [(target_album_key, target_album_title, k) for k in media_keys]
+        ap_rows = [
+            (target_album_key, dedup_map[k])
+            for k in media_keys
+            if dedup_map and k in dedup_map and dedup_map[k]
+        ]
+        with self.conn:
+            self.conn.executemany(
+                """
+                UPDATE plan_actions
+                SET execution_status = 'completed',
+                    target_album_key = ?,
+                    target_album_title = ?,
+                    executed_at = CURRENT_TIMESTAMP,
+                    error_log = NULL
+                WHERE media_key = ?
+                """,
+                pa_rows,
+            )
+            self.conn.executemany(
+                """
+                UPDATE photos
+                SET status = 'organized',
+                    in_existing_album = 1,
+                    error_message = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE media_key = ?
+                """,
+                key_rows,
+            )
+            self.conn.execute(
+                """
+                UPDATE albums
+                SET item_count = COALESCE(item_count, 0) + ?,
+                    last_synced_at = CURRENT_TIMESTAMP
+                WHERE album_media_key = ?
+                """,
+                (len(media_keys), target_album_key),
+            )
+            if ap_rows:
+                self.conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO album_photos (album_media_key, dedup_key)
+                    VALUES (?, ?)
+                    """,
+                    ap_rows,
+                )
+        return len(media_keys)
+
+    def mark_actions_failed(self, media_keys: list[str], error_message: str) -> int:
+        if not media_keys:
+            return 0
+        pa_rows = [(error_message, k) for k in media_keys]
+        with self.conn:
+            self.conn.executemany(
+                """
+                UPDATE plan_actions
+                SET execution_status = 'failed',
+                    error_log = ?
+                WHERE media_key = ?
+                """,
+                pa_rows,
+            )
+            self.conn.executemany(
+                """
+                UPDATE photos
+                SET error_message = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE media_key = ?
+                """,
+                pa_rows,
+            )
+        return len(media_keys)
+
+    def mark_actions_skipped(self, media_keys: list[str]) -> int:
+        if not media_keys:
+            return 0
+        rows = [(k,) for k in media_keys]
+        with self.conn:
+            self.conn.executemany(
+                """
+                UPDATE plan_actions
+                SET execution_status = 'completed',
+                    executed_at = CURRENT_TIMESTAMP,
+                    error_log = NULL
+                WHERE media_key = ?
+                """,
+                rows,
+            )
+            self.conn.executemany(
+                """
+                UPDATE photos
+                SET status = 'skipped',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE media_key = ?
+                """,
+                rows,
+            )
+        return len(media_keys)
+
+    def get_photo_preview_metadata(self, media_keys: list[str]) -> dict[str, dict[str, Any]]:
+        """Fetch thumbnail path, file metadata, and vision summary for plan preview cards."""
+        if not media_keys:
+            return {}
+        unique_keys = list(dict.fromkeys(media_keys))
+        meta: dict[str, dict[str, Any]] = {}
+        chunk_size = 500
+        for start in range(0, len(unique_keys), chunk_size):
+            chunk = unique_keys[start : start + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = self.conn.execute(
+                f"""
+                SELECT p.media_key,
+                       p.thumb_path,
+                       p.file_name,
+                       p.location_name,
+                       p.is_video,
+                       p.url,
+                       va.visual_summary,
+                       va.theme,
+                       va.confidence
+                FROM photos p
+                LEFT JOIN vision_analyses va ON va.media_key = p.media_key
+                WHERE p.media_key IN ({placeholders})
+                """,
+                chunk,
+            )
+            for row in cur.fetchall():
+                meta[str(row["media_key"])] = {
+                    "thumb_path": row["thumb_path"],
+                    "file_name": row["file_name"],
+                    "location_name": row["location_name"],
+                    "is_video": bool(row["is_video"]),
+                    "url": row["url"],
+                    "visual_summary": row["visual_summary"],
+                    "theme": row["theme"],
+                    "confidence": row["confidence"],
+                }
+        return meta
+
+    def get_completed_run_history(self, limit: int = 10) -> list[dict[str, Any]]:
+        """Summarize recorded plan runs grouped by plan_run_id."""
+        cur = self.conn.execute(
+            """
+            SELECT plan_run_id,
+                   COUNT(*) AS total_actions,
+                   SUM(CASE WHEN execution_status = 'completed' THEN 1 ELSE 0 END) AS completed_actions,
+                   SUM(CASE WHEN execution_status = 'pending' THEN 1 ELSE 0 END) AS pending_actions,
+                   SUM(CASE WHEN execution_status = 'failed' THEN 1 ELSE 0 END) AS failed_actions,
+                   MAX(executed_at) AS last_executed_at
+            FROM plan_actions
+            GROUP BY plan_run_id
+            ORDER BY COALESCE(MAX(executed_at), '') DESC, plan_run_id DESC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        )
+        return [
+            {
+                "plan_run_id": str(row["plan_run_id"]),
+                "total_actions": int(row["total_actions"] or 0),
+                "completed_actions": int(row["completed_actions"] or 0),
+                "pending_actions": int(row["pending_actions"] or 0),
+                "failed_actions": int(row["failed_actions"] or 0),
+                "last_executed_at": row["last_executed_at"],
+            }
+            for row in cur.fetchall()
+        ]

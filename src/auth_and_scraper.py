@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -27,6 +27,7 @@ from src.contact_sheet import (
 from src.database import Database
 from src.gphotos_rpc import AuthenticationRequiredError, GPhotosRpcClient
 from src.models import RpcAlbum, RpcAlbumItem, RpcLibraryItem
+from src.safety import is_existing_album_eligible
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -260,16 +261,26 @@ async def _sync_existing_albums(
     config: AppConfig,
     db: Database,
     rpc: GPhotosRpcClient,
-    context: BrowserContext,
-    page: Page,
-) -> tuple[list[RpcAlbum], int]:
-    """Fetch all albums and their item dedupKeys, plus download sample thumbnails for Phase 3."""
+    context: BrowserContext | None,
+    page: Page | None,
+    *,
+    incremental: bool = True,
+) -> tuple[list[RpcAlbum], int, int]:
+    """Fetch all albums and their item dedupKeys, skipping unchanged albums when incremental=True."""
+    prev_fp = db.get_album_sync_fingerprints() if incremental else {}
     albums = await rpc.get_all_albums()
-    db.upsert_albums(albums)
+    db.upsert_albums(
+        albums,
+        exclude_dated=config.albums.exclude_dated_existing_albums,
+        allowlist=config.albums.allowlist_existing_albums,
+        blocklist=config.albums.blocklist_existing_albums,
+        prune_missing=True,
+    )
 
     samples_dir = config.resolve_path(config.paths.album_samples_dir)
     sem = asyncio.Semaphore(config.browser.thumbnail_concurrency)
     sample_tasks: list[tuple[str, str, str, Path]] = []
+    albums_delta_skipped = 0
 
     with Progress(
         SpinnerColumn(),
@@ -280,9 +291,34 @@ async def _sync_existing_albums(
     ) as progress:
         task_id = progress.add_task("Mevcut albümler taranıyor...", total=len(albums))
         for album in albums:
+            eligible = is_existing_album_eligible(
+                album.title,
+                exclude_dated=config.albums.exclude_dated_existing_albums,
+                allowlist=config.albums.allowlist_existing_albums,
+                blocklist=config.albums.blocklist_existing_albums,
+            )
+            fp = prev_fp.get(album.album_media_key)
+            can_skip = (
+                incremental
+                and fp is not None
+                and fp["item_count"] == album.item_count
+                and fp["stored_photo_rows"] >= album.item_count
+                and (
+                    album.is_shared
+                    or not eligible
+                    or album.item_count == 0
+                    or fp["stored_sample_count"] > 0
+                )
+            )
+            if can_skip:
+                albums_delta_skipped += 1
+                progress.advance(task_id)
+                continue
+
             items = await rpc.get_all_album_items(album.album_media_key, auth_key=album.auth_key)
             sample_items: list[RpcAlbumItem] = []
-            if not album.is_shared:
+            # Sample thumbnails only for living thematic owned albums; still index dedup_keys for all albums.
+            if not album.is_shared and eligible:
                 sample_items = _select_evenly_spaced(items, config.scan.album_sample_count)
             sample_keys = {s.dedup_key for s in sample_items}
             db.replace_album_photos(album.album_media_key, items, sample_dedup_keys=sample_keys)
@@ -309,6 +345,8 @@ async def _sync_existing_albums(
                 album_sample_paths.setdefault(album_key, {})[dedup_key] = str(dest)
                 samples_downloaded += 1
                 return
+            if context is None or page is None:
+                return
             ok = await _download_via_context_or_page(context, page, url, dest)
             if ok:
                 album_sample_paths.setdefault(album_key, {})[dedup_key] = str(dest)
@@ -319,7 +357,79 @@ async def _sync_existing_albums(
         for album_key, path_map in album_sample_paths.items():
             db.update_album_sample_paths(album_key, path_map)
 
-    return albums, samples_downloaded
+    return albums, samples_downloaded, albums_delta_skipped
+
+
+async def run_sync_albums(
+    config: AppConfig,
+    *,
+    force_full: bool = False,
+    rpc_client: Any | None = None,
+) -> dict[str, Any]:
+    """Re-sync only Google Photos albums (titles, renames, deletions, and eligibility)."""
+    config.ensure_directories()
+    db_path = config.resolve_path(config.paths.db_path)
+
+    with Database(db_path) as db:
+        session_cm = (
+            nullcontext((None, None))
+            if rpc_client is not None
+            else open_browser_session(config)
+        )
+        async with session_cm as (context, page):
+            if rpc_client is not None:
+                rpc = rpc_client
+            else:
+                rpc = GPhotosRpcClient(
+                    page,
+                    allow_writes=False,
+                    allow_shared_writes=False,
+                    timeout_ms=config.browser.rpc_timeout_ms,
+                )
+                gdata = await rpc.extract_wiz_global_data()
+                console.print(f"[cyan]Bağlı hesap:[/cyan] {gdata.account or 'Doğrulandı'}")
+
+            synced_albums, samples_cached, albums_delta_skipped = await _sync_existing_albums(
+                config,
+                db,
+                rpc,
+                context,
+                page,
+                incremental=not force_full,
+            )
+            stats = db.get_pipeline_stats()
+            frozen_albums = db.get_frozen_owned_albums()
+            db.set_scan_state("last_album_sync_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+    summary: dict[str, Any] = {
+        "albums_synced": len(synced_albums),
+        "albums_delta_skipped": albums_delta_skipped,
+        "eligible_owned_albums": stats["eligible_owned_albums"],
+        "frozen_owned_albums": stats["frozen_owned_albums"],
+        "shared_albums": stats["shared_albums"],
+        "albumed_dedup_keys": stats["albumed_dedup_keys"],
+        "album_samples_cached": samples_cached,
+        "frozen_titles": [title for title, _ in frozen_albums],
+    }
+
+    table = Table(title="Albüm Senkronizasyonu Özeti (RPC İndeksleyici)")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="bold green", justify="right")
+    table.add_row("Senkronize Edilen Albüm", str(summary["albums_synced"]))
+    table.add_row("Değişmediği İçin Atlanan Albüm (Delta)", str(summary["albums_delta_skipped"]))
+    table.add_row("Yaşayan Tematik Albüm (Hedef Adayı)", str(summary["eligible_owned_albums"]))
+    table.add_row("Dondurulan / Hariç Tutulan Albüm (Salt-Okunur)", str(summary["frozen_owned_albums"]))
+    table.add_row("Paylaşılan Albüm (Salt-Okunur)", str(summary["shared_albums"]))
+    table.add_row("Albümlerdeki Benzersiz Fotoğraf (dedup_key)", str(summary["albumed_dedup_keys"]))
+    table.add_row("Önbelleğe Alınan Albüm Örneği", str(summary["album_samples_cached"]))
+    console.print(table)
+
+    if frozen_albums:
+        console.print("[yellow]Dondurulan (tarihli/engelli, yazma hedefi olmayan) sahip olunan albümler:[/yellow]")
+        for title, count in frozen_albums:
+            console.print(f"  - {title} ({count} öğe)")
+
+    return summary
 
 
 async def run_scan(
@@ -328,29 +438,48 @@ async def run_scan(
     limit: int = 200,
     skip_in_albums: bool | None = None,
     sync_albums: bool = True,
-) -> dict[str, int]:
+    resume: bool = False,
+    reset_cursor: bool = False,
+    force_full_album_sync: bool = False,
+    rpc_client: Any | None = None,
+) -> dict[str, Any]:
     """Index existing albums + scan up to `limit` target photos and cache resized thumbnails + dHash."""
     config.ensure_directories()
     effective_skip_in_albums = config.scan.skip_in_albums if skip_in_albums is None else skip_in_albums
     thumbs_dir = config.resolve_path(config.paths.thumbnails_dir)
+    cursor_key = f"library_scan_cursor:{config.scan.library_source}"
 
     db_path = config.resolve_path(config.paths.db_path)
     with Database(db_path) as db:
-        async with open_browser_session(config) as (context, page):
-            rpc = GPhotosRpcClient(
-                page,
-                allow_writes=False,  # Phase 1 is strictly read-only
-                allow_shared_writes=False,
-                timeout_ms=config.browser.rpc_timeout_ms,
-            )
-            gdata = await rpc.extract_wiz_global_data()
-            console.print(f"[cyan]Bağlı hesap:[/cyan] {gdata.account or 'Doğrulandı'}")
+        session_cm = (
+            nullcontext((None, None))
+            if rpc_client is not None
+            else open_browser_session(config)
+        )
+        async with session_cm as (context, page):
+            if rpc_client is not None:
+                rpc = rpc_client
+            else:
+                rpc = GPhotosRpcClient(
+                    page,
+                    allow_writes=False,  # Phase 1 is strictly read-only
+                    allow_shared_writes=False,
+                    timeout_ms=config.browser.rpc_timeout_ms,
+                )
+                gdata = await rpc.extract_wiz_global_data()
+                console.print(f"[cyan]Bağlı hesap:[/cyan] {gdata.account or 'Doğrulandı'}")
 
             synced_albums: list[RpcAlbum] = []
             samples_cached = 0
+            albums_delta_skipped = 0
             if sync_albums:
-                synced_albums, samples_cached = await _sync_existing_albums(
-                    config, db, rpc, context, page
+                synced_albums, samples_cached, albums_delta_skipped = await _sync_existing_albums(
+                    config,
+                    db,
+                    rpc,
+                    context,
+                    page,
+                    incremental=not force_full_album_sync,
                 )
 
             albumed_dedup_keys = db.get_all_albumed_dedup_keys()
@@ -360,9 +489,19 @@ async def run_scan(
             skipped_in_album_items: list[RpcLibraryItem] = []
             inspected_count = 0
             skipped_non_owned = 0
-            next_page_id: str | None = None
+            skipped_already_processed = 0
             max_inspected = max(limit * 25, 10_000)
 
+            next_page_id: str | None = None
+            if reset_cursor:
+                db.set_scan_state(cursor_key, "")
+            elif resume:
+                saved = (db.get_scan_state(cursor_key) or "").strip()
+                next_page_id = saved or None
+                if next_page_id:
+                    console.print(f"[cyan]Tarama kaldığı sayfadan devam ediyor (cursor={next_page_id[:16]}...)[/cyan]")
+
+            saved_cursor = next_page_id or ""
             while len(queued_items) < limit and inspected_count < max_inspected:
                 page_items, next_cursor, _ = await rpc.get_library_page(
                     page_id=next_page_id,
@@ -370,12 +509,18 @@ async def run_scan(
                     source=config.scan.library_source,
                 )
                 if not page_items:
+                    saved_cursor = ""
+                    db.set_scan_state(cursor_key, saved_cursor)
                     break
 
-                for item in page_items:
+                broke_mid_page = False
+                for idx, item in enumerate(page_items):
                     inspected_count += 1
                     if not item.is_owned:
                         skipped_non_owned += 1
+                        continue
+                    if item.media_key in protected_keys:
+                        skipped_already_processed += 1
                         continue
 
                     in_album = item.dedup_key in albumed_dedup_keys
@@ -385,8 +530,17 @@ async def run_scan(
 
                     queued_items.append(item)
                     if len(queued_items) >= limit:
+                        if idx < len(page_items) - 1:
+                            broke_mid_page = True
                         break
 
+                if broke_mid_page:
+                    saved_cursor = next_page_id or ""
+                    db.set_scan_state(cursor_key, saved_cursor)
+                    break
+
+                saved_cursor = next_cursor or ""
+                db.set_scan_state(cursor_key, saved_cursor)
                 if not next_cursor or len(queued_items) >= limit:
                     break
                 next_page_id = next_cursor
@@ -420,6 +574,8 @@ async def run_scan(
                     async with sem:
                         if dest.exists() and dest.stat().st_size > 0:
                             ok = True
+                        elif context is None or page is None:
+                            ok = False
                         else:
                             sized_url = build_sized_thumbnail_url(
                                 item.thumbnail_url,
@@ -459,25 +615,30 @@ async def run_scan(
             db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
     burst_dups = sum(1 for _, is_rep in burst_assignments.values() if not is_rep)
-    summary = {
+    summary: dict[str, Any] = {
         "albums_synced": len(synced_albums),
+        "albums_delta_skipped": albums_delta_skipped,
         "albumed_dedup_keys": len(albumed_dedup_keys),
         "album_samples_cached": samples_cached,
         "inspected": inspected_count,
         "skipped_in_album": len(skipped_in_album_items),
         "skipped_non_owned": skipped_non_owned,
+        "skipped_already_processed": skipped_already_processed,
         "queued": len(queued_items),
         "thumbnails_cached": downloaded_count,
         "burst_duplicates": burst_dups,
+        "saved_cursor": saved_cursor,
     }
 
     table = Table(title="Faz 1 Tarama Özeti (RPC İndeksleyici)")
     table.add_column("Metrik", style="cyan")
     table.add_column("Değer", style="bold green", justify="right")
     table.add_row("Senkronize Edilen Albüm", str(summary["albums_synced"]))
+    table.add_row("Değişmediği İçin Atlanan Albüm (Delta)", str(summary["albums_delta_skipped"]))
     table.add_row("Albümlerdeki Benzersiz Fotoğraf (dedup_key)", str(summary["albumed_dedup_keys"]))
     table.add_row("Önbelleğe Alınan Albüm Örneği", str(summary["album_samples_cached"]))
     table.add_row("İncelenen Kütüphane Öğesi", str(summary["inspected"]))
+    table.add_row("Önceden İşlenmiş (Atlanan)", str(summary["skipped_already_processed"]))
     table.add_row("Albümde Olduğu İçin Atlanan", str(summary["skipped_in_album"]))
     table.add_row("Sahiplenilmemiş (Atlanan)", str(summary["skipped_non_owned"]))
     table.add_row("Analiz Kuyruğuna Alınan (pending)", str(summary["queued"]))
