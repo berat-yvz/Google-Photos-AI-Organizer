@@ -1,0 +1,487 @@
+"""Phase 1: Patchright persistent browser session & RPC library/album indexer."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import os
+import shutil
+import subprocess
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from patchright.async_api import BrowserContext, Page, async_playwright
+from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
+from rich.table import Table
+
+from src.config import AppConfig
+from src.contact_sheet import (
+    assign_burst_groups,
+    build_sized_thumbnail_url,
+    compute_dhash_hex,
+)
+from src.database import Database
+from src.gphotos_rpc import AuthenticationRequiredError, GPhotosRpcClient
+from src.models import RpcAlbum, RpcAlbumItem, RpcLibraryItem
+
+logger = logging.getLogger(__name__)
+console = Console()
+
+PHOTOS_HOME_URL = "https://photos.google.com/"
+DEFAULT_CDP_URL = "http://127.0.0.1:9222"
+
+
+def _find_chrome_executable() -> str | None:
+    """Locate a desktop Chrome executable on Windows/macOS/Linux for CDP fallback."""
+    candidates = [
+        shutil.which("chrome"),
+        shutil.which("google-chrome"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return str(candidate)
+    return None
+
+
+def _select_evenly_spaced(items: list[RpcAlbumItem], count: int) -> list[RpcAlbumItem]:
+    """Pick up to `count` evenly distributed items with thumbnail URLs."""
+    candidates = [item for item in items if item.thumb_url]
+    if len(candidates) <= count:
+        return candidates
+    if count <= 1:
+        return [candidates[0]]
+    step = (len(candidates) - 1) / (count - 1)
+    indices = sorted({round(i * step) for i in range(count)})
+    return [candidates[i] for i in indices]
+
+
+async def _download_via_context_or_page(
+    context: BrowserContext,
+    page: Page,
+    url: str,
+    dest_path: Path,
+) -> bool:
+    """Download an image using shared browser context cookies, falling back to in-page fetch."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        resp = await context.request.get(url, timeout=30_000)
+        if resp.ok:
+            body = await resp.body()
+            if body:
+                dest_path.write_bytes(body)
+                return True
+    except Exception as exc:
+        logger.debug("context.request.get failed for %s: %s", url, exc)
+
+    # Fallback: execute fetch inside the authenticated browser page
+    try:
+        b64_data = await page.evaluate(
+            """async (targetUrl) => {
+                const res = await fetch(targetUrl, { credentials: 'include' });
+                if (!res.ok) return null;
+                const buf = await res.arrayBuffer();
+                const bytes = new Uint8Array(buf);
+                let binary = '';
+                const chunk = 0x8000;
+                for (let i = 0; i < bytes.length; i += chunk) {
+                    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+                }
+                return btoa(binary);
+            }""",
+            url,
+        )
+        if b64_data:
+            dest_path.write_bytes(base64.b64decode(b64_data))
+            return True
+    except Exception as exc:
+        logger.warning("In-page thumbnail fetch failed for %s: %s", url, exc)
+
+    return False
+
+
+@asynccontextmanager
+async def open_browser_session(
+    config: AppConfig,
+    *,
+    force_headed: bool = False,
+    cdp_url: str | None = None,
+    launch_cdp_chrome: bool = False,
+) -> AsyncIterator[tuple[BrowserContext, Page]]:
+    """Open or attach to an authenticated Patchright Chrome session on photos.google.com."""
+    config.ensure_directories()
+    profile_dir = str(config.resolve_path(config.browser.profile_dir))
+    effective_cdp = cdp_url or config.browser.cdp_url
+    spawned_proc: subprocess.Popen[bytes] | None = None
+
+    async with async_playwright() as pw:
+        browser = None
+        context: BrowserContext | None = None
+        attached_cdp = False
+
+        try:
+            if effective_cdp or launch_cdp_chrome:
+                target_cdp = effective_cdp or DEFAULT_CDP_URL
+                try:
+                    browser = await pw.chromium.connect_over_cdp(target_cdp)
+                    attached_cdp = True
+                except Exception:
+                    if not launch_cdp_chrome:
+                        raise
+                    chrome_exe = _find_chrome_executable()
+                    if not chrome_exe:
+                        raise RuntimeError(
+                            "Google Chrome kurulumu bulunamadı; --cdp olmadan normal modda deneyin."
+                        )
+                    port = target_cdp.rsplit(":", 1)[-1].split("/")[0]
+                    spawned_proc = subprocess.Popen(
+                        [
+                            chrome_exe,
+                            f"--remote-debugging-port={port}",
+                            f"--user-data-dir={profile_dir}",
+                            "--no-first-run",
+                            PHOTOS_HOME_URL,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    for _ in range(25):
+                        await asyncio.sleep(0.5)
+                        try:
+                            browser = await pw.chromium.connect_over_cdp(target_cdp)
+                            attached_cdp = True
+                            break
+                        except Exception:
+                            continue
+                    if not attached_cdp or browser is None:
+                        raise RuntimeError(f"CDP Chrome bağlantısı kurulamadı: {target_cdp}")
+
+                if not browser.contexts:
+                    raise RuntimeError("CDP tarayıcısında açık bağlam bulunamadı.")
+                context = browser.contexts[0]
+                page = context.pages[0] if context.pages else await context.new_page()
+            else:
+                headless = False if force_headed else config.browser.headless
+                launch_kwargs: dict[str, Any] = {
+                    "user_data_dir": profile_dir,
+                    "headless": headless,
+                    "no_viewport": True,
+                }
+                if config.browser.channel and config.browser.channel != "chromium":
+                    launch_kwargs["channel"] = config.browser.channel
+
+                context = await pw.chromium.launch_persistent_context(**launch_kwargs)
+                page = context.pages[0] if context.pages else await context.new_page()
+
+            cur_url = page.url or ""
+            if not cur_url.startswith("https://photos.google.com") or "/about" in cur_url:
+                await page.goto(PHOTOS_HOME_URL, wait_until="domcontentloaded")
+                await asyncio.sleep(1.5)
+
+            yield context, page
+        finally:
+            if not attached_cdp and context is not None:
+                await context.close()
+            elif attached_cdp and spawned_proc is not None and spawned_proc.poll() is None:
+                spawned_proc.terminate()
+
+
+async def run_init_login(
+    config: AppConfig,
+    *,
+    cdp_mode: bool = False,
+    cdp_url: str | None = None,
+) -> None:
+    """Open visible Chrome so the user can sign in once and persist session cookies."""
+    console.print("[bold cyan]Google Fotoğraflar kalıcı tarayıcı oturumu başlatılıyor...[/bold cyan]")
+    async with open_browser_session(
+        config,
+        force_headed=True,
+        cdp_url=cdp_url or (DEFAULT_CDP_URL if cdp_mode else None),
+        launch_cdp_chrome=cdp_mode,
+    ) as (context, page):
+        rpc = GPhotosRpcClient(
+            page,
+            allow_writes=False,
+            allow_shared_writes=False,
+            timeout_ms=config.browser.rpc_timeout_ms,
+        )
+        try:
+            gdata = await rpc.extract_wiz_global_data(force_refresh=True)
+            console.print(
+                f"[bold green]Oturum zaten aktif![/bold green] Hesap: [yellow]{gdata.account or 'Bilinmiyor'}[/yellow]"
+            )
+            return
+        except AuthenticationRequiredError:
+            pass
+
+        console.print(
+            "\n[bold yellow]Lütfen açılan Chrome penceresinde Google hesabınıza giriş yapın.[/bold yellow]\n"
+            "Google Fotoğraflar ana akışı tamamen yüklendikten sonra burada [bold]Enter[/bold] tuşuna basın..."
+        )
+        await asyncio.to_thread(input)
+
+        # If Google opened Photos in a new tab after login or /about redirect, switch to it
+        for candidate in reversed(context.pages):
+            c_url = candidate.url or ""
+            if c_url.startswith("https://photos.google.com") and "/about" not in c_url:
+                page = candidate
+                rpc.page = page
+                break
+
+        cur_url = page.url or ""
+        if (
+            not cur_url.startswith("https://photos.google.com")
+            or "/about" in cur_url
+            or "accounts.google.com" in cur_url
+        ):
+            await page.goto(PHOTOS_HOME_URL, wait_until="domcontentloaded")
+            await asyncio.sleep(2.0)
+
+        try:
+            await page.wait_for_selector('script[data-id="_gd"]', state="attached", timeout=10_000)
+        except Exception:
+            pass
+
+        gdata = await rpc.extract_wiz_global_data(force_refresh=True)
+        console.print(
+            f"[bold green]Oturum başarıyla doğrulandı ve kaydedildi![/bold green] "
+            f"Hesap: [yellow]{gdata.account or 'Doğrulandı'}[/yellow]"
+        )
+
+
+async def _sync_existing_albums(
+    config: AppConfig,
+    db: Database,
+    rpc: GPhotosRpcClient,
+    context: BrowserContext,
+    page: Page,
+) -> tuple[list[RpcAlbum], int]:
+    """Fetch all albums and their item dedupKeys, plus download sample thumbnails for Phase 3."""
+    albums = await rpc.get_all_albums()
+    db.upsert_albums(albums)
+
+    samples_dir = config.resolve_path(config.paths.album_samples_dir)
+    sem = asyncio.Semaphore(config.browser.thumbnail_concurrency)
+    sample_tasks: list[tuple[str, str, str, Path]] = []
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TextColumn("{task.completed}/{task.total}"),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task("Mevcut albümler taranıyor...", total=len(albums))
+        for album in albums:
+            items = await rpc.get_all_album_items(album.album_media_key, auth_key=album.auth_key)
+            sample_items: list[RpcAlbumItem] = []
+            if not album.is_shared:
+                sample_items = _select_evenly_spaced(items, config.scan.album_sample_count)
+            sample_keys = {s.dedup_key for s in sample_items}
+            db.replace_album_photos(album.album_media_key, items, sample_dedup_keys=sample_keys)
+
+            for idx, sample in enumerate(sample_items, start=1):
+                if not sample.thumb_url:
+                    continue
+                sized_url = build_sized_thumbnail_url(
+                    sample.thumb_url,
+                    config.browser.thumbnail_size_param,
+                )
+                dest = samples_dir / f"{album.album_media_key}_{idx}.jpg"
+                sample_tasks.append((album.album_media_key, sample.dedup_key, sized_url, dest))
+
+            progress.advance(task_id)
+
+    samples_downloaded = 0
+    album_sample_paths: dict[str, dict[str, str]] = {}
+
+    async def _fetch_sample(album_key: str, dedup_key: str, url: str, dest: Path) -> None:
+        nonlocal samples_downloaded
+        async with sem:
+            if dest.exists() and dest.stat().st_size > 0:
+                album_sample_paths.setdefault(album_key, {})[dedup_key] = str(dest)
+                samples_downloaded += 1
+                return
+            ok = await _download_via_context_or_page(context, page, url, dest)
+            if ok:
+                album_sample_paths.setdefault(album_key, {})[dedup_key] = str(dest)
+                samples_downloaded += 1
+
+    if sample_tasks:
+        await asyncio.gather(*(_fetch_sample(*t) for t in sample_tasks))
+        for album_key, path_map in album_sample_paths.items():
+            db.update_album_sample_paths(album_key, path_map)
+
+    return albums, samples_downloaded
+
+
+async def run_scan(
+    config: AppConfig,
+    *,
+    limit: int = 200,
+    skip_in_albums: bool | None = None,
+    sync_albums: bool = True,
+) -> dict[str, int]:
+    """Index existing albums + scan up to `limit` target photos and cache resized thumbnails + dHash."""
+    config.ensure_directories()
+    effective_skip_in_albums = config.scan.skip_in_albums if skip_in_albums is None else skip_in_albums
+    thumbs_dir = config.resolve_path(config.paths.thumbnails_dir)
+
+    db_path = config.resolve_path(config.paths.db_path)
+    with Database(db_path) as db:
+        async with open_browser_session(config) as (context, page):
+            rpc = GPhotosRpcClient(
+                page,
+                allow_writes=False,  # Phase 1 is strictly read-only
+                allow_shared_writes=False,
+                timeout_ms=config.browser.rpc_timeout_ms,
+            )
+            gdata = await rpc.extract_wiz_global_data()
+            console.print(f"[cyan]Bağlı hesap:[/cyan] {gdata.account or 'Doğrulandı'}")
+
+            synced_albums: list[RpcAlbum] = []
+            samples_cached = 0
+            if sync_albums:
+                synced_albums, samples_cached = await _sync_existing_albums(
+                    config, db, rpc, context, page
+                )
+
+            albumed_dedup_keys = db.get_all_albumed_dedup_keys()
+            protected_keys = db.get_existing_protected_media_keys()
+
+            queued_items: list[RpcLibraryItem] = []
+            skipped_in_album_items: list[RpcLibraryItem] = []
+            inspected_count = 0
+            skipped_non_owned = 0
+            next_page_id: str | None = None
+            max_inspected = max(limit * 25, 10_000)
+
+            while len(queued_items) < limit and inspected_count < max_inspected:
+                page_items, next_cursor, _ = await rpc.get_library_page(
+                    page_id=next_page_id,
+                    page_size=config.scan.page_size,
+                    source=config.scan.library_source,
+                )
+                if not page_items:
+                    break
+
+                for item in page_items:
+                    inspected_count += 1
+                    if not item.is_owned:
+                        skipped_non_owned += 1
+                        continue
+
+                    in_album = item.dedup_key in albumed_dedup_keys
+                    if in_album and effective_skip_in_albums:
+                        skipped_in_album_items.append(item)
+                        continue
+
+                    queued_items.append(item)
+                    if len(queued_items) >= limit:
+                        break
+
+                if not next_cursor or len(queued_items) >= limit:
+                    break
+                next_page_id = next_cursor
+
+            if skipped_in_album_items:
+                override_map = {
+                    item.media_key: "skipped_in_album"
+                    for item in skipped_in_album_items
+                    if item.media_key not in protected_keys
+                }
+                db.upsert_photos_batch(
+                    skipped_in_album_items,
+                    albumed_dedup_keys=albumed_dedup_keys,
+                    status_override_map=override_map,
+                )
+
+            if queued_items:
+                db.upsert_photos_batch(
+                    queued_items,
+                    albumed_dedup_keys=albumed_dedup_keys,
+                )
+                media_infos = await rpc.get_batch_media_info([i.media_key for i in queued_items])
+                db.update_photo_metadata_batch(media_infos)
+
+                sem = asyncio.Semaphore(config.browser.thumbnail_concurrency)
+                downloaded_count = 0
+
+                async def _process_thumb(item: RpcLibraryItem) -> None:
+                    nonlocal downloaded_count
+                    dest = thumbs_dir / f"{item.media_key}.jpg"
+                    async with sem:
+                        if dest.exists() and dest.stat().st_size > 0:
+                            ok = True
+                        else:
+                            sized_url = build_sized_thumbnail_url(
+                                item.thumbnail_url,
+                                config.browser.thumbnail_size_param,
+                            )
+                            ok = await _download_via_context_or_page(context, page, sized_url, dest)
+                    if ok:
+                        try:
+                            phash = compute_dhash_hex(dest)
+                            db.update_photo_thumb_and_hash(item.media_key, str(dest), phash)
+                            downloaded_count += 1
+                        except Exception as exc:
+                            db.update_photo_thumb_and_hash(
+                                item.media_key,
+                                str(dest),
+                                None,
+                                error_message=f"dhash error: {exc}",
+                            )
+                    else:
+                        db.update_photo_thumb_and_hash(
+                            item.media_key,
+                            None,
+                            None,
+                            error_message="Thumbnail download failed",
+                        )
+
+                await asyncio.gather(*(_process_thumb(item) for item in queued_items))
+            else:
+                downloaded_count = 0
+
+            pending_hashes = db.get_photos_with_phash_pending()
+            burst_assignments = assign_burst_groups(
+                pending_hashes,
+                max_distance=config.scan.burst_hamming_threshold,
+            )
+            db.update_burst_groups(burst_assignments)
+            db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+    burst_dups = sum(1 for _, is_rep in burst_assignments.values() if not is_rep)
+    summary = {
+        "albums_synced": len(synced_albums),
+        "albumed_dedup_keys": len(albumed_dedup_keys),
+        "album_samples_cached": samples_cached,
+        "inspected": inspected_count,
+        "skipped_in_album": len(skipped_in_album_items),
+        "skipped_non_owned": skipped_non_owned,
+        "queued": len(queued_items),
+        "thumbnails_cached": downloaded_count,
+        "burst_duplicates": burst_dups,
+    }
+
+    table = Table(title="Faz 1 Tarama Özeti (RPC İndeksleyici)")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="bold green", justify="right")
+    table.add_row("Senkronize Edilen Albüm", str(summary["albums_synced"]))
+    table.add_row("Albümlerdeki Benzersiz Fotoğraf (dedup_key)", str(summary["albumed_dedup_keys"]))
+    table.add_row("Önbelleğe Alınan Albüm Örneği", str(summary["album_samples_cached"]))
+    table.add_row("İncelenen Kütüphane Öğesi", str(summary["inspected"]))
+    table.add_row("Albümde Olduğu İçin Atlanan", str(summary["skipped_in_album"]))
+    table.add_row("Sahiplenilmemiş (Atlanan)", str(summary["skipped_non_owned"]))
+    table.add_row("Analiz Kuyruğuna Alınan (pending)", str(summary["queued"]))
+    table.add_row("İndirilen/Önbellekli Thumbnail (=w384-h384-c)", str(summary["thumbnails_cached"]))
+    table.add_row("Tespit Edilen Seri Çekim (Burst) Kopyası", str(summary["burst_duplicates"]))
+    console.print(table)
+    return summary

@@ -1,0 +1,14 @@
+patchright>=1.64.0
+google-genai>=1.0.0
+pydantic>=2.9.0
+pillow>=10.4.0
+imagehash>=4.3.1
+numpy>=2.0.0
+scikit-learn>=1.5.0
+typer>=0.12.5
+rich>=13.9.0
+pyyaml>=6.0.2
+tenacity>=9.0.0
+python-dotenv>=1.0.1
+pytest>=8.3.0
+pytest-asyncio>=0.24.0

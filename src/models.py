@@ -1,0 +1,147 @@
+"""Typed domain, RPC, Vision LLM, and Action Plan models."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+NoiseType = Literal["none", "screenshot", "receipt_doc", "slide_board", "blurry"]
+ActionType = Literal[
+    "add_to_existing",
+    "create_and_add",
+    "noise_album",
+    "unassigned_review",
+    "skip",
+]
+PhotoStatus = Literal[
+    "pending",
+    "skipped_in_album",
+    "analyzed",
+    "planned",
+    "organized",
+    "skipped",
+    "error",
+]
+
+
+class WizGlobalData(BaseModel):
+    """Live Google Photos page tokens extracted from window.WIZ_global_data."""
+
+    at: str
+    f_sid: str
+    bl: str
+    path: str = "/_/PhotosUi/"
+    account: str = ""
+    rapt: str | None = None
+
+
+class RpcAlbum(BaseModel):
+    """Album entry parsed from Z5xsfc."""
+
+    album_media_key: str
+    title: str
+    item_count: int = 0
+    is_shared: bool = False
+    cover_thumb_url: str | None = None
+    owner_actor_id: str | None = None
+    auth_key: str | None = None
+
+    @property
+    def url(self) -> str:
+        return f"https://photos.google.com/album/{self.album_media_key}"
+
+
+class RpcAlbumItem(BaseModel):
+    """Album-scoped item parsed from snAcKc."""
+
+    album_item_media_key: str
+    dedup_key: str
+    thumb_url: str | None = None
+
+
+class RpcLibraryItem(BaseModel):
+    """Library timeline item parsed from lcxiM."""
+
+    media_key: str
+    dedup_key: str
+    thumbnail_url: str
+    res_width: int | None = None
+    res_height: int | None = None
+    timestamp: int | None = None
+    creation_timestamp: int | None = None
+    timezone_offset: int | None = None
+    is_archived: bool = False
+    is_favorite: bool = False
+    is_owned: bool = True
+    video_duration: int | None = None
+    description_short: str | None = None
+    is_live_photo: bool = False
+    location_name: str | None = None
+    location_coords: list[float] | None = None
+
+    @property
+    def url(self) -> str:
+        return f"https://photos.google.com/photo/{self.media_key}"
+
+
+class RpcBulkMediaInfo(BaseModel):
+    """Extended item info parsed from EWgK9e."""
+
+    media_key: str
+    file_name: str | None = None
+    description_full: str | None = None
+    size_bytes: int | None = None
+
+
+class GridCellAnalysis(BaseModel):
+    """Single cell classification returned by Gemini Vision."""
+
+    cell: str = Field(description="Grid cell label such as A1..C3, or SINGLE")
+    visual_summary: str = Field(description="5-12 word factual visual description before classifying")
+    theme: str = Field(description="Broad thematic context, e.g. Doğa & Kamp, Seyahat, Sosyal, Hobi, Akademik")
+    tags: list[str] = Field(default_factory=list)
+    suggested_album: str = Field(description="Natural Turkish thematic umbrella album title (NO dates/years/months)")
+    matched_existing_album: str | None = None
+    is_noise: bool = False
+    noise_type: NoiseType = "none"
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class ContactSheetResponse(BaseModel):
+    """Structured batch output for a 3x3 contact sheet."""
+
+    grid_evaluations: list[GridCellAnalysis]
+
+
+class PlanActionItem(BaseModel):
+    """Planned assignment for one media item."""
+
+    media_key: str
+    dedup_key: str
+    action_type: ActionType
+    target_album_title: str | None = None
+    target_album_key: str | None = None
+    similarity_score: float | None = None
+    reason: str | None = None
+
+
+class UnassignedClusterSummary(BaseModel):
+    """Small cluster below merge_min_similarity reported for human review."""
+
+    cluster_id: str
+    suggested_title: str
+    photo_count: int
+    best_candidate_album: str | None = None
+    best_similarity: float = 0.0
+    media_keys: list[str] = Field(default_factory=list)
+
+
+class PlanDocument(BaseModel):
+    """Serialized plan.json schema produced by Phase 3 and consumed by Phase 4."""
+
+    plan_run_id: str
+    generated_at: str
+    total_photos: int
+    actions: list[PlanActionItem] = Field(default_factory=list)
+    unassigned_review: list[UnassignedClusterSummary] = Field(default_factory=list)

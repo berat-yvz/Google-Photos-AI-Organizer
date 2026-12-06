@@ -1,0 +1,43 @@
+browser:
+  profile_dir: "data/.browser_profile"
+  channel: "chrome"
+  headless: false
+  cdp_url: null
+  rpc_timeout_ms: 60000
+  thumbnail_concurrency: 8
+  thumbnail_size_param: "w384-h384-c"
+
+scan:
+  library_source: "library"
+  page_size: 500
+  skip_in_albums: true
+  album_sample_count: 5
+  burst_hamming_threshold: 5
+
+albums:
+  allow_shared_album_writes: false
+  album_item_limit: 20000
+  write_batch_size: 250
+
+vision:
+  model: "gemini-2.5-flash"
+  embedding_model: "gemini-embedding-001"
+  mode: "contact_sheet"
+  grid_rows: 3
+  grid_cols: 3
+  low_confidence_threshold: 0.65
+  skip_in_albums: true
+  noise_policy: "separate_albums"
+
+clustering:
+  min_album_size: 35
+  existing_album_min_similarity: 0.76
+  merge_min_similarity: 0.68
+
+paths:
+  db_path: "data/organizer.db"
+  thumbnails_dir: "data/.cache/thumbnails"
+  album_samples_dir: "data/.cache/album_samples"
+  contact_sheets_dir: "data/.cache/contact_sheets"
+  plan_path: "data/plan.json"
+  logs_dir: "data/logs"
