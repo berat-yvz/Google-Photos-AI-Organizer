@@ -1,5 +1,11 @@
 # Google Photos AI Organizer
 
+[![Offline CI Tests](https://github.com/berat-yvz/Google-Photos-AI-Organizer/actions/workflows/ci.yml/badge.svg)](https://github.com/berat-yvz/Google-Photos-AI-Organizer/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+**Dil / Language:** Türkçe | [English](README.en.md)
+
 Google Photos Library API'nin mevcut kütüphanelere erişim kısıtlamalarını (31 Mart 2025 sonrası `photoslibrary.readonly` kapsamının kaldırılması) aşarak, Google Fotoğraflar kütüphanenizi **tarih/zaman odaklı değil, tamamen tematik ve kapsamlı çatı albümler** halinde düzenleyen modüler, kaldığı yerden devam edebilir (resumable), **%100 yerel-öncelikli ve ücretsiz katman dostu** Python otomasyon sistemi.
 
 Sistem; **Patchright** (anti-bot sızıntısız kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili **`batchexecute` RPC** protokolü, yerel **SQLite WAL** durum yönetimi, **çoklu-model ücretsiz kota yönlendiricisi (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Küme Tutarlılık Kilidi** ve **Etkileşimli Önizleme 2.0** katmanlarını birleştirir.
