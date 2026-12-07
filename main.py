@@ -400,6 +400,7 @@ def status(
     with Database(config.resolve_path(config.paths.db_path)) as db:
         db.recompute_album_eligibility(
             exclude_dated=config.albums.exclude_dated_existing_albums,
+            exclude_catchall=config.albums.exclude_catchall_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
             exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,

@@ -31,11 +31,17 @@ from src.models import (
     UnassignedClusterSummary,
 )
 from src.preview_report import generate_plan_preview_html
-from src.safety import strip_date_tokens, validate_thematic_album_title
+from src.safety import (
+    GENERIC_SUGGESTED_TITLES_SET,
+    is_catchall_album_title,
+    strip_date_tokens,
+    validate_thematic_album_title,
+)
 from src.vision_analyzer import (
     DailyQuotaExhaustedError,
     _is_retryable_api_error,
     _is_schema_unsupported_error,
+    _row_get,
     extract_json_object,
     extract_raw_retry_delay_seconds,
     extract_retry_delay_seconds,
@@ -294,25 +300,51 @@ def apply_session_smoothing(
     return updated, smoothed_keys
 
 
-def _build_photo_semantic_text(row: Any) -> str:
+def _build_photo_semantic_text(row: Any, *, people_labels: list[str] | None = None) -> str:
     tags: list[str] = []
     try:
-        tags = json.loads(row["tags_json"] or "[]")
+        tags = json.loads(_row_get(row, "tags_json") or "[]")
     except Exception:
         tags = []
 
-    theme = strip_date_tokens(str(row["theme"] or ""))
-    suggested = strip_date_tokens(str(row["suggested_album"] or ""))
-    summary = strip_date_tokens(str(row["visual_summary"] or ""))
-    location = strip_date_tokens(str(row["location_name"] or ""))
+    theme = strip_date_tokens(str(_row_get(row, "theme") or ""))
+    suggested = strip_date_tokens(str(_row_get(row, "suggested_album") or ""))
+    summary = strip_date_tokens(str(_row_get(row, "visual_summary") or ""))
+    location = strip_date_tokens(str(_row_get(row, "location_name") or ""))
+    activity = strip_date_tokens(str(_row_get(row, "activity_label") or ""))
+    primary_domain = str(_row_get(row, "primary_domain") or "").strip()
+    social_context = str(_row_get(row, "social_context") or "").strip()
+    mobility_state = str(_row_get(row, "mobility_state") or "").strip()
+    geo_city = strip_date_tokens(str(_row_get(row, "geo_city") or ""))
+    geo_country = strip_date_tokens(str(_row_get(row, "geo_country_name") or ""))
     clean_tags = [strip_date_tokens(str(t)) for t in tags if strip_date_tokens(str(t))]
 
+    loc_part = ""
+    if mobility_state in {"domestic_trip", "international_trip"} and geo_city:
+        loc_part = f"Gezi: {geo_city} {geo_country}".strip()
+        if location and location.casefold() != geo_city.casefold():
+            loc_part += f" ({location})"
+    elif location and not (
+        mobility_state == "home_base" and geo_city and location.casefold() == geo_city.casefold()
+    ):
+        loc_part = f"Mekan: {location}"
+
+    include_suggested = bool(
+        suggested
+        and suggested.casefold() not in GENERIC_SUGGESTED_TITLES_SET
+        and not is_catchall_album_title(suggested)
+    )
+
     parts = [
-        f"Tema: {theme}" if theme else "",
-        f"Öneri: {suggested}" if suggested else "",
         f"Özet: {summary}" if summary else "",
+        f"Aktivite: {activity}" if activity else "",
+        f"Alan: {primary_domain}" if primary_domain and primary_domain != "other" else "",
+        f"Sosyal: {social_context}" if social_context and social_context != "none" else "",
         f"Etiketler: {', '.join(clean_tags)}" if clean_tags else "",
-        f"Mekan: {location}" if location else "",
+        loc_part,
+        f"Kişiler: {', '.join(people_labels)}" if people_labels else "",
+        f"Tema: {theme}" if theme else "",
+        f"Öneri: {suggested}" if include_suggested else "",
     ]
     text = " | ".join(p for p in parts if p)
     return text or "Genel Fotoğraf"
@@ -372,6 +404,13 @@ class GeminiPlannerService:
 
         max_attempts = max(self.config.vision.max_retries, 6)
 
+        embed_kwargs: dict[str, Any] = {}
+        if not self.config.vision.embedding_model.startswith("gemini-embedding-2"):
+            embed_kwargs["task_type"] = "CLUSTERING"
+        if self.config.vision.embedding_output_dim is not None:
+            embed_kwargs["output_dimensionality"] = self.config.vision.embedding_output_dim
+        embed_cfg = types.EmbedContentConfig(**embed_kwargs)
+
         def _embed_chunk(chunk: list[str]) -> list[np.ndarray]:
             last_exc: Exception | None = None
             for attempt in range(max_attempts):
@@ -379,7 +418,7 @@ class GeminiPlannerService:
                     resp = self.client.models.embed_content(
                         model=self.config.vision.embedding_model,
                         contents=chunk,
-                        config=types.EmbedContentConfig(task_type="CLUSTERING"),
+                        config=embed_cfg,
                     )
                     if self.config.vision.request_delay_sec > 0:
                         time.sleep(self.config.vision.request_delay_sec)
@@ -782,6 +821,7 @@ def run_plan(
     with Database(db_path) as db:
         db.recompute_album_eligibility(
             exclude_dated=config.albums.exclude_dated_existing_albums,
+            exclude_catchall=config.albums.exclude_catchall_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
             exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
@@ -953,13 +993,27 @@ def run_plan(
                 non_noise_rows.append(row)
 
         # --- Embed non-noise photos missing cached embedding_blob ---
+        people_map = db.get_people_map_for_dedup_keys(
+            [str(r["dedup_key"]) for r in non_noise_rows],
+            send_names=config.privacy.send_person_names_to_llm,
+        )
         photo_vectors: dict[str, np.ndarray] = {}
         photos_needing_embed: list[tuple[str, str]] = []
         for row in non_noise_rows:
             if row["embedding_blob"]:
                 photo_vectors[row["media_key"]] = normalize_vector(unpack_vector(row["embedding_blob"]))
             else:
-                photos_needing_embed.append((row["media_key"], _build_photo_semantic_text(row)))
+                p_labels = [
+                    str(e["label"])
+                    for e in people_map.get(str(_row_get(row, "dedup_key") or ""), [])
+                    if e.get("label")
+                ]
+                photos_needing_embed.append(
+                    (
+                        row["media_key"],
+                        _build_photo_semantic_text(row, people_labels=p_labels),
+                    )
+                )
 
         if photos_needing_embed:
             if only_cached_embeddings:

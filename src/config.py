@@ -45,6 +45,7 @@ class ScanConfig(BaseModel):
 class AlbumsConfig(BaseModel):
     allow_shared_album_writes: bool = False
     exclude_dated_existing_albums: bool = True
+    exclude_catchall_existing_albums: bool = True
     allowlist_existing_albums: list[str] = Field(default_factory=list)
     blocklist_existing_albums: list[str] = Field(default_factory=list)
     exclude_narrow_event_albums: bool = True
@@ -62,6 +63,7 @@ class VisionConfig(BaseModel):
     fallback_model: str | None = "gemma-4-31b-it"
     text_model: str | None = "gemma-4-31b-it"
     embedding_model: str = "gemini-embedding-001"
+    embedding_output_dim: int | None = Field(default=None, ge=128, le=3072)
     mode: Literal["contact_sheet", "multi_image"] = "contact_sheet"
     grid_rows: int = Field(default=3, ge=1, le=6)
     grid_cols: int = Field(default=3, ge=1, le=6)

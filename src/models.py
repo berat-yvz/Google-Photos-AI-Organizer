@@ -31,6 +31,31 @@ PhotoStatus = Literal[
     "skipped",
     "error",
 ]
+PrimaryDomain = Literal[
+    "travel",
+    "nature",
+    "campus_work",
+    "social_family",
+    "celebration",
+    "food_cafe",
+    "pet_wildlife",
+    "hobby_tech",
+    "architecture_art",
+    "home_daily",
+    "portrait_selfie",
+    "utility_noise",
+    "other",
+]
+SocialContext = Literal[
+    "none",
+    "selfie",
+    "solo_portrait",
+    "couple",
+    "friends_group",
+    "family_gathering",
+    "ceremony_crowd",
+    "pet",
+]
 
 
 class WizGlobalData(BaseModel):
@@ -127,9 +152,21 @@ class GridCellAnalysis(BaseModel):
 
     cell: str = Field(description="Grid cell label such as A1..C3, or SINGLE")
     visual_summary: str = Field(description="5-12 word factual visual description before classifying")
-    theme: str = Field(description="Broad thematic context, e.g. Doğa & Kamp, Seyahat, Sosyal, Hobi, Akademik")
+    primary_domain: PrimaryDomain = Field(
+        default="other",
+        description="Canonical primary domain category for this specific cell",
+    )
+    social_context: SocialContext = Field(
+        default="none",
+        description="Social/people composition observed in this cell",
+    )
+    activity_label: str = Field(
+        default="",
+        description="Concrete 2-4 word activity or subject without dates",
+    )
+    theme: str = Field(description="Broad thematic context without dates or generic catch-all names")
     tags: list[str] = Field(default_factory=list)
-    suggested_album: str = Field(description="Natural Turkish thematic umbrella album title (NO dates/years/months)")
+    suggested_album: str = Field(description="Natural thematic album title (NO dates/years/months)")
     matched_existing_album: str = Field(
         default="",
         description="Exact title from existing albums catalog if strongly matching, else empty string",

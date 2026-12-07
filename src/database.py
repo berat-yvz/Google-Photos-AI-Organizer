@@ -107,6 +107,9 @@ CREATE INDEX IF NOT EXISTS idx_photos_burst_group ON photos(burst_group_id);
 CREATE TABLE IF NOT EXISTS vision_analyses (
     media_key TEXT PRIMARY KEY REFERENCES photos(media_key),
     visual_summary TEXT NOT NULL,
+    primary_domain TEXT NOT NULL DEFAULT 'other',
+    social_context TEXT NOT NULL DEFAULT 'none',
+    activity_label TEXT NOT NULL DEFAULT '',
     theme TEXT NOT NULL,
     tags_json TEXT NOT NULL,
     suggested_album TEXT NOT NULL,
@@ -240,6 +243,23 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at_ms);"
         )
 
+        vision_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(vision_analyses)").fetchall()
+        }
+        if "primary_domain" not in vision_cols:
+            self.conn.execute(
+                "ALTER TABLE vision_analyses ADD COLUMN primary_domain TEXT NOT NULL DEFAULT 'other'"
+            )
+        if "social_context" not in vision_cols:
+            self.conn.execute(
+                "ALTER TABLE vision_analyses ADD COLUMN social_context TEXT NOT NULL DEFAULT 'none'"
+            )
+        if "activity_label" not in vision_cols:
+            self.conn.execute(
+                "ALTER TABLE vision_analyses ADD COLUMN activity_label TEXT NOT NULL DEFAULT ''"
+            )
+
     def close(self) -> None:
         self.conn.close()
 
@@ -254,6 +274,7 @@ class Database:
         albums: Iterable[RpcAlbum],
         *,
         exclude_dated: bool = True,
+        exclude_catchall: bool = True,
         allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
         blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
         exclude_narrow_event_albums: bool = False,
@@ -278,6 +299,7 @@ class Database:
                 if is_existing_album_eligible(
                     a.title,
                     exclude_dated=exclude_dated,
+                    exclude_catchall=exclude_catchall,
                     allowlist=allowlist,
                     blocklist=blocklist,
                     source=existing_sources.get(a.album_media_key, "existing"),
@@ -345,6 +367,7 @@ class Database:
         self,
         *,
         exclude_dated: bool = True,
+        exclude_catchall: bool = True,
         allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
         blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
         exclude_narrow_event_albums: bool = False,
@@ -367,6 +390,7 @@ class Database:
             eligible = is_existing_album_eligible(
                 str(row["title"]),
                 exclude_dated=exclude_dated,
+                exclude_catchall=exclude_catchall,
                 allowlist=allowlist,
                 blocklist=blocklist,
                 source=str(row["source"] or "existing"),
@@ -1223,6 +1247,9 @@ class Database:
             (
                 r["media_key"],
                 r["visual_summary"],
+                r.get("primary_domain") or "other",
+                r.get("social_context") or "none",
+                r.get("activity_label") or "",
                 r["theme"],
                 json.dumps(r["tags"], ensure_ascii=False),
                 r["suggested_album"],
@@ -1239,13 +1266,17 @@ class Database:
             self.conn.executemany(
                 """
                 INSERT INTO vision_analyses (
-                    media_key, visual_summary, theme, tags_json, suggested_album,
+                    media_key, visual_summary, primary_domain, social_context, activity_label,
+                    theme, tags_json, suggested_album,
                     matched_existing_album, is_noise, noise_type, confidence, model_used,
                     analyzed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(media_key) DO UPDATE SET
                     visual_summary = excluded.visual_summary,
+                    primary_domain = excluded.primary_domain,
+                    social_context = excluded.social_context,
+                    activity_label = excluded.activity_label,
                     theme = excluded.theme,
                     tags_json = excluded.tags_json,
                     suggested_album = excluded.suggested_album,
@@ -1277,6 +1308,9 @@ class Database:
             f"""
             SELECT p.media_key AS follower_key,
                    va.visual_summary,
+                   va.primary_domain,
+                   va.social_context,
+                   va.activity_label,
                    va.theme,
                    va.tags_json,
                    va.suggested_album,
@@ -1304,6 +1338,9 @@ class Database:
             (
                 r["follower_key"],
                 r["visual_summary"],
+                r["primary_domain"],
+                r["social_context"],
+                r["activity_label"],
                 r["theme"],
                 r["tags_json"],
                 r["suggested_album"],
@@ -1320,11 +1357,12 @@ class Database:
             self.conn.executemany(
                 """
                 INSERT OR REPLACE INTO vision_analyses (
-                    media_key, visual_summary, theme, tags_json, suggested_album,
+                    media_key, visual_summary, primary_domain, social_context, activity_label,
+                    theme, tags_json, suggested_album,
                     matched_existing_album, is_noise, noise_type, confidence, model_used,
                     analyzed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
                 insert_rows,
             )
@@ -1616,6 +1654,9 @@ class Database:
                    p.file_name,
                    p.status,
                    va.visual_summary,
+                   va.primary_domain,
+                   va.social_context,
+                   va.activity_label,
                    va.theme,
                    va.tags_json,
                    va.suggested_album,

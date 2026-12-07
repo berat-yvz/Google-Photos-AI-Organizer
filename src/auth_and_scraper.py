@@ -451,6 +451,7 @@ async def _sync_existing_albums(
     db.upsert_albums(
         albums,
         exclude_dated=config.albums.exclude_dated_existing_albums,
+        exclude_catchall=config.albums.exclude_catchall_existing_albums,
         allowlist=config.albums.allowlist_existing_albums,
         blocklist=config.albums.blocklist_existing_albums,
         exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
@@ -477,6 +478,7 @@ async def _sync_existing_albums(
             eligible = is_existing_album_eligible(
                 album.title,
                 exclude_dated=config.albums.exclude_dated_existing_albums,
+                exclude_catchall=config.albums.exclude_catchall_existing_albums,
                 allowlist=config.albums.allowlist_existing_albums,
                 blocklist=config.albums.blocklist_existing_albums,
                 source="existing",
@@ -561,6 +563,7 @@ async def _sync_existing_albums(
     if backfilled > 0:
         db.recompute_album_eligibility(
             exclude_dated=config.albums.exclude_dated_existing_albums,
+            exclude_catchall=config.albums.exclude_catchall_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
             exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,

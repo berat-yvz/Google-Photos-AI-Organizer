@@ -27,6 +27,7 @@ from src.contact_sheet import (
     compute_ui_flatness_ratio,
 )
 from src.database import Database
+from src.metadata_utils import format_people_hint
 from src.models import (
     AlbumEnrichmentBatchResponse,
     ContactSheetResponse,
@@ -77,21 +78,19 @@ def extract_json_object(raw_text: str) -> str:
         return txt[arr_start : arr_end + 1]
     return txt
 
-_VISION_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Kütüphane Düzenleyicisisin. Görevin görselleri analiz ederek zamana değil, YALNIZCA TEMATİK ve KAPSAMLI ÇATI BAĞLAMLARA göre sınıflandırmaktır.
+_VISION_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Kütüphane Düzenleyicisisin. Görevin her bir fotoğrafı zamana değil, YALNIZCA KENDİ GÖRSEL İÇERİĞİNE ve BAĞLAMINA göre nesnel olarak sınıflandırmaktır.
 
 KESİN KURALLAR:
-1. TARİH/ZAMAN ALBÜMÜ YASAK: Albüm başlıklarında veya temalarda ASLA ay adı (Ocak..Aralık, Jan..Dec), yıl (2024, 2026 vb.), gün/tarih (14 Mayıs, 2025-07) veya dönemsel tarih etiketi (Yaz 2024, Geçen Yıl) kullanma!
-2. KAPSAMLI ÇATI ALBÜMLER: Mikro (çok dar) başlıklar yerine sürdürülebilir, doğal Türkçe çatı albüm isimleri üret. Örnekler:
-   - "Üniversite ve Kampüs Hayatı"
-   - "Doğa Yürüyüşleri ve Kamp"
-   - "Mimari ve Şehir Keşifleri"
-   - "Sosyal Çevre ve Buluşmalar"
-   - "Mutfak ve Yemek Kültürü"
-   - "Evcil Hayvanlar"
-   - "Hobiler ve Projeler"
-   - "Seyahat ve Geziler"
-3. MEVCUT ALBÜMLERE ÖNCELİK: Sana verilen Mevcut Albümler listesinden biri görselin konusuyla ve mekanıyla güçlü biçimde örtüşüyorsa, `matched_existing_album` alanına o albümün TAM adını yaz; örtüşmüyorsa `matched_existing_album` alanını boş string (`""`) bırak.
-4. GÜRÜLTÜ FİLTRESİ (`is_noise`):
+1. TARİH/ZAMAN ALBÜMÜ YASAK: Albüm başlıklarında, temalarda veya aktivite etiketlerinde ASLA ay adı (Ocak..Aralık, Jan..Dec), yıl (2024, 2026 vb.), gün/tarih (14 Mayıs, 2025-07) veya dönemsel tarih etiketi (Yaz 2024, Geçen Yıl) kullanma!
+2. HÜCRE İZOLASYONU (SIZINTI YASAĞI): Contact-sheet içindeki her hücreyi (`A1..C3`) SADECE kendi piksellerine ve kendi satırındaki ipucuna göre değerlendir. Komşu hücrelerin mekanını, okulunu, şehrini veya temasını birbirine karıştırıp hibrit başlık üretme!
+3. YAPISAL TAKSONOMİ ÖNCELİĞİ: Her hücre için ÖNCE nesnel alanları doldur:
+   - `visual_summary`: 5-12 kelimelik somut görsel betimleme.
+   - `primary_domain`: `travel | nature | campus_work | social_family | celebration | food_cafe | pet_wildlife | hobby_tech | architecture_art | home_daily | portrait_selfie | utility_noise | other` değerlerinden en uygun olanı.
+   - `social_context`: `none | selfie | solo_portrait | couple | friends_group | family_gathering | ceremony_crowd | pet`.
+   - `activity_label`: Tarihsiz, somut 2-4 kelimelik etkinlik/konu (ör. "botanik bahçesi yürüyüşü", "elektronik devre lehimleme", "akşam yemeği buluşması").
+   - Ardından doğal, özgül Türkçe çatı albüm başlığı (`suggested_album`) üret; "Genel Anılar", "Karışık", "Arşiv", "Seyahat ve Geziler", "Hobiler ve Projeler" gibi aşırı genel torba başlıklar üretmekten kaçın.
+4. MEVCUT ALBÜMLERE ÖNCELİK: Sana verilen Mevcut Albümler listesinden biri görselin konusuyla ve mekanıyla güçlü biçimde örtüşüyorsa, `matched_existing_album` alanına o albümün TAM adını yaz; örtüşmüyorsa `matched_existing_album` alanını boş string (`""`) bırak.
+5. GÜRÜLTÜ FİLTRESİ (`is_noise`):
    - `screenshot`: Telefon/bilgisayar ekran görüntüleri, uygulama arayüzleri, sohbet ekranları, sosyal medya ekran yakalamaları.
    - `receipt_doc`: Fişler, faturalar, belgeler, kimlikler, formlar, evrak taramaları.
    - `slide_board`: Ders/sunum slaytları, beyaz/kara tahta notları, projeksiyon ekranı çekimleri.
@@ -99,23 +98,21 @@ KESİN KURALLAR:
    - `product_label`: Ürün kutusu, ilaç/vitamin şişesi, içindekiler tablosu, barkod, fiyat etiketi, alışveriş referansı çekimleri.
    - `meme_graphic`: İnternetten indirilmiş karikatür/meme, afiş, duvar kağıdı, QR kod, dijital çıkartma veya hazır grafik görselleri.
    - Normal anı/etkinlik/mekan fotoğrafları için `is_noise: false`, `noise_type: "none"` döndür.
-5. DOĞRULUK PROTOKOLÜ: Contact-sheet görselinde satır satır (`A1, A2, A3...`) ilerle. Her hücre için ÖNCE `visual_summary` (5-12 kelimelik nesnel görsel betimleme) yaz, ardından `theme`, `suggested_album` ve `confidence` üret. EMPTY etiketli boş hücreleri yanıtlama."""
+6. DOĞRULUK PROTOKOLÜ: Contact-sheet görselinde satır satır (`A1, A2, A3...`) ilerle. EMPTY etiketli boş hücreleri yanıtlama."""
 
-_VISION_SYSTEM_INSTRUCTION_EN = """You are a Google Photos Library Organizer. Your task is to classify images strictly by THEMATIC and INCLUSIVE UMBRELLA CONTEXTS, never by date or time.
+_VISION_SYSTEM_INSTRUCTION_EN = """You are a Google Photos Library Organizer. Your task is to classify each image objectively by its own visual content and context, never by date or time.
 
 STRICT RULES:
-1. NO DATE/TIME ALBUMS: NEVER use month names (January..December, Ocak..Aralik), years (2024, 2026, etc.), dates (14 May, 2025-07), or seasonal/single-event labels (Summer 2024, Last Year, Campus Day, Weekend Trip) in album titles or themes!
-2. INCLUSIVE UMBRELLA ALBUMS: Generate sustainable, natural English umbrella album titles instead of narrow micro-titles. Examples:
-   - "University and Campus Life"
-   - "Nature Hikes and Camping"
-   - "Architecture and City Walks"
-   - "Friends and Social Gatherings"
-   - "Cooking and Food Culture"
-   - "Pets and Animals"
-   - "Hobbies and Projects"
-   - "Travel and Sightseeing"
-3. PRIORITIZE EXISTING ALBUMS: If one of the provided Existing Albums strongly matches the photo's subject and location, write its EXACT title in `matched_existing_album`; otherwise leave `matched_existing_album` as an empty string (`""`).
-4. NOISE FILTER (`is_noise`):
+1. NO DATE/TIME ALBUMS: NEVER use month names (January..December, Ocak..Aralik), years (2024, 2026, etc.), dates (14 May, 2025-07), or seasonal/single-event labels (Summer 2024, Last Year, Campus Day, Weekend Trip) in album titles, themes, or activity labels!
+2. CELL ISOLATION (NO BLEEDING): Evaluate each contact-sheet cell (`A1..C3`) strictly from its own pixels and its own coordinate hint. NEVER blend adjacent cells' locations, venues, or themes into a hybrid title!
+3. STRUCTURED TAXONOMY FIRST: For each cell, FIRST populate objective fields:
+   - `visual_summary`: 5-12 word factual visual description.
+   - `primary_domain`: best match among `travel | nature | campus_work | social_family | celebration | food_cafe | pet_wildlife | hobby_tech | architecture_art | home_daily | portrait_selfie | utility_noise | other`.
+   - `social_context`: `none | selfie | solo_portrait | couple | friends_group | family_gathering | ceremony_crowd | pet`.
+   - `activity_label`: concise 2-4 word concrete activity/subject without dates.
+   - Then produce a specific, natural English umbrella album title (`suggested_album`); avoid vague catch-all titles like "General Memories", "Travel and Sightseeing", "Hobbies and Projects", or "Archive".
+4. PRIORITIZE EXISTING ALBUMS: If one of the provided Existing Albums strongly matches the photo's subject and location, write its EXACT title in `matched_existing_album`; otherwise leave `matched_existing_album` as an empty string (`""`).
+5. NOISE FILTER (`is_noise`):
    - `screenshot`: Phone/desktop screenshots, app UIs, chat screens, social media captures.
    - `receipt_doc`: Receipts, invoices, documents, IDs, forms, scanned paperwork.
    - `slide_board`: Lecture/presentation slides, whiteboard/chalkboard notes, projector screens.
@@ -123,7 +120,7 @@ STRICT RULES:
    - `product_label`: Product packaging, supplement/medicine bottles, nutrition labels, barcodes, price tags, shopping reference shots.
    - `meme_graphic`: Downloaded memes, cartoons, posters, wallpapers, QR codes, digital stickers, or stock graphics.
    - For normal memories/events/places, return `is_noise: false`, `noise_type: "none"`.
-5. ACCURACY PROTOCOL: Process the contact sheet row by row (`A1, A2, A3...`). For each populated cell, FIRST write an objective 5-12 word `visual_summary`, then `theme`, `suggested_album`, and `confidence`. Do NOT output entries for EMPTY slots."""
+6. ACCURACY PROTOCOL: Process the contact sheet row by row (`A1, A2, A3...`). Do NOT output entries for EMPTY slots."""
 
 _ENRICHMENT_SYSTEM_INSTRUCTION = """Sana mevcut Google Fotoğraflar albümleri ve her albümden örnek küçük resimler (R1, R2, R3 satırları) verilecek.
 Her albüm satırı için:
@@ -370,18 +367,36 @@ def _format_existing_albums_prompt(existing_albums: list[dict[str, Any]]) -> str
     return "\n".join(lines)
 
 
-def _format_photo_hint(row: dict[str, Any] | Any) -> str:
+def _format_photo_hint(row: dict[str, Any] | Any, *, people_hint: str = "") -> str:
     parts: list[str] = []
-    loc = sanitize_hint_text(row["location_name"])
-    if loc:
+    loc = sanitize_hint_text(_row_get(row, "location_name"))
+    mobility_state = str(_row_get(row, "mobility_state") or "").strip()
+    geo_city = sanitize_hint_text(_row_get(row, "geo_city"))
+    geo_country = sanitize_hint_text(_row_get(row, "geo_country_name"))
+
+    if mobility_state in {"domestic_trip", "international_trip"} and geo_city:
+        country_sfx = f" ({geo_country})" if geo_country else ""
+        parts.append(f"gezi_yeri={geo_city}{country_sfx}")
+        if loc and loc.casefold() != geo_city.casefold():
+            parts.append(f"mekan={loc}")
+    elif mobility_state == "home_base":
+        if loc and (not geo_city or loc.casefold() != geo_city.casefold()):
+            parts.append(f"mekan={loc}")
+    elif loc:
         parts.append(f"mekan={loc}")
-    desc = sanitize_hint_text(row["description"])
+
+    desc = sanitize_hint_text(_row_get(row, "description"))
     if desc:
         parts.append(f"not={desc[:80]}")
-    fname = sanitize_hint_text(row["file_name"])
+    fname = sanitize_hint_text(_row_get(row, "file_name"))
     if fname:
         parts.append(f"dosya_ipucu={fname[:50]}")
-    if row["is_video"]:
+    source_hint = str(_row_get(row, "source_hint") or "").strip()
+    if source_hint in {"whatsapp", "live_camera", "camera", "messaging", "social_dl"}:
+        parts.append(f"kaynak={source_hint}")
+    if people_hint:
+        parts.append(f"kişiler={people_hint}")
+    if _row_get(row, "is_video"):
         parts.append("tür=video")
     return ", ".join(parts) if parts else "ipucu yok"
 
@@ -645,6 +660,9 @@ def _analysis_to_record(
     return {
         "media_key": media_key,
         "visual_summary": analysis.visual_summary.strip() or clean_album,
+        "primary_domain": analysis.primary_domain or "other",
+        "social_context": analysis.social_context or "none",
+        "activity_label": strip_date_tokens(analysis.activity_label or "").strip(),
         "theme": strip_date_tokens(analysis.theme) or "Genel",
         "tags": [t.strip() for t in analysis.tags if t.strip()],
         "suggested_album": clean_album,
@@ -769,6 +787,7 @@ def run_analyze(
     with Database(db_path) as db:
         db.recompute_album_eligibility(
             exclude_dated=config.albums.exclude_dated_existing_albums,
+            exclude_catchall=config.albums.exclude_catchall_existing_albums,
             allowlist=config.albums.allowlist_existing_albums,
             blocklist=config.albums.blocklist_existing_albums,
             exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
@@ -857,6 +876,18 @@ def run_analyze(
 
         # Step 5: Process remaining representatives with Gemini Vision
         if vision_queue:
+            people_map = db.get_people_map_for_dedup_keys(
+                [str(r["dedup_key"]) for r in vision_queue],
+                send_names=config.privacy.send_person_names_to_llm,
+            )
+
+            def _hint_for_row(r: Any) -> str:
+                p_hint = format_people_hint(
+                    people_map.get(str(_row_get(r, "dedup_key") or ""), []),
+                    send_names=config.privacy.send_person_names_to_llm,
+                )
+                return _format_photo_hint(r, people_hint=p_hint)
+
             with Progress(
                 SpinnerColumn(),
                 TextColumn("[progress.description]{task.description}"),
@@ -871,7 +902,7 @@ def run_analyze(
 
                 if effective_mode == "multi_image":
                     for row in vision_queue:
-                        hint = _format_photo_hint(row)
+                        hint = _hint_for_row(row)
                         cell_res = service.analyze_single_photo(
                             Path(row["thumb_path"]),
                             hint,
@@ -904,7 +935,7 @@ def run_analyze(
                         coord_map = build_contact_sheet(grid_items, sheet_path, rows=rows, cols=cols)
                         row_by_key = {r["media_key"]: r for r in batch}
                         coord_entries = [
-                            (coord, _format_photo_hint(row_by_key[mkey]))
+                            (coord, _hint_for_row(row_by_key[mkey]))
                             for coord, mkey in coord_map.items()
                         ]
 
@@ -928,7 +959,7 @@ def run_analyze(
                                 try:
                                     cell_res = service.analyze_single_photo(
                                         Path(row["thumb_path"]),
-                                        _format_photo_hint(row),
+                                        _hint_for_row(row),
                                         existing_catalog,
                                     )
                                     used_model = f"{config.vision.model}:single_reverify"

@@ -32,6 +32,7 @@ scan:
 albums:
   allow_shared_album_writes: false
   exclude_dated_existing_albums: true
+  exclude_catchall_existing_albums: true
   allowlist_existing_albums: []
   blocklist_existing_albums: []
   exclude_narrow_event_albums: true
@@ -48,6 +49,7 @@ vision:
   fallback_model: "gemma-4-31b-it"
   text_model: "gemma-4-31b-it"
   embedding_model: "gemini-embedding-001"
+  embedding_output_dim: null
   mode: "contact_sheet"
   grid_rows: 3
   grid_cols: 3

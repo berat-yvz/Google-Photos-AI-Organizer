@@ -30,6 +30,67 @@ def is_noise_album_title(title: str | None) -> bool:
     return title.strip().casefold() in NOISE_ALBUM_TITLES_SET
 
 
+CATCHALL_ALBUM_TITLES_SET: frozenset[str] = frozenset(
+    {
+        "arşiv",
+        "arşivim",
+        "arşiv albümüm",
+        "arşiv albümü",
+        "yedek",
+        "yedekler",
+        "karışık",
+        "genel",
+        "genel anılar",
+        "yeni albüm",
+        "fotoğraflar",
+        "fotoğraflarım",
+        "favoriler",
+        "favorilerim",
+        "diğer",
+        "tematik koleksiyon",
+        "archive",
+        "my archive",
+        "backup",
+        "backups",
+        "misc",
+        "miscellaneous",
+        "general",
+        "general memories",
+        "new album",
+        "untitled",
+        "photos",
+        "all photos",
+        "favorites",
+        "other",
+        "mixed",
+    }
+)
+
+
+def is_catchall_album_title(title: str | None) -> bool:
+    """Return True if title is a generic catch-all/archive dump album name."""
+    if not title:
+        return False
+    return title.strip().casefold() in CATCHALL_ALBUM_TITLES_SET
+
+
+GENERIC_SUGGESTED_TITLES_SET: frozenset[str] = frozenset(
+    {
+        "seyahat ve geziler",
+        "sosyal çevre ve buluşmalar",
+        "hobiler ve projeler",
+        "günlük yaşam",
+        "genel anılar",
+        "tematik koleksiyon",
+        "travel and sightseeing",
+        "friends and social gatherings",
+        "hobbies and projects",
+        "daily life",
+        "general memories",
+    }
+)
+
+
 def normalize_epoch_ms(ts: int | float | None) -> int | None:
     """Normalize Unix epoch seconds or milliseconds into milliseconds."""
     if ts is None:
@@ -193,6 +254,7 @@ def explain_existing_album_eligibility(
     title: str,
     *,
     exclude_dated: bool = True,
+    exclude_catchall: bool = True,
     allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
     blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
     source: str = "existing",
@@ -221,6 +283,9 @@ def explain_existing_album_eligibility(
 
     if source == "created_by_tool" and is_noise_album_title(cleaned):
         return True, "Araç tarafından oluşturulan teknik gürültü albümü"
+
+    if exclude_catchall and source == "existing" and is_catchall_album_title(cleaned):
+        return False, "Genel/torba albüm başlığı (semantik eşleştirmeden hariç)"
 
     if exclude_dated:
         is_valid, reason = validate_thematic_album_title(cleaned)
@@ -257,6 +322,7 @@ def is_existing_album_eligible(
     title: str,
     *,
     exclude_dated: bool = True,
+    exclude_catchall: bool = True,
     allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
     blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
     source: str = "existing",
@@ -273,6 +339,7 @@ def is_existing_album_eligible(
     eligible, _ = explain_existing_album_eligibility(
         title,
         exclude_dated=exclude_dated,
+        exclude_catchall=exclude_catchall,
         allowlist=allowlist,
         blocklist=blocklist,
         source=source,
