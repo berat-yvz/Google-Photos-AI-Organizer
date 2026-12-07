@@ -18,11 +18,20 @@ from google.genai import types
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from sklearn.cluster import HDBSCAN, AgglomerativeClustering
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
 from src.config import AppConfig
 from src.database import Database
+from src.event_segmenter import (
+    infer_cluster_archetype,
+    segment_photo_moments,
+    segment_trip_episodes,
+)
+from src.geo_intelligence import haversine_km
+from src.metadata_utils import compute_people_jaccard
 from src.models import (
     BorderlineJudgeResponse,
     ClusterNamingResponse,
@@ -80,20 +89,22 @@ def get_noise_album_title(noise_type: str | None, language: str = "tr") -> str:
 
 
 _NAMING_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Tematik Albüm İsimlendirme Uzmanısın.
-Sana küme özetleri ve mevcut albüm isimleri verilecek. Her küme için doğal, sade ve kapsayıcı bir Türkçe çatı albüm başlığı üret.
+Sana küme özetleri (arketip, baskın alanlar, aktiviteler, gezi şehri ve görsel özetler) ve mevcut albüm isimleri verilecek. Her küme için doğal, özgül ve kapsayıcı bir Türkçe çatı albüm başlığı üret.
 
 KESİN KURALLAR:
 1. Başlıklarda ASLA tarih, ay adı (Ocak..Aralık, Jan..Dec), yıl (2024, 2026 vb.) veya dönemsel tarih etiketi (Yaz 2024, Geçen Yıl) kullanma.
-2. Başlıklar 2-5 kelimelik doğal Türkçe ifadeler olmalı (ör. "Doğa Yürüyüşleri ve Kamp", "Üniversite ve Kampüs Hayatı", "Şehir ve Mimari Keşifler").
-3. Verilen `existing_titles` listesiyle birebir aynı başlık üretme; kendi içinde de her kümeye benzersiz bir başlık ver."""
+2. Başlıklar 2-5 kelimelik doğal Türkçe ifadeler olmalı. "Seyahat ve Geziler", "Genel Anılar", "Hobiler ve Projeler", "Tematik Koleksiyon" veya "Karışık" gibi aşırı genel torba başlıklar YASAKTIR.
+3. Kümenin arketipi `travel_destination` ise başlık mutlaka baskın şehir/bölge adını içermeli (ör. "Kapadokya Keşifleri", "Viyana ve Saray Meydanları").
+4. Verilen `existing_titles` listesiyle birebir aynı başlık üretme; kendi içinde de her kümeye benzersiz bir başlık ver."""
 
 _NAMING_SYSTEM_INSTRUCTION_EN = """You are a Google Photos Thematic Umbrella Album Naming Expert.
-You will be given cluster summaries and existing album titles. Produce a natural, concise, and inclusive English umbrella album title for each cluster.
+You will be given cluster summaries (archetype, dominant domains, activities, trip city, and visual summaries) and existing album titles. Produce a natural, concise, and inclusive English umbrella album title for each cluster.
 
 STRICT RULES:
 1. NEVER include dates, month names (January..December, Ocak..Aralik), years (e.g., 2024, 2026), or seasonal/single-event labels (Summer 2024, Last Year, Weekend Trip, Campus Day).
-2. Titles must be natural 2-5 word English phrases (e.g., "Nature Hikes and Camping", "University and Campus Life", "Architecture and City Walks").
-3. Do NOT duplicate any title from `existing_titles`, and ensure every cluster receives a unique title."""
+2. Titles must be natural 2-5 word English phrases. Avoid generic catch-all titles such as "Travel and Sightseeing", "General Memories", "Hobbies and Projects", or "Thematic Collection".
+3. When the cluster archetype is `travel_destination`, anchor the title to the dominant destination city/region (e.g., "Vienna Historic Streets", "Cappadocia Valley Walks").
+4. Do NOT duplicate any title from `existing_titles`, and ensure every cluster receives a unique title."""
 
 _BORDERLINE_JUDGE_SYSTEM_INSTRUCTION = """Sen bir Google Fotoğraflar Tematik Eşleştirme Hakemisin.
 Sana sınırda kalmış (belirsiz) `fotoğraf özeti ↔ aday mevcut albüm` çiftleri verilecek.
@@ -623,11 +634,27 @@ class GeminiPlannerService:
         return verdicts
 
 
-def _ensure_unique_thematic_title(base_title: str, used_titles_lower: set[str]) -> str:
+def _ensure_unique_thematic_title(
+    base_title: str,
+    used_titles_lower: set[str],
+    *,
+    qualifier: str | None = None,
+) -> str:
     candidate = base_title.strip()
     if candidate.lower() not in used_titles_lower:
         used_titles_lower.add(candidate.lower())
         return candidate
+
+    if qualifier:
+        clean_q = strip_date_tokens(qualifier).strip()
+        if clean_q and clean_q.lower() not in candidate.lower():
+            qualified = f"{candidate} — {clean_q}"
+            if qualified.lower() not in used_titles_lower:
+                ok, _ = validate_thematic_album_title(qualified)
+                if ok:
+                    used_titles_lower.add(qualified.lower())
+                    return qualified
+
     suffix = 2
     while True:
         numbered = f"{candidate} ({suffix})"
@@ -639,33 +666,282 @@ def _ensure_unique_thematic_title(base_title: str, used_titles_lower: set[str]) 
         suffix += 1
 
 
-def _build_cluster_brief(cluster_id: str, member_rows: list[Any]) -> dict[str, Any]:
-    themes = Counter(strip_date_tokens(str(r["theme"] or "")) for r in member_rows if r["theme"])
+def _build_cluster_brief(
+    cluster_id: str,
+    member_rows: list[Any],
+    *,
+    archetype: str | None = None,
+    arch_meta: dict[str, Any] | None = None,
+    people_map: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    themes = Counter(
+        strip_date_tokens(str(_row_get(r, "theme") or ""))
+        for r in member_rows
+        if _row_get(r, "theme")
+    )
     suggested = Counter(
-        strip_date_tokens(str(r["suggested_album"] or "")) for r in member_rows if r["suggested_album"]
+        strip_date_tokens(str(_row_get(r, "suggested_album") or ""))
+        for r in member_rows
+        if _row_get(r, "suggested_album")
     )
     locations = Counter(
-        strip_date_tokens(str(r["location_name"] or "")) for r in member_rows if r["location_name"]
+        strip_date_tokens(str(_row_get(r, "location_name") or ""))
+        for r in member_rows
+        if _row_get(r, "location_name")
+    )
+    domains = Counter(
+        str(_row_get(r, "primary_domain") or "")
+        for r in member_rows
+        if _row_get(r, "primary_domain") and str(_row_get(r, "primary_domain")) != "other"
+    )
+    activities = Counter(
+        strip_date_tokens(str(_row_get(r, "activity_label") or ""))
+        for r in member_rows
+        if _row_get(r, "activity_label")
     )
     tags: Counter[str] = Counter()
+    people_counts: Counter[str] = Counter()
+    p_map = people_map or {}
     for r in member_rows:
         try:
-            for t in json.loads(r["tags_json"] or "[]"):
+            for t in json.loads(_row_get(r, "tags_json") or "[]"):
                 ct = strip_date_tokens(str(t))
                 if ct:
                     tags[ct] += 1
         except Exception:
             pass
+        dkey = str(_row_get(r, "dedup_key") or "")
+        for p in p_map.get(dkey, ()):
+            lbl = str(p.get("label") or "").strip()
+            if lbl:
+                people_counts[lbl] += 1
 
-    return {
+    brief: dict[str, Any] = {
         "cluster_id": cluster_id,
         "photo_count": len(member_rows),
         "top_themes": [k for k, _ in themes.most_common(4)],
         "top_suggested_albums": [k for k, _ in suggested.most_common(4)],
         "top_tags": [k for k, _ in tags.most_common(8)],
         "top_locations": [k for k, _ in locations.most_common(4)],
-        "sample_summaries": [str(r["visual_summary"]) for r in member_rows[:4]],
+        "sample_summaries": [str(_row_get(r, "visual_summary") or "") for r in member_rows[:4]],
     }
+    if archetype:
+        brief["archetype"] = archetype
+    if domains:
+        brief["dominant_domains"] = [k for k, _ in domains.most_common(3)]
+    if activities:
+        brief["dominant_activities"] = [k for k, _ in activities.most_common(4)]
+    if arch_meta and arch_meta.get("dominant_trip_city"):
+        brief["dominant_trip_city"] = arch_meta["dominant_trip_city"]
+    if people_counts:
+        brief["people_aliases"] = [k for k, _ in people_counts.most_common(4)]
+    return brief
+
+
+def finch_cluster(
+    vectors: np.ndarray,
+    *,
+    sim_matrix: np.ndarray | None = None,
+    min_cohesion: float = 0.25,
+    max_levels: int = 8,
+) -> np.ndarray:
+    """
+    Parameter-free FINCH (First Integer Neighbor Clustering Hierarchy) over unit vectors
+    or a precomputed similarity matrix, respecting cannot-link entries (sim <= -0.99)
+    and stopping before merging clusters below `min_cohesion`.
+    """
+    n = len(vectors)
+    if n <= 1:
+        return np.zeros(n, dtype=int)
+
+    base_sim = (
+        np.asarray(sim_matrix, dtype=np.float32)
+        if sim_matrix is not None
+        else np.clip(vectors @ vectors.T, -1.0, 1.0).astype(np.float32)
+    )
+    cannot_link = base_sim <= -0.99
+    labels = np.arange(n, dtype=int)
+
+    for _ in range(max_levels):
+        unique_ids = np.unique(labels)
+        k = len(unique_ids)
+        if k <= 1:
+            break
+
+        # Build cluster-level similarity matrix
+        if k == n:
+            c_sim = base_sim.copy()
+        else:
+            centroids = np.stack(
+                [normalize_vector(np.mean(vectors[labels == cid], axis=0)) for cid in unique_ids]
+            )
+            c_sim = np.clip(centroids @ centroids.T, -1.0, 1.0).astype(np.float32)
+            # Propagate cannot-link constraints across clusters
+            if np.any(cannot_link):
+                for a_idx, cid_a in enumerate(unique_ids):
+                    mask_a = labels == cid_a
+                    for b_idx in range(a_idx + 1, k):
+                        mask_b = labels == unique_ids[b_idx]
+                        if np.any(cannot_link[np.ix_(mask_a, mask_b)]):
+                            c_sim[a_idx, b_idx] = -1.0
+                            c_sim[b_idx, a_idx] = -1.0
+
+        np.fill_diagonal(c_sim, -np.inf)
+        nn = np.argmax(c_sim, axis=1)
+        nn_sims = c_sim[np.arange(k), nn]
+
+        rows_idx: list[int] = []
+        cols_idx: list[int] = []
+        for i in range(k):
+            j = int(nn[i])
+            if float(nn_sims[i]) >= min_cohesion:
+                rows_idx.extend((i, j))
+                cols_idx.extend((j, i))
+
+        # Shared 1st-neighbor links
+        by_nn: dict[int, list[int]] = {}
+        for i in range(k):
+            if float(nn_sims[i]) >= min_cohesion:
+                by_nn.setdefault(int(nn[i]), []).append(i)
+        for group in by_nn.values():
+            if len(group) < 2:
+                continue
+            anchor = group[0]
+            for other in group[1:]:
+                if float(c_sim[anchor, other]) >= min_cohesion:
+                    rows_idx.extend((anchor, other))
+                    cols_idx.extend((other, anchor))
+
+        if not rows_idx:
+            break
+
+        adj = csr_matrix(
+            (np.ones(len(rows_idx), dtype=np.int8), (rows_idx, cols_idx)),
+            shape=(k, k),
+        )
+        n_comp, comp_labels = connected_components(adj, directed=False)
+        if n_comp >= k:
+            break
+
+        # Map old cluster ids -> new merged cluster ids
+        remap = {int(cid): int(comp_labels[idx]) for idx, cid in enumerate(unique_ids)}
+        labels = np.array([remap[int(lbl)] for lbl in labels], dtype=int)
+
+    return labels
+
+
+def build_multiview_similarity_matrix(
+    vectors: np.ndarray,
+    rows: list[Any],
+    *,
+    moment_id_by_media: dict[str, str],
+    trip_id_by_media: dict[str, str],
+    people_sets_by_media: dict[str, set[str]],
+    moment_boost: float = 0.08,
+    trip_boost: float = 0.12,
+    people_boost: float = 0.10,
+    enable_cannot_link_trips: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Build a constrained multi-view similarity matrix combining ABTT/cosine semantic
+    similarity with PhotoTOC moments, trip episodes, people co-occurrence Jaccard,
+    and hard cannot-link separation across distinct away-from-home cities.
+    """
+    n = len(rows)
+    sim = np.clip(vectors @ vectors.T, -1.0, 1.0).astype(np.float32)
+    cannot_link = np.zeros((n, n), dtype=bool)
+    if n <= 1:
+        np.fill_diagonal(sim, 1.0)
+        return sim, cannot_link
+
+    mkeys = [str(_row_get(r, "media_key") or "") for r in rows]
+    moments = [moment_id_by_media.get(mk, "") for mk in mkeys]
+    trips = [trip_id_by_media.get(mk, "") for mk in mkeys]
+    p_sets = [people_sets_by_media.get(mk, set()) for mk in mkeys]
+    mstates = [str(_row_get(r, "mobility_state") or "") for r in rows]
+    cities = [str(_row_get(r, "geo_city") or "").strip().casefold() for r in rows]
+    countries = [str(_row_get(r, "geo_country_code") or "").strip().casefold() for r in rows]
+    lats = [_row_get(r, "geo_lat") for r in rows]
+    lons = [_row_get(r, "geo_lon") for r in rows]
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            is_trip_i = mstates[i] in {"domestic_trip", "international_trip"}
+            is_trip_j = mstates[j] in {"domestic_trip", "international_trip"}
+            if (
+                enable_cannot_link_trips
+                and is_trip_i
+                and is_trip_j
+                and cities[i]
+                and cities[j]
+                and cities[i] != cities[j]
+            ):
+                diff_country = bool(countries[i] and countries[j] and countries[i] != countries[j])
+                far_apart = False
+                if (
+                    not diff_country
+                    and lats[i] is not None
+                    and lons[i] is not None
+                    and lats[j] is not None
+                    and lons[j] is not None
+                ):
+                    far_apart = (
+                        haversine_km(float(lats[i]), float(lons[i]), float(lats[j]), float(lons[j]))
+                        > 150.0
+                    )
+                if diff_country or far_apart:
+                    cannot_link[i, j] = True
+                    cannot_link[j, i] = True
+                    sim[i, j] = -1.0
+                    sim[j, i] = -1.0
+                    continue
+
+            boost = 0.0
+            if moments[i] and moments[i] == moments[j]:
+                boost += moment_boost
+            if trips[i] and trips[i] == trips[j]:
+                boost += trip_boost
+            if p_sets[i] and p_sets[j]:
+                boost += people_boost * compute_people_jaccard(p_sets[i], p_sets[j])
+
+            if boost > 0.0:
+                val = min(1.0, float(sim[i, j]) + boost)
+                sim[i, j] = val
+                sim[j, i] = val
+
+    np.fill_diagonal(sim, 1.0)
+    return sim, cannot_link
+
+
+def _split_clusters_on_cannot_link(
+    labels: np.ndarray,
+    rows: list[Any],
+    cannot_link: np.ndarray | None,
+) -> np.ndarray:
+    """Ensure no cluster mixes items separated by a hard cannot-link constraint."""
+    if cannot_link is None or not np.any(cannot_link):
+        return labels
+    out = np.asarray(labels, dtype=int).copy()
+    next_lbl = int(np.max(out)) + 1 if len(out) else 0
+    for lbl in np.unique(out):
+        idxs = np.where(out == lbl)[0]
+        if len(idxs) <= 1:
+            continue
+        sub_cl = cannot_link[np.ix_(idxs, idxs)]
+        if not np.any(sub_cl):
+            continue
+        by_city: dict[str, list[int]] = {}
+        for idx in idxs:
+            city = str(_row_get(rows[int(idx)], "geo_city") or "").strip().casefold() or "_unknown"
+            by_city.setdefault(city, []).append(int(idx))
+        if len(by_city) > 1:
+            for c_pos, group_idxs in enumerate(by_city.values()):
+                if c_pos == 0:
+                    continue
+                for g_idx in group_idxs:
+                    out[g_idx] = next_lbl
+                next_lbl += 1
+    return out
 
 
 def _cluster_unmatched_vectors(
@@ -675,13 +951,21 @@ def _cluster_unmatched_vectors(
     distance_threshold: float = 0.14,
     hdbscan_min_cluster_size: int = 5,
     hdbscan_min_samples: int = 3,
+    sim_matrix: np.ndarray | None = None,
+    rows: list[Any] | None = None,
+    cannot_link: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Cluster unmatched photo embeddings using AgglomerativeClustering or HDBSCAN."""
+    """Cluster unmatched photo embeddings using AgglomerativeClustering, HDBSCAN, or FINCH."""
     n_samples = len(unmatched_mat)
     if n_samples <= 1:
         return np.zeros(n_samples, dtype=int)
 
     algo = (algorithm or "agglomerative").strip().lower()
+    if algo == "finch":
+        min_coh = max(0.15, 1.0 - float(distance_threshold))
+        labels = finch_cluster(unmatched_mat, sim_matrix=sim_matrix, min_cohesion=min_coh)
+        return _split_clusters_on_cannot_link(labels, rows or [], cannot_link)
+
     if algo == "hdbscan" and n_samples >= max(hdbscan_min_cluster_size, 4):
         eff_min_samples = max(1, min(hdbscan_min_samples, hdbscan_min_cluster_size))
         clusterer = HDBSCAN(
@@ -699,7 +983,19 @@ def _cluster_unmatched_vectors(
             if int(lbl) < 0:
                 out[idx] = next_label
                 next_label += 1
-        return out
+        return _split_clusters_on_cannot_link(out, rows or [], cannot_link)
+
+    if sim_matrix is not None:
+        dist = np.clip(1.0 - np.asarray(sim_matrix, dtype=np.float64), 0.0, 2.0)
+        np.fill_diagonal(dist, 0.0)
+        clustering = AgglomerativeClustering(
+            n_clusters=None,
+            metric="precomputed",
+            linkage="average",
+            distance_threshold=max(0.01, float(distance_threshold)),
+        )
+        labels = clustering.fit_predict(dist)
+        return _split_clusters_on_cannot_link(labels, rows or [], cannot_link)
 
     clustering = AgglomerativeClustering(
         n_clusters=None,
@@ -808,9 +1104,9 @@ def run_plan(
         else enable_session_smoothing
     )
     effective_algorithm = (cluster_algorithm or config.clustering.algorithm).strip().lower()
-    if effective_algorithm not in {"agglomerative", "hdbscan"}:
+    if effective_algorithm not in {"agglomerative", "hdbscan", "finch"}:
         raise ValueError(
-            f"Geçersiz kümeleme algoritması: '{effective_algorithm}'. 'agglomerative' veya 'hdbscan' kullanın."
+            f"Geçersiz kümeleme algoritması: '{effective_algorithm}'. 'agglomerative', 'hdbscan' veya 'finch' kullanın."
         )
     target_plan_path = output_path or config.resolve_path(config.paths.plan_path)
 
@@ -977,6 +1273,7 @@ def run_plan(
                                 target_album_title=existing_title,
                                 target_album_key=existing_key,
                                 reason=f"Mevcut teknik gürültü albümü ({row['noise_type']})",
+                                archetype="noise",
                             )
                         )
                     else:
@@ -987,6 +1284,7 @@ def run_plan(
                                 action_type="noise_album",
                                 target_album_title=noise_title,
                                 reason=f"Teknik gürültü ayrıştırma ({row['noise_type']})",
+                                archetype="noise",
                             )
                         )
             else:
@@ -1260,13 +1558,23 @@ def run_plan(
                     rejected_album_by_media.setdefault(row["media_key"], set()).add(cand_key)
                     unmatched_rows.append(row)
 
-        # --- Stage 3: Agglomerative Clustering & Anti-Fragmentation Safe Merge ---
+        # --- Stage 3: Multi-View Constrained Clustering & Archetype-Aware Sizing ---
         unassigned_summaries: list[UnassignedClusterSummary] = []
         stage3_vectors = photo_abtt_vectors if abtt_active else photo_vectors
         stage3_album_centroids = album_abtt_centroids if abtt_active else album_centroids
         stage3_merge_threshold = (
             config.clustering.abtt_cluster_min_similarity if abtt_active else effective_merge_min_sim
         )
+        moment_id_by_media = segment_photo_moments(non_noise_rows)
+        trip_id_by_media, _ = segment_trip_episodes(non_noise_rows)
+        people_sets_by_media = {
+            str(r["media_key"]): {
+                str(e["cluster_id"])
+                for e in people_map.get(str(_row_get(r, "dedup_key") or ""), [])
+                if e.get("cluster_id")
+            }
+            for r in non_noise_rows
+        }
 
         if unmatched_rows:
             if len(unmatched_rows) == 1:
@@ -1274,12 +1582,29 @@ def run_plan(
             else:
                 unmatched_mat = np.stack([stage3_vectors[r["media_key"]] for r in unmatched_rows])
                 distance_threshold = max(0.01, 1.0 - stage3_merge_threshold)
+                sim_mat = None
+                cannot_link = None
+                if config.clustering.enable_multiview_graph:
+                    sim_mat, cannot_link = build_multiview_similarity_matrix(
+                        unmatched_mat,
+                        unmatched_rows,
+                        moment_id_by_media=moment_id_by_media,
+                        trip_id_by_media=trip_id_by_media,
+                        people_sets_by_media=people_sets_by_media,
+                        moment_boost=config.clustering.multiview_moment_boost,
+                        trip_boost=config.clustering.multiview_trip_boost,
+                        people_boost=config.clustering.multiview_people_boost,
+                        enable_cannot_link_trips=config.clustering.enable_cannot_link_trips,
+                    )
                 labels = _cluster_unmatched_vectors(
                     unmatched_mat,
                     algorithm=effective_algorithm,
                     distance_threshold=distance_threshold,
                     hdbscan_min_cluster_size=config.clustering.hdbscan_min_cluster_size,
                     hdbscan_min_samples=config.clustering.hdbscan_min_samples,
+                    sim_matrix=sim_mat,
+                    rows=unmatched_rows,
+                    cannot_link=cannot_link,
                 )
 
             raw_clusters: dict[int, list[Any]] = {}
@@ -1288,8 +1613,9 @@ def run_plan(
 
             large_clusters: dict[str, list[Any]] = {}
             large_centroids: dict[str, np.ndarray] = {}
-            micro_clusters: list[tuple[str, list[Any], np.ndarray]] = []
-            cohesion_rejected_clusters: list[tuple[str, list[Any], float]] = []
+            large_archetypes: dict[str, tuple[str, dict[str, Any]]] = {}
+            micro_clusters: list[tuple[str, list[Any], np.ndarray, str, int]] = []
+            cohesion_rejected_clusters: list[tuple[str, list[Any], float, str]] = []
 
             min_cohesion = (
                 config.clustering.min_cluster_cohesion_abtt
@@ -1302,28 +1628,46 @@ def run_plan(
                 else config.clustering.min_member_centroid_sim_raw
             )
 
+            def _cluster_min_size_for(arch: str) -> int:
+                if not config.clustering.enable_archetype_sizing:
+                    return effective_min_album_size
+                if arch == "travel_destination":
+                    return min(effective_min_album_size, config.clustering.min_trip_album_size)
+                if arch == "event_celebration":
+                    return min(effective_min_album_size, config.clustering.min_event_album_size)
+                if arch == "people_pets":
+                    return min(effective_min_album_size, config.clustering.min_people_album_size)
+                return effective_min_album_size
+
             large_idx = 1
             micro_idx = 1
             for _, members in sorted(raw_clusters.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                if len(members) >= effective_min_album_size:
+                arch, arch_meta = infer_cluster_archetype(
+                    members,
+                    people_map=people_map,
+                    trip_id_by_media=trip_id_by_media,
+                    moment_id_by_media=moment_id_by_media,
+                )
+                cluster_min_size = _cluster_min_size_for(arch)
+                if len(members) >= cluster_min_size:
                     if config.clustering.enable_cohesion_guard:
                         kept, rejected, cohesion_score = apply_cohesion_guard(
                             members,
                             stage3_vectors,
-                            min_album_size=effective_min_album_size,
+                            min_album_size=cluster_min_size,
                             min_cohesion=min_cohesion,
                             min_member_sim=min_member_sim,
                         )
                         if not kept:
                             cid = f"C{len(cohesion_rejected_clusters) + 1}"
-                            cohesion_rejected_clusters.append((cid, rejected, cohesion_score))
+                            cohesion_rejected_clusters.append((cid, rejected, cohesion_score, arch))
                             continue
                         members = kept
                         for out_row in rejected:
                             cid = f"M{micro_idx}"
                             micro_idx += 1
                             micro_clusters.append(
-                                (cid, [out_row], stage3_vectors[out_row["media_key"]])
+                                (cid, [out_row], stage3_vectors[out_row["media_key"]], arch, cluster_min_size)
                             )
 
                     cid = f"U{large_idx}"
@@ -1333,16 +1677,17 @@ def run_plan(
                     )
                     large_clusters[cid] = members
                     large_centroids[cid] = centroid
+                    large_archetypes[cid] = (arch, arch_meta)
                 else:
                     centroid = normalize_vector(
                         np.mean(np.stack([stage3_vectors[r["media_key"]] for r in members]), axis=0)
                     )
                     cid = f"M{micro_idx}"
                     micro_idx += 1
-                    micro_clusters.append((cid, members, centroid))
+                    micro_clusters.append((cid, members, centroid, arch, cluster_min_size))
 
             # Evaluate micro-clusters against existing albums AND large umbrella clusters
-            for cid, members, m_centroid in micro_clusters:
+            for cid, members, m_centroid, m_arch, m_min_size in micro_clusters:
                 best_target_type: str | None = None  # "existing" | "umbrella"
                 best_target_id: str | None = None
                 best_sim = -1.0
@@ -1403,6 +1748,7 @@ def run_plan(
                                     target_album_key=best_target_id,
                                     similarity_score=round(best_sim, 4),
                                     reason=f"Mikro küme ({len(members)}) mevcut albümle birleştirildi",
+                                    archetype="existing",
                                 )
                             )
                     else:
@@ -1417,7 +1763,9 @@ def run_plan(
                             brief = _build_cluster_brief(best_target_id, large_clusters[best_target_id])
                             best_cand_title = (brief["top_suggested_albums"] or brief["top_themes"] or [best_target_id])[0]
 
-                    brief = _build_cluster_brief(cid, members)
+                    brief = _build_cluster_brief(
+                        cid, members, archetype=m_arch, people_map=people_map
+                    )
                     raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or ["Ayrışmayan Kareler"])[0]
                     clean_sug = sanitize_thematic_title(raw_sug, (brief["top_themes"] or [""])[0])
                     sim_val = round(max(0.0, best_sim), 4)
@@ -1429,6 +1777,7 @@ def run_plan(
                             photo_count=len(members),
                             best_candidate_album=best_cand_title,
                             best_similarity=sim_val,
+                            archetype=m_arch,
                             media_keys=[r["media_key"] for r in members],
                         )
                     )
@@ -1441,12 +1790,13 @@ def run_plan(
                                 target_album_title=None,
                                 target_album_key=None,
                                 similarity_score=sim_val,
-                                reason=f"Küme ({len(members)}<{effective_min_album_size}) eşik ({stage3_merge_threshold:.2f}) altında kaldı",
+                                reason=f"Küme ({len(members)}<{m_min_size}) eşik ({stage3_merge_threshold:.2f}) altında kaldı",
+                                archetype=m_arch,
                             )
                         )
 
-            for cid, members, cohesion_score in cohesion_rejected_clusters:
-                brief = _build_cluster_brief(cid, members)
+            for cid, members, cohesion_score, c_arch in cohesion_rejected_clusters:
+                brief = _build_cluster_brief(cid, members, archetype=c_arch, people_map=people_map)
                 raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or ["Ayrışmayan Kareler"])[0]
                 clean_sug = sanitize_thematic_title(raw_sug, (brief["top_themes"] or [""])[0])
                 cohesion_val = round(max(0.0, cohesion_score), 4)
@@ -1457,6 +1807,7 @@ def run_plan(
                         photo_count=len(members),
                         best_candidate_album=None,
                         best_similarity=cohesion_val,
+                        archetype=c_arch,
                         media_keys=[r["media_key"] for r in members],
                     )
                 )
@@ -1470,12 +1821,22 @@ def run_plan(
                             target_album_key=None,
                             similarity_score=cohesion_val,
                             reason=f"Küme içi tutarlılık eşik altında (cohesion={cohesion_val:.2f})",
+                            archetype=c_arch,
                         )
                     )
 
             # --- Stage 4: Standardize Turkish umbrella titles via LLM + Date-Ban Guard ---
             if large_clusters:
-                briefs = [_build_cluster_brief(cid, members) for cid, members in large_clusters.items()]
+                briefs = [
+                    _build_cluster_brief(
+                        cid,
+                        members,
+                        archetype=large_archetypes[cid][0],
+                        arch_meta=large_archetypes[cid][1],
+                        people_map=people_map,
+                    )
+                    for cid, members in large_clusters.items()
+                ]
                 existing_titles = list(album_title_by_key.values())
                 proposed_map = _get_service().name_umbrella_clusters(briefs, existing_titles)
 
@@ -1486,6 +1847,7 @@ def run_plan(
                 for brief in briefs:
                     cid = brief["cluster_id"]
                     members = large_clusters[cid]
+                    c_arch, c_arch_meta = large_archetypes[cid]
                     fallback = (brief["top_suggested_albums"] or brief["top_themes"] or ["Tematik Koleksiyon"])[0]
                     raw_title = proposed_map.get(cid) or fallback
                     mapped_canonical = canonical_map_lower.get(raw_title.strip().lower())
@@ -1507,10 +1869,18 @@ def run_plan(
                                     target_album_title=target_existing_title,
                                     target_album_key=canonical_existing_key,
                                     reason=f"Canonical albüm eşlemesi ({len(members)} öğe)",
+                                    archetype="existing",
                                 )
                             )
                         continue
-                    final_title = _ensure_unique_thematic_title(safe_title, used_titles_lower)
+                    qualifier = (
+                        c_arch_meta.get("dominant_trip_city")
+                        or (brief.get("top_locations") or [None])[0]
+                        or (brief.get("dominant_activities") or [None])[0]
+                    )
+                    final_title = _ensure_unique_thematic_title(
+                        safe_title, used_titles_lower, qualifier=qualifier
+                    )
 
                     for r in members:
                         actions.append(
@@ -1520,7 +1890,8 @@ def run_plan(
                                 action_type="create_and_add",
                                 target_album_title=final_title,
                                 target_album_key=None,
-                                reason=f"Yeni tematik albüm ({len(members)} öğe)",
+                                reason=f"Yeni tematik albüm ({len(members)} öğe · {c_arch})",
+                                archetype=c_arch,
                             )
                         )
 

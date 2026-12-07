@@ -56,6 +56,14 @@ SocialContext = Literal[
     "ceremony_crowd",
     "pet",
 ]
+AlbumArchetype = Literal[
+    "travel_destination",
+    "event_celebration",
+    "people_pets",
+    "ongoing_theme",
+    "noise",
+    "existing",
+]
 
 
 class WizGlobalData(BaseModel):
@@ -212,6 +220,7 @@ class PlanActionItem(BaseModel):
     target_album_key: str | None = None
     similarity_score: float | None = None
     reason: str | None = None
+    archetype: str | None = None
 
 
 class UnassignedClusterSummary(BaseModel):
@@ -222,6 +231,7 @@ class UnassignedClusterSummary(BaseModel):
     photo_count: int
     best_candidate_album: str | None = None
     best_similarity: float = 0.0
+    archetype: str | None = None
     media_keys: list[str] = Field(default_factory=list)
 
 

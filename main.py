@@ -276,7 +276,7 @@ def plan(
     cluster_algorithm: Optional[str] = typer.Option(
         None,
         "--cluster-algo",
-        help="Kümeleme algoritması: agglomerative veya hdbscan (varsayılan: config.yaml).",
+        help="Kümeleme algoritması: agglomerative, hdbscan veya finch (varsayılan: config.yaml).",
     ),
     only_cached_embeddings: bool = typer.Option(
         False,

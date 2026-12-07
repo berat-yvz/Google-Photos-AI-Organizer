@@ -83,10 +83,19 @@ class VisionConfig(BaseModel):
 
 
 class ClusteringConfig(BaseModel):
-    algorithm: Literal["agglomerative", "hdbscan"] = "agglomerative"
+    algorithm: Literal["agglomerative", "hdbscan", "finch"] = "agglomerative"
     hdbscan_min_cluster_size: int = Field(default=5, ge=2, le=200)
     hdbscan_min_samples: int = Field(default=3, ge=1, le=100)
     min_album_size: int = Field(default=35, ge=1)
+    enable_multiview_graph: bool = True
+    enable_archetype_sizing: bool = True
+    min_trip_album_size: int = Field(default=12, ge=1)
+    min_event_album_size: int = Field(default=12, ge=1)
+    min_people_album_size: int = Field(default=15, ge=1)
+    multiview_moment_boost: float = Field(default=0.08, ge=0.0, le=0.5)
+    multiview_trip_boost: float = Field(default=0.12, ge=0.0, le=0.5)
+    multiview_people_boost: float = Field(default=0.10, ge=0.0, le=0.5)
+    enable_cannot_link_trips: bool = True
     existing_album_min_similarity: float = Field(default=0.89, ge=0.0, le=1.0)
     merge_min_similarity: float = Field(default=0.86, ge=0.0, le=1.0)
     enable_cohesion_guard: bool = True

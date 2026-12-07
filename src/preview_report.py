@@ -74,6 +74,7 @@ def generate_plan_preview_html(
                 "visual_summary": meta.get("visual_summary") or "",
                 "theme": meta.get("theme") or "",
                 "confidence": meta.get("confidence"),
+                "archetype": act.archetype or "",
             }
         )
 
@@ -391,6 +392,11 @@ def generate_plan_preview_html(
     color: var(--accent);
     border: 1px solid rgba(88, 166, 255, 0.4);
   }}
+  .badge.archetype {{
+    background: rgba(56, 189, 248, 0.16);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }}
   #lightbox {{
     position: fixed;
     inset: 0;
@@ -575,6 +581,12 @@ const TYPE_LABELS = {{
   unassigned_review: "İnceleme Bekleyen",
   skip: "Atlanan"
 }};
+const ARCHETYPE_LABELS = {{
+  travel_destination: "Gezi",
+  event_celebration: "Etkinlik",
+  people_pets: "Kişiler",
+  ongoing_theme: "Tema"
+}};
 
 function updateStats() {{
   const pills = document.getElementById("stats-pills");
@@ -619,7 +631,8 @@ function matchesFilters(it) {{
     it.file_name || "",
     it.location_name || "",
     it.reason || "",
-    it.media_key || ""
+    it.media_key || "",
+    it.archetype || ""
   ].join(" ").toLowerCase();
   return hay.includes(q);
 }}
@@ -645,7 +658,9 @@ function renderGroups() {{
     if (it.action_type === "skip") gTitle = "Atlanan Kareler";
     const key = it.action_type + "::" + gTitle;
     if (!groupsMap.has(key)) {{
-      groupsMap.set(key, {{ action_type: it.action_type, title: gTitle, items: [] }});
+      groupsMap.set(key, {{ action_type: it.action_type, title: gTitle, archetype: it.archetype || "", items: [] }});
+    }} else if (!groupsMap.get(key).archetype && it.archetype) {{
+      groupsMap.get(key).archetype = it.archetype;
     }}
     groupsMap.get(key).items.push(it);
   }}
@@ -681,7 +696,14 @@ function renderGroups() {{
       }}
     }};
     refreshGroupCount();
-    titleBox.append(badge, h2, countSpan);
+    titleBox.append(badge);
+    if (grp.archetype && ARCHETYPE_LABELS[grp.archetype]) {{
+      const ab = document.createElement("span");
+      ab.className = "badge archetype";
+      ab.textContent = ARCHETYPE_LABELS[grp.archetype];
+      titleBox.append(ab);
+    }}
+    titleBox.append(h2, countSpan);
     hdr.appendChild(titleBox);
 
     const actBox = document.createElement("div");

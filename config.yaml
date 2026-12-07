@@ -72,6 +72,15 @@ clustering:
   hdbscan_min_cluster_size: 5
   hdbscan_min_samples: 3
   min_album_size: 35
+  enable_multiview_graph: true
+  enable_archetype_sizing: true
+  min_trip_album_size: 12
+  min_event_album_size: 12
+  min_people_album_size: 15
+  multiview_moment_boost: 0.08
+  multiview_trip_boost: 0.12
+  multiview_people_boost: 0.10
+  enable_cannot_link_trips: true
   existing_album_min_similarity: 0.89
   merge_min_similarity: 0.86
   enable_cohesion_guard: true
