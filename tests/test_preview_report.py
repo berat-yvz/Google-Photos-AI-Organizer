@@ -220,3 +220,73 @@ def test_build_preview_from_plan_file_and_run_history(tmp_path: Path) -> None:
     assert out_html == Path(cfg.paths.plan_preview_path).resolve()
     assert out_html.exists()
     assert "plan_hist_01" in out_html.read_text(encoding="utf-8")
+
+
+def test_preview_html_includes_ux_controls_sidebar_undo_and_lightbox_nav(tmp_path: Path) -> None:
+    import warnings
+
+    preview_src_path = Path(__file__).resolve().parent.parent / "src" / "preview_report.py"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SyntaxWarning)
+        compile(preview_src_path.read_text(encoding="utf-8"), str(preview_src_path), "exec")
+    assert [w for w in caught if issubclass(w.category, SyntaxWarning)] == []
+
+    cfg = _make_test_config(tmp_path)
+    doc = PlanDocument(
+        plan_run_id="plan_ux_01",
+        generated_at="2026-12-07T05:45:00Z",
+        total_photos=2,
+        actions=[
+            PlanActionItem(
+                media_key="UX_1",
+                dedup_key="D_UX_1",
+                action_type="create_and_add",
+                target_album_title="Kapadokya Keşfi",
+                archetype="travel_destination",
+                similarity_score=0.91,
+                reason="Gezi kümesi",
+            ),
+            PlanActionItem(
+                media_key="UX_2",
+                dedup_key="D_UX_2",
+                action_type="unassigned_review",
+                archetype="ongoing_theme",
+                similarity_score=0.42,
+                reason="Eşik altı",
+            ),
+        ],
+    )
+
+    with Database(cfg.paths.db_path) as db:
+        db.upsert_photos_batch(
+            [
+                RpcLibraryItem(
+                    media_key="UX_1",
+                    dedup_key="D_UX_1",
+                    thumbnail_url="https://lh3/ux1",
+                    location_name="Göreme",
+                ),
+                RpcLibraryItem(
+                    media_key="UX_2",
+                    dedup_key="D_UX_2",
+                    thumbnail_url="https://lh3/ux2",
+                ),
+            ]
+        )
+        out_html = generate_plan_preview_html(doc, db, Path(cfg.paths.plan_preview_path))
+
+    html_text = out_html.read_text(encoding="utf-8")
+    for required_token in (
+        "album-sidebar",
+        "archetype-buttons",
+        "sort-select",
+        "density-select",
+        "undo-btn",
+        "theme-toggle",
+        "PAGE_SIZE",
+        "toast-container",
+        "lb-prev",
+        "lb-next",
+    ):
+        assert required_token in html_text
+
