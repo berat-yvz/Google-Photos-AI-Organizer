@@ -484,7 +484,7 @@ document.getElementById("meta-gen-at").textContent = PLAN_META.generated_at;
 let activeFilter = "all";
 let searchQuery = "";
 
-const DATE_WARNING_RE = /\b(?:199\d|20[0-3]\d|ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık|january|february|march|april|may|june|july|august|september|october|november|december)\b/i;
+const DATE_WARNING_RE = /\\b(?:199\\d|20[0-3]\\d|ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık|january|february|march|april|may|june|july|august|september|october|november|december)\\b/i;
 
 function isWritableType(t) {{
   return t === "add_to_existing" || t === "create_and_add" || t === "noise_album";

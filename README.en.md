@@ -8,9 +8,9 @@
 
 A modular, resumable, **local-first and free-tier-friendly** Python automation tool that works around Google Photos Library API restrictions (following the March 31, 2025 removal of `photoslibrary.readonly`) to organize your Google Photos library into **thematic, subject-based albums instead of date folders**.
 
-The tool combines **Patchright** (a persistent Chrome session without automation flags), Google Photos' internal **`batchexecute` RPC** protocol, local **SQLite WAL** state tracking, **multi-model free-tier quota routing (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard**, and an offline **Interactive HTML Preview**.
+The tool combines **Patchright** (a persistent Chrome session without automation flags), Google Photos' internal **`batchexecute` RPC** protocol, local **SQLite WAL** state tracking, **multi-model free-tier quota routing (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, offline **`GeoNames` + `cKDTree` location/trip intelligence**, read-only **anonymized people/pet context (`PERSON_XX` / `PET_XX`)**, **ABTT + CSLS + FINCH/HDBSCAN/Agglomerative + PhotoTOC event segmentation + 4 album archetypes + Cohesion Guard**, and an offline **Interactive HTML Preview**.
 
-> **Low-Hardware Requirements:** All local pre-filters, clustering, and geo-propagation run strictly on lightweight `Pillow`, `NumPy`, and `scikit-learn`. No GPU, PyTorch, or local ML weights are required—running smoothly on standard 4–8 GB RAM Windows, macOS, and Linux machines.
+> **Low-Hardware Requirements:** All local pre-filters, clustering (`FINCH`/`HDBSCAN`/`Agglomerative`), event segmentation, and geo resolution run strictly on lightweight `Pillow`, `NumPy`, `SciPy`, and `scikit-learn`. No GPU, PyTorch, or local ML weights are required—running smoothly on standard 4–8 GB RAM Windows, macOS, and Linux machines.
 
 > **English Output Mode:** Set `vision.language: "en"` in [config.yaml](config.yaml) to generate all album titles, utility/noise albums (`Screenshots`, `Documents and Receipts`, etc.), and LLM judge/naming outputs in English.
 
@@ -29,7 +29,7 @@ The tool combines **Patchright** (a persistent Chrome session without automation
 - [Configuration (`config.yaml`)](#configuration-configyaml)
 - [Safety Guards](#safety-guards)
 - [Tests & Troubleshooting](#tests--troubleshooting)
-- [License](#license)
+- [License & Attribution](#license--attribution)
 
 ---
 
@@ -41,20 +41,22 @@ The tool combines **Patchright** (a persistent Chrome session without automation
    - Universal celebration themes (`"Birthday"`, `"Wedding Day"`, `"Graduation Day"`, `"Doğum Günü"`, `"Anneler Günü"`, etc.) are explicitly exempted.
    - Narrow-span past event albums detected via `Z5xsfc` `start_ts_ms` / `end_ts_ms` timestamps (`exclude_narrow_event_albums: true`, default: ≤ 4-day span, ≥ 30 days old, ≥ 10 items) are also frozen automatically.
    - `allowlist_existing_albums` / `blocklist_existing_albums` give you explicit overrides; `--skip-in-albums` continues protecting items already placed inside frozen or shared albums.
-   - Tool-created utility/noise albums (`Screenshots`, `Documents and Receipts`, etc.) are isolated from semantic memory-album matching and enrichment.
+   - Tool-created utility/noise albums (`Screenshots`, `Documents and Receipts`, etc.) and catch-all/grab-bag albums (`exclude_catchall_existing_albums: true` — e.g., `"Misc"`, `"My Archive"`, `"Karışık"`) are automatically isolated from semantic memory-album matching and enrichment.
 3. **Local Pre-Filtering (Zero API Cost):**
    - **Server-Side Index (`EzkLib`):** Queries Google Photos' built-in `"Screenshots"` and `"Receipts"` search indexes with zero LLM cost.
    - **Multilingual Filename Pre-Filter:** Detects screenshot and screen-recording filenames across English, Turkish, German, French, Spanish/Portuguese, Italian, Dutch, and Polish.
    - **Screen Aspect Ratio + UI Flatness (`enable_screen_aspect_prefilter`):** Catches messaging-app screenshots (`IMG-*-WA*`, `photo_*`, `signal-*`, or `.png`) matching mobile screen aspect ratios (`2.04–2.42`) without GPS by measuring adjacent-pixel UI flatness (`compute_ui_flatness_ratio`), while keeping textured camera photos intact.
    - **Uncropped Sharpness Filter:** Downloads aspect-preserving, watermark-free `=w512-h512-no` thumbnails and computes Laplacian variance over the inner 80% crop (`blur_laplacian_threshold: 28.0`).
    - **6-Class Utility Taxonomy:** `screenshot`, `receipt_doc`, `slide_board`, `blurry`, `product_label`, and `meme_graphic`.
-4. **Temporal Geo-Propagation & Chronological Contact Sheets:**
+4. **Offline Geo-Intelligence, Privacy-Safe People Context & Chronological Contact Sheets:**
    - During `scan`, items missing `location_name` inherit location (and missing GPS coordinates) from their nearest neighbor within ±60 minutes and 2,000 meters (`enable_temporal_geo_propagation`).
+   - An offline `GeoNames` + `SciPy cKDTree` resolver (`geo-enrich`) infers your `home_base` from distinct local calendar days, classifies photos as `home_base` / `day_trip` / `domestic_trip` / `international_trip`, and propagates trip cities to GPS-less frames (such as WhatsApp shares) via safe same-city bracketing.
+   - Optional `sync-people` indexes Google Photos people/pet clusters locally while passing only anonymized aliases (`PERSON_01`, `PET_01`) to LLMs (`privacy.send_person_names_to_llm: false`).
    - Pending items in Phase 2 are ordered chronologically (`COALESCE(taken_at_ms, 0) ASC`) so photos from the same scene share the same 3×3 contact sheet, reducing cross-cell context bleeding.
-5. **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard & Session Smoothing:**
+5. **ABTT + CSLS + FINCH/HDBSCAN/Agglomerative + PhotoTOC Event Segmentation & 4 Album Archetypes:**
    - **ABTT (All-but-the-Top)** removes embedding anisotropy via mean centering and top principal component subtraction.
    - **CSLS (Cross-Domain Similarity Local Scaling)** prevents broad "hub" albums from swallowing unrelated photos.
-   - **Clustering & Cohesion Guard (`enable_cohesion_guard`):** Supports `AgglomerativeClustering` or density-based `--cluster-algo hdbscan` (`allow_single_cluster=True`). Outlier members are pruned from large cluster candidates, and low-cohesion diffuse clusters are routed to `unassigned_review` instead of spawning grab-bag albums.
+   - **PhotoTOC Event & Trip Segmentation + Multi-View Graph (`FINCH`/`HDBSCAN`/`Agglomerative`):** Segments photo moments (`MOM_*`) via adaptive log-gap and >2 km spatial jump detection, stitches multi-day trip episodes (`TRIP_*`), boosts intra-moment/trip/people edges while enforcing `cannot-link` across distant away cities, and applies archetype-aware minimum album sizes (`travel_destination`, `event_celebration`, `people_pets`, `ongoing_theme`) alongside `Cohesion Guard`.
    - **Micro-Session Smoothing (`apply_session_smoothing`):** When ≥ 70% of photos within a 45-minute / 500-meter window map to the same thematic album, borderline strays in that window are pulled in automatically.
 6. **Interactive HTML Preview & Non-Destructive Execution:**
    - [data/plan_preview.html](data/plan_preview.html) is a self-contained offline gallery where you can uncheck items, reassign individual cards or entire groups to existing/new albums, promote `unassigned_review` shots, rename new albums, and export an updated `plan.json`.
@@ -219,9 +221,11 @@ Add-Content -Path '.\.env' -Value "GEMINI_API_KEY=$key"
 | `init-login` | Opens visible Chrome once to sign in and verify `WIZ_global_data` session tokens. | `--cdp`, `--cdp-url`, `--config` |
 | `sync-albums` | Incrementally syncs album list, renames, deletions, and thematic eligibility without scanning photos. | `--force-full`, `--config` |
 | `audit-albums` | Audits local SQLite albums offline; lists frozen reasons, noise albums, and overlapping sprawl groups. | `--config` |
-| `scan` | Phase 1: Delta-syncs albums, scans library via RPC, fetches `EzkLib` server noise hints, caches `=w512-h512-no` thumbnails, runs temporal geo-propagation & dHash burst grouping. | `--limit / -n` (default 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `scan` | Phase 1: Delta-syncs albums, scans library via RPC, fetches `EzkLib` server noise hints, caches `=w512-h512-no` thumbnails, runs temporal geo-propagation, quality/time-aware dHash burst grouping, and offline geo enrichment. | `--limit / -n` (default 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `geo-enrich` | Phase 1b: Runs offline GeoNames + `cKDTree` home-base/trip classification (`home_base`, `domestic_trip`, `international_trip`) and bracketed city propagation for GPS-less frames. | `--auto-download / --no-auto-download`, `--config` |
+| `sync-people` | Phase 1c: Read-only indexing of Google Photos People & Pets clusters with anonymized aliases (`PERSON_XX` / `PET_XX`). | `--max-clusters`, `--max-pages`, `--config` |
 | `analyze` | Phase 2: Runs local pre-filters, profiles active albums, and classifies chronological contact sheets + low-confidence single re-verification. | `--limit / -n`, `--batch-size` (default 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
-| `plan` | Phase 3: Runs ABTT+CSLS, Gemma 4 Judge, `Agglomerative`/`HDBSCAN` clustering, cohesion guard, and session smoothing to generate `plan.json` + `plan_preview.html` (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
+| `plan` | Phase 3: Runs ABTT+CSLS, Gemma 4 Judge, PhotoTOC event segmentation, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 album archetypes, cohesion guard, and session smoothing to generate `plan.json` + `plan_preview.html` (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
 | `preview` | Builds or opens the offline Interactive HTML Preview (`plan_preview.html`) from `plan.json`. | `--plan`, `--output / -o`, `--open`, `--config` |
 | `execute` | Phase 4: Shows dry-run action counts or applies approved `plan.json` writes when `--execute` is passed. | `--plan`, `--execute`, `--limit-actions` |
 | `status` | Displays album index counts, scan cursor state, pipeline progress, and recent execution history. | `--config` |
@@ -279,10 +283,11 @@ albums:
 Key sections in [config.yaml](config.yaml):
 
 * **`browser`**: `profile_dir`, `channel: "chrome"`, `headless: false`, `cdp_url`, `rpc_timeout_ms: 60000`, `thumbnail_concurrency: 8`, `thumbnail_size_param: "w512-h512-no"`.
-* **`scan`**: `library_source` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `enable_server_noise_index: true`, `server_noise_max_pages: 6`, `enable_temporal_geo_propagation: true`, `geo_propagation_max_gap_minutes: 60`, `geo_propagation_max_distance_meters: 2000.0`.
-* **`albums`**: `allow_shared_album_writes: false`, `exclude_dated_existing_albums: true`, `allowlist_existing_albums: []`, `blocklist_existing_albums: []`, `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`, `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
-* **`vision`**: `language: "tr"` (`"tr"` | `"en"`), `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`, `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`, `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`, `enrich_existing_albums: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
-* **`clustering`**: `algorithm: "agglomerative"` (`"agglomerative"` | `"hdbscan"`), `hdbscan_min_cluster_size: 5`, `hdbscan_min_samples: 3`, `min_album_size: 35`, `existing_album_min_similarity: 0.89`, `merge_min_similarity: 0.86`, `enable_cohesion_guard: true`, `min_cluster_cohesion_abtt: 0.32`, `min_cluster_cohesion_raw: 0.78`, `min_member_centroid_sim_abtt: 0.18`, `min_member_centroid_sim_raw: 0.72`, `enable_abtt_csls: true`, `abtt_top_components: 1`, `abtt_min_samples: 12`, `csls_k_albums: 5`, `csls_k_photos: 10`, `csls_auto_match_threshold: 0.16`, `csls_vision_confirm_threshold: 0.06`, `csls_borderline_threshold: 0.04`, `abtt_cluster_min_similarity: 0.25`, `enable_borderline_judge: true`, `borderline_judge_batch_size: 25`, `enable_session_smoothing: true`, `session_max_gap_minutes: 45`, `session_max_distance_meters: 500.0`, `session_min_size: 3`, `session_majority_ratio: 0.70`.
+* **`scan`**: `library_source` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `burst_max_gap_seconds: 180`, `enable_server_noise_index: true`, `server_noise_max_pages: 6`, `enable_temporal_geo_propagation: true`, `geo_propagation_max_gap_minutes: 60`, `geo_propagation_max_distance_meters: 2000.0`, `enable_geo_intelligence: true`, `auto_download_geonames: true`, `home_base_radius_km: 50.0`, `day_trip_max_km: 120.0`, `trip_geo_bracket_max_hours: 12.0`, `home_base_coords: null`, `enable_people_sync: false`, `people_sync_max_clusters: 40`, `people_sync_max_pages: 5`.
+* **`albums`**: `allow_shared_album_writes: false`, `exclude_dated_existing_albums: true`, `exclude_catchall_existing_albums: true`, `allowlist_existing_albums: []`, `blocklist_existing_albums: []`, `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`, `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
+* **`vision`**: `language: "tr"` (`"tr"` | `"en"`), `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`, `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`, `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`, `enrich_existing_albums: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
+* **`clustering`**: `algorithm: "agglomerative"` (`"agglomerative"` | `"hdbscan"` | `"finch"`), `hdbscan_min_cluster_size: 5`, `hdbscan_min_samples: 3`, `min_album_size: 35`, `enable_archetype_sizing: true`, `min_trip_album_size: 12`, `min_event_album_size: 12`, `min_people_album_size: 15`, `enable_multiview_graph: true`, `enable_cannot_link_trips: true`, `existing_album_min_similarity: 0.89`, `merge_min_similarity: 0.86`, `enable_cohesion_guard: true`, `min_cluster_cohesion_abtt: 0.32`, `min_cluster_cohesion_raw: 0.78`, `min_member_centroid_sim_abtt: 0.18`, `min_member_centroid_sim_raw: 0.72`, `enable_abtt_csls: true`, `abtt_top_components: 1`, `abtt_min_samples: 12`, `csls_k_albums: 5`, `csls_k_photos: 10`, `csls_auto_match_threshold: 0.16`, `csls_vision_confirm_threshold: 0.06`, `csls_borderline_threshold: 0.04`, `abtt_cluster_min_similarity: 0.25`, `enable_borderline_judge: true`, `borderline_judge_batch_size: 25`, `enable_session_smoothing: true`, `session_max_gap_minutes: 45`, `session_max_distance_meters: 500.0`, `session_min_size: 3`, `session_majority_ratio: 0.70`.
+* **`privacy`**: `send_person_names_to_llm: false`, `pet_cluster_names: []`.
 
 ---
 
@@ -303,7 +308,7 @@ All hard safety policies are enforced in code inside [src/safety.py](src/safety.
 
 ### Offline Test Suite & CI
 
-All **80 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
+All **111 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
 
 ```bash
 pytest -v
@@ -317,6 +322,9 @@ pytest -v
 
 ---
 
-## License
+## License & Attribution
 
 This project is licensed under the [MIT License](LICENSE).
+
+* **Location Dataset:** The optional offline reverse-geocoding cache uses [GeoNames](https://www.geonames.org/) (`cities15000.zip`), licensed under **CC BY 4.0**.
+* **Algorithmic References:** Time/space moment segmentation draws on Platt's *PhotoTOC* adaptive threshold approach; parameter-free hierarchical clustering draws on Sarfraz et al.'s *FINCH* (*First Integer Neighbor Clustering Hierarchy*).

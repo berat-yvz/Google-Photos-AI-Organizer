@@ -8,9 +8,9 @@
 
 Google Photos Library API'deki 31 Mart 2025 sonrası `photoslibrary.readonly` kısıtlamasına takılmadan, Google Fotoğraflar kütüphanenizi **tarih bazlı klasörler yerine konu ve etkinlik odaklı tematik albümlere** ayıran, kaldığı yerden devam edebilen (resumable), yerel çalışan ve Free Tier kotasına uygun Python otomasyon aracı.
 
-Araç; **Patchright** (kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili **`batchexecute` RPC** arayüzü, yerel **SQLite WAL** durum takibi, **çoklu model kota yönlendirmesi (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard** ve çevrimdışı **İnteraktif HTML Önizleme** katmanlarından oluşur.
+Araç; **Patchright** (kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili **`batchexecute` RPC** arayüzü, yerel **SQLite WAL** durum takibi, **çoklu model kota yönlendirmesi (`gemini-3.5-flash-lite` + `gemma-4-31b-it`)**, **`gemini-embedding-001`**, çevrimdışı **`GeoNames` + `cKDTree` konum/ev-gezi zekâsı**, salt-okunur **kişi/evcil hayvan anonimizasyonu (`PERSON_XX` / `PET_XX`)**, **ABTT + CSLS + FINCH/HDBSCAN/Agglomerative + PhotoTOC olay segmentasyonu + 4 albüm arketipi + Cohesion Guard** ve çevrimdışı **İnteraktif HTML Önizleme** katmanlarından oluşur.
 
-> **Düşük Donanım Gereksinimi:** Yerel ön filtreler, vektör kümeleme ve konum tamamlama işlemleri yalnızca `Pillow`, `NumPy` ve `scikit-learn` ile çalışır. GPU, PyTorch veya yerel model ağırlığı gerektirmez; 4–8 GB RAM'li standart Windows, macOS ve Linux sistemlerde sorunsuz çalışır.
+> **Düşük Donanım Gereksinimi:** Yerel ön filtreler, vektör/graf kümeleme (`FINCH`/`HDBSCAN`/`Agglomerative`), olay segmentasyonu ve konum çözümleme yalnızca `Pillow`, `NumPy`, `SciPy` ve `scikit-learn` ile çalışır. GPU, PyTorch veya yerel model ağırlığı gerektirmez; 4–8 GB RAM'li standart Windows, macOS ve Linux sistemlerde sorunsuz çalışır.
 
 ---
 
@@ -27,7 +27,7 @@ Araç; **Patchright** (kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili 
 - [Yapılandırma (`config.yaml`)](#yapılandırma-configyaml)
 - [Güvenlik Kuralları](#güvenlik-kuralları)
 - [Testler ve Sorun Giderme](#testler-ve-sorun-giderme)
-- [Lisans](#lisans)
+- [Lisans ve Atıflar](#lisans-ve-at%C4%B1flar)
 
 ---
 
@@ -39,20 +39,22 @@ Araç; **Patchright** (kalıcı Chrome oturumu), Google Fotoğraflar'ın dahili 
    - `"Doğum Günü"`, `"Anneler Günü"`, `"Babalar Günü"`, `"Sevgililer Günü"`, `"Mezuniyet Günü"`, `"Düğün Günü"`, `"Birthday"`, `"Wedding Day"` gibi kutlama temaları bu kuraldan muaftır.
    - `Z5xsfc` zaman aralığı (`start_ts_ms` / `end_ts_ms`) üzerinden tespit edilen dar aralıklı eski etkinlik albümleri (`exclude_narrow_event_albums: true`, varsayılan: ≤ 4 gün aralık, ≥ 30 gün önce, ≥ 10 öğe) de otomatik dondurulur.
    - `allowlist_existing_albums` ve `blocklist_existing_albums` ile istisnalar tanımlanabilir; `--skip-in-albums` seçeneği dondurulmuş veya paylaşılan albümlerdeki fotoğrafları da korumaya devam eder.
-   - Araç tarafından açılan yardımcı/gürültü albümleri (`Ekran Görüntüleri`, `Belgeler ve Fişler` vb.), anı albümü eşleştirme havuzundan izole tutulur.
+   - Araç tarafından açılan yardımcı/gürültü albümleri (`Ekran Görüntüleri`, `Belgeler ve Fişler` vb.) ve genel torba albümler (`exclude_catchall_existing_albums: true` — `"Arşiv albümüm"`, `"Karışık"`, `"Misc"` vb.), anı albümü eşleştirme havuzundan otomatik izole tutulur.
 3. **Yerel Ön Filtreleme (API Maliyetsiz):**
    - **Sunucu İndeksi (`EzkLib`):** Google Fotoğraflar'ın kendi arama indeksinden `"Screenshots"` ve `"Receipts"` sonuçlarını sıfır LLM kotasıyla çeker.
    - **Çok Dilli Dosya Adı Filtresi:** Türkçe, İngilizce, Almanca, Fransızca, İspanyolca/Portekizce, İtalyanca, Felemenkçe ve Lehçe ekran görüntüsü/ekran kaydı adlarını ayırır.
    - **Ekran Oranı + UI Düzlük Ölçümü (`enable_screen_aspect_prefilter`):** WhatsApp/Telegram/Signal dosyaları (`IMG-*-WA*`, `photo_*`, `signal-*`) veya `.png` görsellerde telefon ekran oranı (`2.04–2.42`), GPS yokluğu ve komşu piksel düzlük oranıyla (`compute_ui_flatness_ratio`) sohbet ekran görüntülerini yakalar, normal kamera çekimlerini ayırmaz.
    - **Kırpılmamış Keskinlik Filtresi:** En-boy oranını koruyan ve video oynatma ikonu içermeyen `=w512-h512-no` thumbnail'lerin iç %80 alanı üzerinde Laplacian varyansıyla bulanık kareleri (`blur_laplacian_threshold: 28.0`) ayırır.
    - **6 Sınıflı Yardımcı Kategorizasyonu:** `screenshot`, `receipt_doc`, `slide_board`, `blurry`, `product_label` (*"Ürün ve Alışveriş Referansları"*) ve `meme_graphic` (*"İndirilen Görseller ve Afişler"*).
-4. **Komşu Karelerden Konum Tamamlama & Kronolojik Contact-Sheet:**
+4. **Çevrimdışı Konum Zekâsı, Kişi/Evcil Hayvan Bağlamı & Kronolojik Contact-Sheet:**
    - `scan` sırasında GPS/konum bilgisi eksik kareler, ±60 dk / 2.000 m penceresindeki en yakın komşu kareden mekan adını ve eksik koordinatları alır (`enable_temporal_geo_propagation`).
+   - Çevrimdışı `GeoNames` + `SciPy cKDTree` çözümleyici (`geo-enrich`), yerel takvim günü dağılımından ev üssünü (`home_base`) çıkarır, kareleri `home_base` / `day_trip` / `domestic_trip` / `international_trip` olarak etiketler ve WhatsApp gibi GPS-siz gezi karelerine güvenli şehir parantezleme uygular.
+   - İsteğe bağlı `sync-people` komutu yüz küme adlarını yalnızca yerel DB'de tutar; Gemini/Gemma katmanlarına kişisel isim yerine anonim `PERSON_01` / `PET_01` takma adları gönderilir (`privacy.send_person_names_to_llm: false`).
    - Faz 2'de bekleyen kareler çekim zamanına göre (`COALESCE(taken_at_ms, 0) ASC`) sıralanır; böylece aynı etkinlikteki kareler aynı 3×3 contact-sheet içine düşer.
-5. **ABTT + CSLS + HDBSCAN/Agglomerative + Cohesion Guard & Oturum Düzeltmesi:**
+5. **ABTT + CSLS + FINCH/HDBSCAN/Agglomerative + PhotoTOC Olay Segmentasyonu & 4 Albüm Arketipi:**
    - **ABTT (All-but-the-Top):** Ortalama merkezleme ve baskın bileşen çıkarma ile embedding vektörlerindeki yön yığılmasını (anizotropi) düzeltir.
    - **CSLS (Cross-Domain Similarity Local Scaling):** `2 * cos(p, a) - r_A(p) - r_P(a)` metriğiyle geniş kapsamlı hub albümlerin ilgisiz kareleri çekmesini engeller.
-   - **Kümeleme ve Cohesion Guard (`enable_cohesion_guard`):** `AgglomerativeClustering` veya yoğunluk tabanlı `--cluster-algo hdbscan` (`allow_single_cluster=True`) kullanır. Büyük küme adaylarından aykırı üyeler ayıklanır; iç tutarlılığı düşük dağınık kümeler karışık (hub) albümler açmak yerine `unassigned_review` havuzuna alınır.
+   - **PhotoTOC Olay & Gezi Segmentasyonu + Çoklu-Görünümlü Graf (`FINCH`/`HDBSCAN`/`Agglomerative`):** Adaptif log-gap ve 2 km sıçrama eşiğiyle fotoğraf anlarını (`MOM_*`) ve çok günlük gezi epizotlarını (`TRIP_*`) çıkarır. Aynı an/gezi/kişi bağlarını güçlendirirken farklı uzak gezi şehirlerini `cannot-link` ile ayırır; ardından 4 albüm arketipine (`travel_destination`, `event_celebration`, `people_pets`, `ongoing_theme`) göre uyarlanmış minimum albüm boyutları ve `Cohesion Guard` uygular.
    - **Oturum Düzeltmesi (`apply_session_smoothing`):** Aynı **45 dk / 500 m** çekim penceresindeki fotoğrafların `>= %70`'i aynı albüme gidiyorsa aradaki kararsız kareler de o albüme eklenir.
 6. **İnteraktif HTML Önizleme & Geri Dönülemez İşlem Yok:**
    - [data/plan_preview.html](data/plan_preview.html) çevrimdışı tek dosyalık bir inceleme arayüzüdür. Kartların işaretini kaldırabilir, kart veya grup bazında hedef albümü değiştirebilir, `unassigned_review` karelerini mevcut ya da `+ Yeni albüm oluştur...` ile yeni bir albüme atayabilir, albüm başlıklarını düzenleyebilir ve güncellenmiş `plan.json` dosyasını dışa aktarabilirsiniz.
@@ -237,9 +239,11 @@ read -rsp "GEMINI_API_KEY (gizli): " key && echo && printf "GEMINI_API_KEY=%s\n"
 | `init-login` | Görünür Chrome penceresinde Google Fotoğraflar oturumunu açar ve `WIZ_global_data` tokenlarını doğrular. | `--cdp`, `--cdp-url`, `--config` |
 | `sync-albums` | Kütüphaneyi taramadan yalnızca mevcut albümleri delta kontrollü senkronize eder, başlık değişimlerini ve tematik uygunluğu günceller. | `--force-full`, `--config` |
 | `audit-albums` | Yerel DB'deki albümleri çevrimdışı denetler; dondurulmuş albümleri, gürültü hedeflerini ve örtüşen albüm gruplarını raporlar. | `--config` |
-| `scan` | Faz 1: Albümleri delta senkronize eder, kütüphaneyi tarar, `EzkLib` sunucu gürültü ipuçlarını çeker, `=w512-h512-no` thumbnail + konum tamamlama + dHash burst çıkarır. | `--limit / -n` (vars. 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `scan` | Faz 1: Albümleri delta senkronize eder, kütüphaneyi tarar, `EzkLib` sunucu gürültü ipuçlarını çeker, `=w512-h512-no` thumbnail + konum tamamlama + zaman/kalite odaklı dHash burst + çevrimdışı konum zekâsı çalıştırır. | `--limit / -n` (vars. 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `geo-enrich` | Faz 1b: Çevrimdışı GeoNames + `cKDTree` ile ev/gezi (`home_base`, `domestic_trip`, `international_trip`) sınıflandırması ve eksik GPS'li gezi karelerine şehir parantezleme uygular. | `--auto-download / --no-auto-download`, `--config` |
+| `sync-people` | Faz 1c: Google Fotoğraflar Kişiler/Evcil Hayvanlar küme ilişkilerini salt-okunur indeksler (anonim `PERSON_XX` / `PET_XX`). | `--max-clusters`, `--max-pages`, `--config` |
 | `analyze` | Faz 2: Yerel ön filtreler + albüm profilleme + kronolojik contact-sheet ve tekil doğrulamayla görselleri analiz eder. | `--limit / -n`, `--batch-size` (vars. 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
-| `plan` | Faz 3: ABTT+CSLS, Gemma 4 doğrulama, `Agglomerative`/`HDBSCAN`, cohesion guard ve oturum düzeltmesiyle `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
+| `plan` | Faz 3: ABTT+CSLS, Gemma 4 doğrulama, PhotoTOC olay segmentasyonu, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 albüm arketipi, cohesion guard ve oturum düzeltmesiyle `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--output / -o` |
 | `preview` | Mevcut `plan.json` dosyasından çevrimdışı interaktif HTML önizlemeyi (`plan_preview.html`) üretir veya tarayıcıda açar. | `--plan`, `--output / -o`, `--open`, `--config` |
 | `execute` | Faz 4: `plan.json` işlemlerini önizler veya `--execute` verildiğinde Google Fotoğraflar'da uygular. | `--plan`, `--execute`, `--limit-actions` |
 | `status` | Albüm indeksi, tarama imleci durumu, pipeline metrikleri ve son plan geçmişini özetler. | `--config` |
@@ -304,26 +308,32 @@ Tüm davranış eşikleri [config.yaml](config.yaml) üzerinden kod değiştirme
 * **`browser`**:
   - `profile_dir`, `channel: "chrome"`, `headless: false`, `cdp_url`, `rpc_timeout_ms: 60000`, `thumbnail_concurrency: 8`, `thumbnail_size_param: "w512-h512-no"`.
 * **`scan`**:
-  - `library_source: "library"` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`.
+  - `library_source: "library"` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `burst_max_gap_seconds: 180`.
   - `enable_server_noise_index: true`, `server_noise_max_pages: 6`.
   - `enable_temporal_geo_propagation: true`, `geo_propagation_max_gap_minutes: 60`, `geo_propagation_max_distance_meters: 2000.0`.
+  - `enable_geo_intelligence: true`, `auto_download_geonames: true`, `home_base_radius_km: 50.0`, `day_trip_max_km: 120.0`, `trip_geo_bracket_max_hours: 12.0`, `home_base_coords: null`.
+  - `enable_people_sync: false`, `people_sync_max_clusters: 40`, `people_sync_max_pages: 5`.
 * **`albums`**:
-  - `allow_shared_album_writes: false`, `exclude_dated_existing_albums: true`, `allowlist_existing_albums: []`, `blocklist_existing_albums: []`.
+  - `allow_shared_album_writes: false`, `exclude_dated_existing_albums: true`, `exclude_catchall_existing_albums: true`, `allowlist_existing_albums: []`, `blocklist_existing_albums: []`.
   - `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`.
   - `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
 * **`vision`**:
   - `language: "tr"` (`"tr"` | `"en"`, üretilen albüm başlıkları, gürültü albümleri ve LLM talimatlarının dili).
-  - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`.
+  - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`.
   - `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`.
   - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`.
   - `enrich_existing_albums: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
 * **`clustering`**:
-  - `algorithm: "agglomerative"` (`"agglomerative"` | `"hdbscan"`), `hdbscan_min_cluster_size: 5`, `hdbscan_min_samples: 3`.
-  - `min_album_size: 35`, `existing_album_min_similarity: 0.89`, `merge_min_similarity: 0.86`.
+  - `algorithm: "agglomerative"` (`"agglomerative"` | `"hdbscan"` | `"finch"`), `hdbscan_min_cluster_size: 5`, `hdbscan_min_samples: 3`.
+  - `min_album_size: 35`, `enable_archetype_sizing: true`, `min_trip_album_size: 12`, `min_event_album_size: 12`, `min_people_album_size: 15`.
+  - `enable_multiview_graph: true`, `multiview_moment_boost: 0.08`, `multiview_trip_boost: 0.12`, `multiview_people_boost: 0.10`, `enable_cannot_link_trips: true`.
+  - `existing_album_min_similarity: 0.89`, `merge_min_similarity: 0.86`.
   - `enable_cohesion_guard: true`, `min_cluster_cohesion_abtt: 0.32`, `min_cluster_cohesion_raw: 0.78`, `min_member_centroid_sim_abtt: 0.18`, `min_member_centroid_sim_raw: 0.72`.
   - `enable_abtt_csls: true`, `abtt_top_components: 1`, `abtt_min_samples: 12`, `csls_k_albums: 5`, `csls_k_photos: 10`, `csls_auto_match_threshold: 0.16`, `csls_vision_confirm_threshold: 0.06`, `csls_borderline_threshold: 0.04`, `abtt_cluster_min_similarity: 0.25`.
   - `enable_borderline_judge: true`, `borderline_judge_batch_size: 25`.
   - `enable_session_smoothing: true`, `session_max_gap_minutes: 45`, `session_max_distance_meters: 500.0`, `session_min_size: 3`, `session_majority_ratio: 0.70`.
+* **`privacy`**:
+  - `send_person_names_to_llm: false`, `pet_cluster_names: []`.
 * **`paths`**:
   - `db_path`, `thumbnails_dir`, `album_samples_dir`, `contact_sheets_dir`, `plan_path`, `plan_preview_path`, `logs_dir`.
 
@@ -353,7 +363,7 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **80 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **111 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
@@ -369,6 +379,9 @@ Projedeki tüm fazları kapsayan **80 birim ve entegrasyon testi** (`pytest`) Go
 
 ---
 
-## Lisans
+## Lisans ve Atıflar
 
 Bu proje [MIT Lisansı](LICENSE) altında açık kaynaklı olarak lisanslanmıştır.
+
+* **Konum Veri Seti:** Çevrimdışı ters coğrafi kodlama önbelleği isteğe bağlı olarak [GeoNames](https://www.geonames.org/) (`cities15000.zip`) verilerini indirir (**CC BY 4.0** lisansı altında sunulmaktadır).
+* **Algoritmik Referanslar:** Zaman/mekân tabanlı fotoğraf anı segmentasyonu Platt'ın *PhotoTOC* uyarlanabilir eşik yaklaşımından; parametresiz graf kümeleme ise Sarfraz vd. *FINCH* (*First Integer Neighbor Clustering Hierarchy*) algoritmasından esinlenmiştir.
