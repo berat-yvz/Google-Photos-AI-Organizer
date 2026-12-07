@@ -249,14 +249,44 @@ class HomeBase:
         return asdict(self)
 
 
+def normalize_wgs84_coords(lat: Any, lon: Any) -> tuple[float, float] | None:
+    """
+    Normalize WGS84 latitude/longitude pairs, automatically converting Google Photos
+    E7 fixed-point microdegree coordinates (scaled by 1e7) into decimal degrees.
+    Returns None when values are missing, non-finite, or out of valid WGS84 range.
+    """
+    if lat is None or lon is None:
+        return None
+    try:
+        lat_f = float(lat)
+        lon_f = float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
+        return None
+    if abs(lat_f) > 90.0 or abs(lon_f) > 180.0:
+        lat_f /= 10_000_000.0
+        lon_f /= 10_000_000.0
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+        return None
+    return lat_f, lon_f
+
+
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Compute great-circle distance in kilometers between two WGS84 points."""
+    norm1 = normalize_wgs84_coords(lat1, lon1)
+    norm2 = normalize_wgs84_coords(lat2, lon2)
+    if norm1 is not None:
+        lat1, lon1 = norm1
+    if norm2 is not None:
+        lat2, lon2 = norm2
     p1 = math.radians(lat1)
     p2 = math.radians(lat2)
     dp = math.radians(lat2 - lat1)
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
-    return 2.0 * _EARTH_RADIUS_KM * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+    a = max(0.0, min(1.0, a))
+    return 2.0 * _EARTH_RADIUS_KM * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
 def _latlon_to_unit_xyz(lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
@@ -334,28 +364,36 @@ class OfflineGeoResolver:
     ) -> list[GeoPlace | None]:
         if not coords:
             return []
-        lats = np.array([float(c[0]) for c in coords], dtype=np.float64)
-        lons = np.array([float(c[1]) for c in coords], dtype=np.float64)
+        valid_positions: list[int] = []
+        valid_coords: list[tuple[float, float]] = []
+        for idx, (raw_lat, raw_lon) in enumerate(coords):
+            norm = normalize_wgs84_coords(raw_lat, raw_lon)
+            if norm is not None:
+                valid_positions.append(idx)
+                valid_coords.append(norm)
+
+        out: list[GeoPlace | None] = [None] * len(coords)
+        if not valid_coords:
+            return out
+
+        lats = np.array([c[0] for c in valid_coords], dtype=np.float64)
+        lons = np.array([c[1] for c in valid_coords], dtype=np.float64)
         q_xyz = _latlon_to_unit_xyz(lats, lons)
         _, idxs = self._tree.query(q_xyz, k=1)
 
-        out: list[GeoPlace | None] = []
-        for (q_lat, q_lon), raw_idx in zip(coords, np.atleast_1d(idxs), strict=True):
+        for pos, (q_lat, q_lon), raw_idx in zip(valid_positions, valid_coords, np.atleast_1d(idxs), strict=True):
             c_lat, c_lon, city, admin1, cc = self._entries[int(raw_idx)]
-            dist_km = haversine_km(float(q_lat), float(q_lon), c_lat, c_lon)
+            dist_km = haversine_km(q_lat, q_lon, c_lat, c_lon)
             if dist_km > max_distance_km:
-                out.append(None)
                 continue
-            out.append(
-                GeoPlace(
-                    city=city,
-                    admin1=admin1,
-                    country_code=cc,
-                    country_name=_COUNTRY_NAMES.get(cc, cc),
-                    lat=c_lat,
-                    lon=c_lon,
-                    distance_km=round(dist_km, 2),
-                )
+            out[pos] = GeoPlace(
+                city=city,
+                admin1=admin1,
+                country_code=cc,
+                country_name=_COUNTRY_NAMES.get(cc, cc),
+                lat=c_lat,
+                lon=c_lon,
+                distance_km=round(dist_km, 2),
             )
         return out
 
@@ -422,7 +460,8 @@ def infer_home_bases(
     calendar days per geographic cluster rather than raw photo volume.
     """
     if manual_home_coords is not None:
-        m_lat, m_lon = float(manual_home_coords[0]), float(manual_home_coords[1])
+        norm_manual = normalize_wgs84_coords(manual_home_coords[0], manual_home_coords[1])
+        m_lat, m_lon = norm_manual if norm_manual is not None else (float(manual_home_coords[0]), float(manual_home_coords[1]))
         place = resolver.resolve(m_lat, m_lon) if resolver is not None else None
         return [
             HomeBase(
@@ -438,18 +477,16 @@ def infer_home_bases(
             )
         ]
 
-    geo_records = [
-        r
-        for r in records
-        if r.get("geo_lat") is not None and r.get("geo_lon") is not None
-    ]
+    geo_records: list[tuple[dict[str, Any], float, float]] = []
+    for r in records:
+        norm = normalize_wgs84_coords(r.get("geo_lat"), r.get("geo_lon"))
+        if norm is not None:
+            geo_records.append((r, norm[0], norm[1]))
     if not geo_records:
         return []
 
     clusters: list[dict[str, Any]] = []
-    for rec in geo_records:
-        lat = float(rec["geo_lat"])
-        lon = float(rec["geo_lon"])
+    for rec, lat, lon in geo_records:
         ts = rec.get("taken_at_ms")
         tz = rec.get("timezone_offset_ms")
         local_day: int | None = None
@@ -548,8 +585,10 @@ def classify_mobility_state(
         return "unknown", None
 
     primary = home_bases[0]
-    if lat is not None and lon is not None:
-        dist_km = min(haversine_km(lat, lon, hb.lat, hb.lon) for hb in home_bases)
+    norm = normalize_wgs84_coords(lat, lon)
+    if norm is not None:
+        n_lat, n_lon = norm
+        dist_km = min(haversine_km(n_lat, n_lon, hb.lat, hb.lon) for hb in home_bases)
         rounded = round(dist_km, 2)
         if dist_km <= home_radius_km:
             return "home_base", rounded

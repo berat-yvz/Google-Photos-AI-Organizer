@@ -308,7 +308,7 @@ All hard safety policies are enforced in code inside [src/safety.py](src/safety.
 
 ### Offline Test Suite & CI
 
-All **112 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
+All **113 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
 
 ```bash
 pytest -v

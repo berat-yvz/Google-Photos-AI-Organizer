@@ -10,7 +10,9 @@ from src.geo_intelligence import (
     HomeBase,
     OfflineGeoResolver,
     classify_mobility_state,
+    haversine_km,
     infer_home_bases,
+    normalize_wgs84_coords,
 )
 from src.models import RpcLibraryItem
 
@@ -250,3 +252,52 @@ def test_database_enrich_photos_geo_intelligence_and_bracket_propagation(tmp_pat
         # Cross-city transit photo must NOT be guessed as Vienna or Prague
         assert rows["TRANSIT_NOGPS"]["geo_city"] is None
         assert rows["TRANSIT_NOGPS"]["mobility_state"] == "away_tz_hint"
+
+
+def test_e7_microdegree_gps_normalization_and_db_migration(tmp_path: Path):
+    import sqlite3
+
+    # E7 fixed-point microdegrees -> decimal degrees
+    norm = normalize_wgs84_coords(410217830.0, 288935596.0)
+    assert norm is not None
+    assert abs(norm[0] - 41.021783) < 1e-6
+    assert abs(norm[1] - 28.8935596) < 1e-6
+    assert normalize_wgs84_coords(9_999_999_999.0, 0.0) is None
+
+    # Antipodal / edge points never raise ValueError in haversine_km
+    assert haversine_km(0.0, 0.0, 0.0, 180.0) > 20_000.0
+    assert haversine_km(410217830.0, 288935596.0, 41.021783, 28.8935596) < 0.01
+
+    # Simulate an existing DB storing E7 coordinates before upgrade
+    db_path = tmp_path / "legacy_e7.db"
+    day_ms = 86_400_000
+    t0 = 1_745_000_000_000
+    with Database(db_path) as db:
+        db.upsert_photos_batch(
+            [
+                RpcLibraryItem(
+                    media_key=f"E7_{i}",
+                    dedup_key=f"DE7_{i}",
+                    thumbnail_url=f"https://lh3/{i}",
+                    timestamp=t0 + i * day_ms,
+                    timezone_offset=10_800_000,
+                )
+                for i in range(4)
+            ]
+        )
+    # Inject E7 rows directly via raw sqlite to simulate pre-fix DB state
+    raw_conn = sqlite3.connect(str(db_path))
+    raw_conn.execute("UPDATE photos SET geo_lat = 410217830.0, geo_lon = 288935596.0")
+    raw_conn.commit()
+    raw_conn.close()
+
+    resolver = OfflineGeoResolver.from_seed_only()
+    with Database(db_path) as db:
+        row = db.conn.execute("SELECT geo_lat, geo_lon FROM photos WHERE media_key = 'E7_0'").fetchone()
+        assert row is not None
+        assert 40.0 < row["geo_lat"] < 42.0
+        assert 28.0 < row["geo_lon"] < 30.0
+
+        stats = db.enrich_photos_geo_intelligence(resolver)
+        assert stats["home_base_city"] == "İstanbul"
+        assert stats["home_base_photos"] == 4

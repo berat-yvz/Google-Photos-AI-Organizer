@@ -363,7 +363,7 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **112 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **113 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

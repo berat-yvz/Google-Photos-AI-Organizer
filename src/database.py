@@ -13,6 +13,7 @@ from src.geo_intelligence import (
     OfflineGeoResolver,
     classify_mobility_state,
     infer_home_bases,
+    normalize_wgs84_coords,
 )
 from src.metadata_utils import classify_media_source, parse_date_from_filename
 from src.models import (
@@ -241,6 +242,19 @@ class Database:
             self.conn.execute("ALTER TABLE photos ADD COLUMN server_noise_hint TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at_ms);"
+        )
+        # Idempotent migration: heal legacy Google Photos E7 microdegree coordinates to WGS84 decimal degrees
+        self.conn.execute(
+            """
+            UPDATE photos
+            SET geo_lat = geo_lat / 10000000.0,
+                geo_lon = geo_lon / 10000000.0
+            WHERE geo_lat IS NOT NULL
+              AND geo_lon IS NOT NULL
+              AND (ABS(geo_lat) > 90.0 OR ABS(geo_lon) > 180.0)
+              AND ABS(geo_lat) <= 900000000.0
+              AND ABS(geo_lon) <= 1800000000.0
+            """
         )
 
         vision_cols = {
@@ -578,16 +592,13 @@ class Database:
             in_album = 1 if item.dedup_key in album_keys else 0
             status = overrides.get(item.media_key, "pending")
             taken_at_ms = item.timestamp if item.timestamp is not None else item.creation_timestamp
-            geo_lat = (
-                float(item.location_coords[0])
+            norm_coords = (
+                normalize_wgs84_coords(item.location_coords[0], item.location_coords[1])
                 if item.location_coords and len(item.location_coords) >= 2
                 else None
             )
-            geo_lon = (
-                float(item.location_coords[1])
-                if item.location_coords and len(item.location_coords) >= 2
-                else None
-            )
+            geo_lat = norm_coords[0] if norm_coords is not None else None
+            geo_lon = norm_coords[1] if norm_coords is not None else None
             rows.append(
                 (
                     item.media_key,
@@ -1058,9 +1069,11 @@ class Database:
         gps_indices: list[int] = []
         gps_coords: list[tuple[float, float]] = []
         for idx, rec in enumerate(records):
-            if rec["geo_lat"] is not None and rec["geo_lon"] is not None:
+            norm = normalize_wgs84_coords(rec.get("geo_lat"), rec.get("geo_lon"))
+            if norm is not None:
+                rec["geo_lat"], rec["geo_lon"] = norm
                 gps_indices.append(idx)
-                gps_coords.append((float(rec["geo_lat"]), float(rec["geo_lon"])))
+                gps_coords.append(norm)
 
         resolved_coords = 0
         filled_missing_loc = 0

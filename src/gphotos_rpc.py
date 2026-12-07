@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
+from src.geo_intelligence import normalize_wgs84_coords
 from src.models import (
     RpcAlbum,
     RpcAlbumItem,
@@ -212,7 +213,11 @@ def parse_library_item(item_data: Any) -> RpcLibraryItem | None:
         is_owned = not any(isinstance(sub, list) and 27 in sub for sub in ownership_markers)
 
     coords = safe_get(item_data, -1, "129168200", 1, 0)
-    loc_coords = coords if isinstance(coords, list) else None
+    loc_coords: list[float] | None = None
+    if isinstance(coords, list) and len(coords) >= 2:
+        norm_coords = normalize_wgs84_coords(coords[0], coords[1])
+        if norm_coords is not None:
+            loc_coords = [norm_coords[0], norm_coords[1]]
     loc_name = safe_get(item_data, -1, "129168200", 1, 4, 0, 1, 0, 0)
 
     return RpcLibraryItem(
