@@ -70,6 +70,9 @@ class RpcAlbumItem(BaseModel):
     album_item_media_key: str
     dedup_key: str
     thumb_url: str | None = None
+    timestamp: int | None = None
+    timezone_offset: int | None = None
+    creation_timestamp: int | None = None
 
 
 class RpcLibraryItem(BaseModel):
@@ -104,6 +107,9 @@ class RpcBulkMediaInfo(BaseModel):
     file_name: str | None = None
     description_full: str | None = None
     size_bytes: int | None = None
+    timestamp: int | None = None
+    timezone_offset: int | None = None
+    creation_timestamp: int | None = None
 
 
 class GridCellAnalysis(BaseModel):

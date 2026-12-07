@@ -18,6 +18,7 @@ from src.cluster_planner import run_plan
 from src.config import load_config
 from src.database import Database
 from src.executor import run_execute
+from src.geo_intelligence import OfflineGeoResolver
 from src.preview_report import build_preview_from_plan_file
 from src.safety import SafetyViolationError
 from src.vision_analyzer import DailyQuotaExhaustedError, MissingApiKeyError, run_analyze
@@ -115,6 +116,53 @@ def audit_albums_cmd(
     """Yerel veritabanındaki mevcut albümleri denetler, dondurma nedenlerini ve örtüşen albümleri listeler."""
     config = load_config(config_path)
     run_audit_albums(config)
+
+
+@app.command("geo-enrich")
+def geo_enrich_cmd(
+    no_download: bool = typer.Option(
+        False,
+        "--no-download",
+        help="GeoNames cities15000 veritabanını indirmeden yalnızca yerleşik/önbellek şehirleriyle çalıştır.",
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Yerel DB'deki GPS koordinatlarını çevrimdışı çözer, Ev Üssünü (Home Base) bulur ve gezi konumlarını tamamlar."""
+    config = load_config(config_path)
+    config.ensure_directories()
+    geo_cache_dir = config.resolve_path("data/.cache/geo")
+    auto_dl = config.scan.auto_download_geonames and not no_download
+    resolver = OfflineGeoResolver.from_cache_or_seed(geo_cache_dir, auto_download=auto_dl)
+    manual_home = (
+        (float(config.scan.home_base_coords[0]), float(config.scan.home_base_coords[1]))
+        if config.scan.home_base_coords and len(config.scan.home_base_coords) >= 2
+        else None
+    )
+    with Database(config.resolve_path(config.paths.db_path)) as db:
+        stats = db.enrich_photos_geo_intelligence(
+            resolver,
+            home_base_radius_km=config.scan.home_base_radius_km,
+            day_trip_max_km=config.scan.day_trip_max_km,
+            trip_bracket_max_hours=config.scan.trip_geo_bracket_max_hours,
+            manual_home_coords=manual_home,
+        )
+
+    table = Table(title="Çevrimdışı Geo-Zeka Özeti")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="bold green", justify="right")
+    table.add_row(
+        "Ev Üssü (Home Base)",
+        f"{stats['home_base_city']} ({stats['home_base_days']} farklı gün)"
+        if stats["home_base_city"]
+        else "Tespit edilemedi",
+    )
+    table.add_row("Koordinattan Çözülen Kare", str(stats["resolved_coords"]))
+    table.add_row("Eksik location_name Doldurulan", str(stats["filled_missing_location_names"]))
+    table.add_row("Ev Üssü Çekimi (home_base)", str(stats["home_base_photos"]))
+    table.add_row("Günübirlik Çekim (day_trip)", str(stats["day_trip_photos"]))
+    table.add_row("Şehir Dışı / Yurt Dışı Gezi", str(stats["trip_photos"]))
+    table.add_row("Gezi Arası Tamamlanan (Bracket)", str(stats["bracket_propagated"]))
+    console.print(table)
 
 
 @app.command("analyze")

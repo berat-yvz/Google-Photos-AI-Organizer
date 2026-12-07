@@ -9,6 +9,12 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
+from src.geo_intelligence import (
+    OfflineGeoResolver,
+    classify_mobility_state,
+    infer_home_bases,
+)
+from src.metadata_utils import classify_media_source, parse_date_from_filename
 from src.models import PlanActionItem, RpcAlbum, RpcAlbumItem, RpcBulkMediaInfo, RpcLibraryItem
 from src.safety import is_existing_album_eligible, is_noise_album_title
 
@@ -37,6 +43,7 @@ CREATE TABLE IF NOT EXISTS album_photos (
     dedup_key TEXT NOT NULL,
     album_item_media_key TEXT,
     thumb_url TEXT,
+    taken_at_ms INTEGER,
     is_sample INTEGER NOT NULL DEFAULT 0,
     sample_thumb_path TEXT,
     PRIMARY KEY (album_media_key, dedup_key)
@@ -58,11 +65,24 @@ CREATE TABLE IF NOT EXISTS photos (
     description TEXT,
     location_name TEXT,
     taken_at_ms INTEGER,
+    timezone_offset_ms INTEGER,
+    uploaded_at_ms INTEGER,
+    filename_parsed_ts_ms INTEGER,
     geo_lat REAL,
     geo_lon REAL,
+    geo_city TEXT,
+    geo_admin1 TEXT,
+    geo_country_code TEXT,
+    geo_country_name TEXT,
+    distance_from_home_km REAL,
+    mobility_state TEXT,
     res_width INTEGER,
     res_height INTEGER,
     is_video INTEGER NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    is_live_photo INTEGER NOT NULL DEFAULT 0,
+    source_hint TEXT,
+    sharpness_score REAL,
     is_archived INTEGER NOT NULL DEFAULT 0,
     is_owned INTEGER NOT NULL DEFAULT 1,
     in_existing_album INTEGER NOT NULL DEFAULT 0,
@@ -145,16 +165,49 @@ class Database:
         if "modified_ts_ms" not in album_cols:
             self.conn.execute("ALTER TABLE albums ADD COLUMN modified_ts_ms INTEGER")
 
+        album_photo_cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(album_photos)").fetchall()
+        }
+        if "taken_at_ms" not in album_photo_cols:
+            self.conn.execute("ALTER TABLE album_photos ADD COLUMN taken_at_ms INTEGER")
+
         photo_cols = {
             row["name"]
             for row in self.conn.execute("PRAGMA table_info(photos)").fetchall()
         }
         if "taken_at_ms" not in photo_cols:
             self.conn.execute("ALTER TABLE photos ADD COLUMN taken_at_ms INTEGER")
+        if "timezone_offset_ms" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN timezone_offset_ms INTEGER")
+        if "uploaded_at_ms" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN uploaded_at_ms INTEGER")
+        if "filename_parsed_ts_ms" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN filename_parsed_ts_ms INTEGER")
         if "geo_lat" not in photo_cols:
             self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lat REAL")
         if "geo_lon" not in photo_cols:
             self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lon REAL")
+        if "geo_city" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_city TEXT")
+        if "geo_admin1" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_admin1 TEXT")
+        if "geo_country_code" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_country_code TEXT")
+        if "geo_country_name" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_country_name TEXT")
+        if "distance_from_home_km" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN distance_from_home_km REAL")
+        if "mobility_state" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN mobility_state TEXT")
+        if "is_favorite" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0")
+        if "is_live_photo" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN is_live_photo INTEGER NOT NULL DEFAULT 0")
+        if "source_hint" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN source_hint TEXT")
+        if "sharpness_score" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN sharpness_score REAL")
         if "server_noise_hint" not in photo_cols:
             self.conn.execute("ALTER TABLE photos ADD COLUMN server_noise_hint TEXT")
         self.conn.execute(
@@ -384,6 +437,7 @@ class Database:
                 item.dedup_key,
                 item.album_item_media_key,
                 item.thumb_url,
+                item.timestamp,
                 1 if item.dedup_key in sample_set else 0,
                 paths_map.get(item.dedup_key),
             )
@@ -399,13 +453,48 @@ class Database:
                 self.conn.executemany(
                     """
                     INSERT OR REPLACE INTO album_photos (
-                        album_media_key, dedup_key, album_item_media_key, thumb_url, is_sample, sample_thumb_path
+                        album_media_key, dedup_key, album_item_media_key, thumb_url,
+                        taken_at_ms, is_sample, sample_thumb_path
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     rows,
                 )
         return len(rows)
+
+    def backfill_album_time_ranges_from_items(self) -> int:
+        """Populate missing albums.start_ts_ms / end_ts_ms from album_photos (or joined photos) timestamps."""
+        cur = self.conn.execute(
+            """
+            SELECT a.album_media_key,
+                   MIN(COALESCE(ap.taken_at_ms, p.taken_at_ms)) AS min_ts,
+                   MAX(COALESCE(ap.taken_at_ms, p.taken_at_ms)) AS max_ts
+            FROM albums a
+            JOIN album_photos ap ON ap.album_media_key = a.album_media_key
+            LEFT JOIN photos p ON p.dedup_key = ap.dedup_key
+            WHERE (a.start_ts_ms IS NULL OR a.end_ts_ms IS NULL)
+              AND COALESCE(ap.taken_at_ms, p.taken_at_ms) IS NOT NULL
+            GROUP BY a.album_media_key
+            """
+        )
+        updates = [
+            (int(r["min_ts"]), int(r["max_ts"]), str(r["album_media_key"]))
+            for r in cur.fetchall()
+            if r["min_ts"] is not None and r["max_ts"] is not None
+        ]
+        if not updates:
+            return 0
+        with self.conn:
+            self.conn.executemany(
+                """
+                UPDATE albums
+                SET start_ts_ms = COALESCE(start_ts_ms, ?),
+                    end_ts_ms = COALESCE(end_ts_ms, ?)
+                WHERE album_media_key = ?
+                """,
+                updates,
+            )
+        return len(updates)
 
     def update_album_sample_paths(self, album_media_key: str, sample_paths: dict[str, str]) -> None:
         if not sample_paths:
@@ -458,11 +547,15 @@ class Database:
                     item.description_short,
                     item.location_name,
                     taken_at_ms,
+                    item.timezone_offset,
+                    item.creation_timestamp,
                     geo_lat,
                     geo_lon,
                     item.res_width,
                     item.res_height,
                     1 if item.video_duration is not None else 0,
+                    1 if item.is_favorite else 0,
+                    1 if item.is_live_photo else 0,
                     1 if item.is_archived else 0,
                     1 if item.is_owned else 0,
                     in_album,
@@ -477,22 +570,27 @@ class Database:
                 f"""
                 INSERT INTO photos (
                     media_key, dedup_key, url, thumbnail_url, description,
-                    location_name, taken_at_ms, geo_lat, geo_lon,
-                    res_width, res_height, is_video,
+                    location_name, taken_at_ms, timezone_offset_ms, uploaded_at_ms,
+                    geo_lat, geo_lon, res_width, res_height, is_video,
+                    is_favorite, is_live_photo,
                     is_archived, is_owned, in_existing_album, status, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(media_key) DO UPDATE SET
                     dedup_key = excluded.dedup_key,
                     thumbnail_url = excluded.thumbnail_url,
                     description = COALESCE(photos.description, excluded.description),
                     location_name = COALESCE(excluded.location_name, photos.location_name),
                     taken_at_ms = COALESCE(excluded.taken_at_ms, photos.taken_at_ms),
+                    timezone_offset_ms = COALESCE(excluded.timezone_offset_ms, photos.timezone_offset_ms),
+                    uploaded_at_ms = COALESCE(excluded.uploaded_at_ms, photos.uploaded_at_ms),
                     geo_lat = COALESCE(excluded.geo_lat, photos.geo_lat),
                     geo_lon = COALESCE(excluded.geo_lon, photos.geo_lon),
                     res_width = COALESCE(excluded.res_width, photos.res_width),
                     res_height = COALESCE(excluded.res_height, photos.res_height),
                     is_video = excluded.is_video,
+                    is_favorite = excluded.is_favorite,
+                    is_live_photo = excluded.is_live_photo,
                     is_archived = excluded.is_archived,
                     is_owned = excluded.is_owned,
                     in_existing_album = excluded.in_existing_album,
@@ -507,18 +605,57 @@ class Database:
         return len(rows)
 
     def update_photo_metadata_batch(self, infos: Iterable[RpcBulkMediaInfo]) -> int:
-        rows = [
-            (info.file_name, info.description_full, info.media_key)
-            for info in infos
-        ]
-        if not rows:
+        info_list = list(infos)
+        if not info_list:
             return 0
+
+        existing_flags: dict[str, tuple[bool, str | None]] = {}
+        keys = [info.media_key for info in info_list]
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = self.conn.execute(
+                f"SELECT media_key, is_live_photo, server_noise_hint FROM photos WHERE media_key IN ({placeholders})",
+                chunk,
+            )
+            for row in cur.fetchall():
+                existing_flags[str(row["media_key"])] = (
+                    bool(row["is_live_photo"]),
+                    row["server_noise_hint"],
+                )
+
+        rows = []
+        for info in info_list:
+            is_live, srv_hint = existing_flags.get(info.media_key, (False, None))
+            fn_ts = parse_date_from_filename(info.file_name)
+            src_hint = classify_media_source(
+                info.file_name,
+                is_live_photo=is_live,
+                server_noise_hint=srv_hint,
+            )
+            rows.append(
+                (
+                    info.file_name,
+                    info.description_full,
+                    info.timestamp,
+                    info.timezone_offset,
+                    info.creation_timestamp,
+                    fn_ts,
+                    src_hint,
+                    info.media_key,
+                )
+            )
         with self.conn:
             self.conn.executemany(
                 """
                 UPDATE photos
                 SET file_name = COALESCE(?, file_name),
                     description = COALESCE(NULLIF(?, ''), description),
+                    taken_at_ms = COALESCE(taken_at_ms, ?),
+                    timezone_offset_ms = COALESCE(timezone_offset_ms, ?),
+                    uploaded_at_ms = COALESCE(uploaded_at_ms, ?),
+                    filename_parsed_ts_ms = COALESCE(?, filename_parsed_ts_ms),
+                    source_hint = COALESCE(?, source_hint),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE media_key = ?
                 """,
@@ -532,6 +669,7 @@ class Database:
         thumb_path: str | None,
         phash: str | None,
         error_message: str | None = None,
+        sharpness_score: float | None = None,
     ) -> None:
         with self.conn:
             self.conn.execute(
@@ -539,11 +677,12 @@ class Database:
                 UPDATE photos
                 SET thumb_path = COALESCE(?, thumb_path),
                     phash = COALESCE(?, phash),
+                    sharpness_score = COALESCE(?, sharpness_score),
                     error_message = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE media_key = ?
                 """,
-                (thumb_path, phash, error_message, media_key),
+                (thumb_path, phash, sharpness_score, error_message, media_key),
             )
 
     def update_burst_groups(self, assignments: dict[str, tuple[str, bool]]) -> int:
@@ -576,6 +715,28 @@ class Database:
             """
         )
         return [(row["media_key"], row["phash"]) for row in cur.fetchall()]
+
+    def get_photos_for_burst_grouping(
+        self,
+    ) -> list[tuple[str, str, int | None, float | None, int]]:
+        cur = self.conn.execute(
+            """
+            SELECT media_key, phash, taken_at_ms, sharpness_score, is_favorite
+            FROM photos
+            WHERE status = 'pending' AND phash IS NOT NULL AND phash != ''
+            ORDER BY COALESCE(taken_at_ms, 0) ASC, discovered_at ASC, media_key ASC
+            """
+        )
+        return [
+            (
+                str(row["media_key"]),
+                str(row["phash"]),
+                row["taken_at_ms"],
+                row["sharpness_score"],
+                int(row["is_favorite"] or 0),
+            )
+            for row in cur.fetchall()
+        ]
 
     def get_existing_protected_media_keys(self) -> set[str]:
         placeholders = ",".join("?" for _ in _PROTECTED_RE_SCAN_STATUSES)
@@ -700,8 +861,10 @@ class Database:
         cur = self.conn.execute(
             f"""
             SELECT media_key, dedup_key, thumb_path, file_name, description, location_name,
-                   taken_at_ms, res_width, res_height, geo_lat, server_noise_hint,
-                   is_video, burst_group_id, is_burst_rep, in_existing_album
+                   taken_at_ms, timezone_offset_ms, res_width, res_height, geo_lat,
+                   geo_city, geo_country_code, geo_country_name, distance_from_home_km, mobility_state,
+                   server_noise_hint, is_video, is_favorite, is_live_photo,
+                   source_hint, sharpness_score, burst_group_id, is_burst_rep, in_existing_album
             FROM photos
             WHERE {where_sql}
             ORDER BY COALESCE(taken_at_ms, 0) ASC, discovered_at ASC, media_key ASC
@@ -801,6 +964,187 @@ class Database:
                     updates,
                 )
         return len(updates)
+
+    def enrich_photos_geo_intelligence(
+        self,
+        resolver: OfflineGeoResolver,
+        *,
+        home_base_radius_km: float = 50.0,
+        day_trip_max_km: float = 120.0,
+        min_home_base_days: int = 3,
+        trip_bracket_max_hours: float = 12.0,
+        manual_home_coords: tuple[float, float] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Resolve GPS coordinates via offline GeoNames index, fill missing location_name,
+        infer distinct-day-weighted home bases, classify mobility_state, and propagate
+        trip city context across GPS-less photos bracketed inside the same trip city.
+        """
+        raw_rows = self.conn.execute(
+            """
+            SELECT media_key, taken_at_ms, timezone_offset_ms, location_name,
+                   geo_lat, geo_lon, geo_city, geo_admin1, geo_country_code,
+                   geo_country_name, distance_from_home_km, mobility_state
+            FROM photos
+            ORDER BY COALESCE(taken_at_ms, 0) ASC, media_key ASC
+            """
+        ).fetchall()
+
+        records: list[dict[str, Any]] = [dict(r) for r in raw_rows]
+        if not records:
+            return {
+                "resolved_coords": 0,
+                "filled_missing_location_names": 0,
+                "home_bases": [],
+                "home_base_city": "",
+                "home_base_days": 0,
+                "home_base_photos": 0,
+                "day_trip_photos": 0,
+                "trip_photos": 0,
+                "bracket_propagated": 0,
+            }
+
+        # Step 1: Batch reverse-geocode all records with GPS coordinates
+        gps_indices: list[int] = []
+        gps_coords: list[tuple[float, float]] = []
+        for idx, rec in enumerate(records):
+            if rec["geo_lat"] is not None and rec["geo_lon"] is not None:
+                gps_indices.append(idx)
+                gps_coords.append((float(rec["geo_lat"]), float(rec["geo_lon"])))
+
+        resolved_coords = 0
+        filled_missing_loc = 0
+        if gps_coords:
+            places = resolver.resolve_batch(gps_coords)
+            for idx, place in zip(gps_indices, places, strict=True):
+                if place is None:
+                    continue
+                rec = records[idx]
+                rec["geo_city"] = place.city
+                rec["geo_admin1"] = place.admin1
+                rec["geo_country_code"] = place.country_code
+                rec["geo_country_name"] = place.country_name
+                resolved_coords += 1
+                if not (rec.get("location_name") or "").strip():
+                    rec["location_name"] = place.city
+                    filled_missing_loc += 1
+
+        # Step 2: Infer primary/secondary home bases and persist to scan_state
+        home_bases = infer_home_bases(
+            records,
+            radius_km=home_base_radius_km,
+            min_days=min_home_base_days,
+            manual_home_coords=manual_home_coords,
+            resolver=resolver,
+        )
+        self.set_scan_state(
+            "home_bases_json",
+            json.dumps([hb.to_dict() for hb in home_bases], ensure_ascii=False),
+        )
+
+        # Step 3: Classify mobility state and distance from nearest home base
+        for rec in records:
+            m_state, dist_km = classify_mobility_state(
+                rec.get("geo_lat"),
+                rec.get("geo_lon"),
+                country_code=rec.get("geo_country_code"),
+                timezone_offset_ms=rec.get("timezone_offset_ms"),
+                home_bases=home_bases,
+                home_radius_km=home_base_radius_km,
+                day_trip_max_km=day_trip_max_km,
+            )
+            rec["mobility_state"] = m_state
+            rec["distance_from_home_km"] = dist_km
+
+        # Step 4: Bracketed trip city propagation for GPS-less photos (e.g. WhatsApp)
+        anchors = [
+            rec
+            for rec in records
+            if rec.get("taken_at_ms") is not None
+            and (rec.get("geo_city") or "").strip()
+            and rec.get("mobility_state") in {"domestic_trip", "international_trip"}
+        ]
+        anchors.sort(key=lambda r: (int(r["taken_at_ms"]), str(r["media_key"])))
+        anchor_ts = [int(a["taken_at_ms"]) for a in anchors]
+        max_bracket_ms = max(1, int(round(trip_bracket_max_hours * 3_600_000)))
+
+        bracket_propagated = 0
+        if anchors:
+            for rec in records:
+                if rec.get("taken_at_ms") is None or (rec.get("geo_city") or "").strip():
+                    continue
+                ts = int(rec["taken_at_ms"])
+                pos = bisect_left(anchor_ts, ts)
+                if pos <= 0 or pos >= len(anchors):
+                    continue
+                prev_a = anchors[pos - 1]
+                next_a = anchors[pos]
+                if (ts - int(prev_a["taken_at_ms"])) > max_bracket_ms:
+                    continue
+                if (int(next_a["taken_at_ms"]) - ts) > max_bracket_ms:
+                    continue
+                if (
+                    prev_a.get("geo_city") == next_a.get("geo_city")
+                    and prev_a.get("geo_country_code") == next_a.get("geo_country_code")
+                ):
+                    rec["geo_city"] = prev_a["geo_city"]
+                    rec["geo_admin1"] = prev_a.get("geo_admin1")
+                    rec["geo_country_code"] = prev_a.get("geo_country_code")
+                    rec["geo_country_name"] = prev_a.get("geo_country_name")
+                    rec["mobility_state"] = prev_a["mobility_state"]
+                    rec["distance_from_home_km"] = prev_a.get("distance_from_home_km")
+                    if not (rec.get("location_name") or "").strip():
+                        rec["location_name"] = prev_a["geo_city"]
+                    bracket_propagated += 1
+
+        # Step 5: Persist enriched geo metadata
+        update_rows = [
+            (
+                rec.get("location_name"),
+                rec.get("geo_city"),
+                rec.get("geo_admin1"),
+                rec.get("geo_country_code"),
+                rec.get("geo_country_name"),
+                rec.get("distance_from_home_km"),
+                rec.get("mobility_state"),
+                str(rec["media_key"]),
+            )
+            for rec in records
+        ]
+        with self.conn:
+            self.conn.executemany(
+                """
+                UPDATE photos
+                SET location_name = ?,
+                    geo_city = ?,
+                    geo_admin1 = ?,
+                    geo_country_code = ?,
+                    geo_country_name = ?,
+                    distance_from_home_km = ?,
+                    mobility_state = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE media_key = ?
+                """,
+                update_rows,
+            )
+
+        home_photos = sum(1 for r in records if r.get("mobility_state") == "home_base")
+        day_trip_photos = sum(1 for r in records if r.get("mobility_state") == "day_trip")
+        trip_photos = sum(
+            1 for r in records if r.get("mobility_state") in {"domestic_trip", "international_trip"}
+        )
+        primary = home_bases[0] if home_bases else None
+        return {
+            "resolved_coords": resolved_coords,
+            "filled_missing_location_names": filled_missing_loc,
+            "home_bases": [hb.to_dict() for hb in home_bases],
+            "home_base_city": primary.city if primary else "",
+            "home_base_days": primary.distinct_days if primary else 0,
+            "home_base_photos": home_photos,
+            "day_trip_photos": day_trip_photos,
+            "trip_photos": trip_photos,
+            "bracket_propagated": bracket_propagated,
+        }
 
     def update_server_noise_hints(
         self,
@@ -1058,6 +1402,11 @@ class Database:
             SELECT p.media_key,
                    p.dedup_key,
                    p.location_name,
+                   p.geo_city,
+                   p.geo_country_code,
+                   p.geo_country_name,
+                   p.distance_from_home_km,
+                   p.mobility_state,
                    p.taken_at_ms,
                    p.geo_lat,
                    p.geo_lon,

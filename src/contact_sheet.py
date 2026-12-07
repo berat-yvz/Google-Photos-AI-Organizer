@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import imagehash
 import numpy as np
@@ -72,23 +74,40 @@ def hamming_distance_hex(hex_a: str, hex_b: str) -> int:
 
 
 def assign_burst_groups(
-    items: list[tuple[str, str]],
+    items: Iterable[tuple[Any, ...]],
     max_distance: int = 5,
+    max_time_gap_seconds: float | None = 180.0,
 ) -> dict[str, tuple[str, bool]]:
     """
-    Group visually near-identical photos by 64-bit dHash Hamming distance.
+    Group visually near-identical photos by 64-bit dHash Hamming distance and time proximity.
 
     Args:
-        items: List of (media_key, dhash_hex) pairs in discovery order.
+        items: Sequence of `(media_key, dhash_hex)` or
+            `(media_key, dhash_hex, taken_at_ms, sharpness_score, is_favorite)` tuples.
         max_distance: Maximum Hamming distance (out of 64 bits) to treat as same burst.
+        max_time_gap_seconds: Maximum capture-time separation when both timestamps exist
+            (`None` or `<= 0` disables the time window).
 
     Returns:
         Mapping media_key -> (burst_group_id, is_burst_rep).
     """
-    leaders: list[tuple[str, int, str]] = []  # (rep_media_key, hash_int, group_id)
-    assignments: dict[str, tuple[str, bool]] = {}
+    max_gap_ms = (
+        int(max_time_gap_seconds * 1000)
+        if max_time_gap_seconds is not None and max_time_gap_seconds > 0
+        else None
+    )
+    leaders: list[tuple[int, str, int | None]] = []  # (hash_int, group_id, taken_at_ms)
+    group_members: dict[str, list[tuple[int, str, bool, float | None]]] = {}
 
-    for media_key, hex_hash in items:
+    for orig_idx, entry in enumerate(items):
+        if len(entry) < 2:
+            continue
+        media_key = str(entry[0])
+        hex_hash = str(entry[1] or "")
+        taken_at_ms = int(entry[2]) if len(entry) >= 3 and entry[2] is not None else None
+        sharpness = float(entry[3]) if len(entry) >= 4 and entry[3] is not None else None
+        is_fav = bool(entry[4]) if len(entry) >= 5 and entry[4] is not None else False
+
         if not hex_hash:
             continue
         try:
@@ -97,17 +116,39 @@ def assign_burst_groups(
             continue
 
         matched_group: str | None = None
-        for _, leader_int, group_id in leaders:
+        for leader_int, group_id, leader_ts in leaders:
             if (h_int ^ leader_int).bit_count() <= max_distance:
+                if (
+                    max_gap_ms is not None
+                    and taken_at_ms is not None
+                    and leader_ts is not None
+                    and abs(taken_at_ms - leader_ts) > max_gap_ms
+                ):
+                    continue
                 matched_group = group_id
                 break
 
-        if matched_group is not None:
-            assignments[media_key] = (matched_group, False)
-        else:
-            group_id = f"burst_{media_key[:12]}"
-            leaders.append((media_key, h_int, group_id))
-            assignments[media_key] = (group_id, True)
+        if matched_group is None:
+            matched_group = f"burst_{media_key[:12]}"
+            leaders.append((h_int, matched_group, taken_at_ms))
+
+        group_members.setdefault(matched_group, []).append(
+            (orig_idx, media_key, is_fav, sharpness)
+        )
+
+    assignments: dict[str, tuple[str, bool]] = {}
+    for group_id, members in group_members.items():
+        best = max(
+            members,
+            key=lambda m: (
+                1 if m[2] else 0,
+                m[3] if m[3] is not None else -1.0,
+                -m[0],
+            ),
+        )
+        best_key = best[1]
+        for _, mkey, _, _ in members:
+            assignments[mkey] = (group_id, mkey == best_key)
 
     return assignments
 

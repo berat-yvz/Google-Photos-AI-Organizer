@@ -23,8 +23,10 @@ from src.contact_sheet import (
     assign_burst_groups,
     build_sized_thumbnail_url,
     compute_dhash_hex,
+    compute_laplacian_sharpness,
 )
 from src.database import Database
+from src.geo_intelligence import OfflineGeoResolver
 from src.gphotos_rpc import AuthenticationRequiredError, GPhotosRpcClient
 from src.models import RpcAlbum, RpcAlbumItem, RpcLibraryItem
 from src.safety import is_existing_album_eligible, is_noise_album_title
@@ -378,6 +380,18 @@ async def _sync_existing_albums(
         for album_key, path_map in album_sample_paths.items():
             db.update_album_sample_paths(album_key, path_map)
 
+    backfilled = db.backfill_album_time_ranges_from_items()
+    if backfilled > 0:
+        db.recompute_album_eligibility(
+            exclude_dated=config.albums.exclude_dated_existing_albums,
+            allowlist=config.albums.allowlist_existing_albums,
+            blocklist=config.albums.blocklist_existing_albums,
+            exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+            narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+            narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+            narrow_event_min_items=config.albums.narrow_event_min_items,
+        )
+
     return albums, samples_downloaded, albums_delta_skipped
 
 
@@ -617,7 +631,17 @@ async def run_scan(
                     if ok:
                         try:
                             phash = compute_dhash_hex(dest)
-                            db.update_photo_thumb_and_hash(item.media_key, str(dest), phash)
+                            sharpness = (
+                                compute_laplacian_sharpness(dest)
+                                if item.video_duration is None
+                                else None
+                            )
+                            db.update_photo_thumb_and_hash(
+                                item.media_key,
+                                str(dest),
+                                phash,
+                                sharpness_score=sharpness,
+                            )
                             downloaded_count += 1
                         except Exception as exc:
                             db.update_photo_thumb_and_hash(
@@ -638,10 +662,11 @@ async def run_scan(
             else:
                 downloaded_count = 0
 
-            pending_hashes = db.get_photos_with_phash_pending()
+            pending_hashes = db.get_photos_for_burst_grouping()
             burst_assignments = assign_burst_groups(
                 pending_hashes,
                 max_distance=config.scan.burst_hamming_threshold,
+                max_time_gap_seconds=config.scan.burst_max_gap_seconds,
             )
             db.update_burst_groups(burst_assignments)
             geo_propagated = 0
@@ -649,6 +674,31 @@ async def run_scan(
                 geo_propagated = db.propagate_temporal_locations(
                     max_gap_minutes=config.scan.geo_propagation_max_gap_minutes,
                     max_distance_meters=config.scan.geo_propagation_max_distance_meters,
+                )
+            geo_stats: dict[str, Any] = {
+                "resolved_coords": 0,
+                "filled_missing_location_names": 0,
+                "home_base_city": "",
+                "home_base_days": 0,
+                "bracket_propagated": 0,
+            }
+            if config.scan.enable_geo_intelligence:
+                geo_cache_dir = config.resolve_path("data/.cache/geo")
+                resolver = OfflineGeoResolver.from_cache_or_seed(
+                    geo_cache_dir,
+                    auto_download=config.scan.auto_download_geonames,
+                )
+                manual_home = (
+                    (float(config.scan.home_base_coords[0]), float(config.scan.home_base_coords[1]))
+                    if config.scan.home_base_coords and len(config.scan.home_base_coords) >= 2
+                    else None
+                )
+                geo_stats = db.enrich_photos_geo_intelligence(
+                    resolver,
+                    home_base_radius_km=config.scan.home_base_radius_km,
+                    day_trip_max_km=config.scan.day_trip_max_km,
+                    trip_bracket_max_hours=config.scan.trip_geo_bracket_max_hours,
+                    manual_home_coords=manual_home,
                 )
             db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
@@ -666,6 +716,9 @@ async def run_scan(
         "thumbnails_cached": downloaded_count,
         "burst_duplicates": burst_dups,
         "geo_propagated": geo_propagated,
+        "geo_resolved": int(geo_stats.get("resolved_coords", 0)),
+        "geo_bracket_propagated": int(geo_stats.get("bracket_propagated", 0)),
+        "home_base_city": str(geo_stats.get("home_base_city") or ""),
         "saved_cursor": saved_cursor,
     }
 
@@ -687,5 +740,9 @@ async def run_scan(
     )
     table.add_row("Seri Çekim (Burst) Kopyası", str(summary["burst_duplicates"]))
     table.add_row("Komşu Karelerden Konum Tamamlanan", str(summary["geo_propagated"]))
+    table.add_row("Çevrimdışı Geo-Kodlanan (Şehir/Ülke)", str(summary["geo_resolved"]))
+    table.add_row("Gezi Arası Konum Tamamlanan (Bracket)", str(summary["geo_bracket_propagated"]))
+    if summary["home_base_city"]:
+        table.add_row("Tespit Edilen Ev Üssü (Home Base)", summary["home_base_city"])
     console.print(table)
     return summary

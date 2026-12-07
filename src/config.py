@@ -25,11 +25,18 @@ class ScanConfig(BaseModel):
     skip_in_albums: bool = True
     album_sample_count: int = Field(default=5, ge=1, le=20)
     burst_hamming_threshold: int = Field(default=5, ge=0, le=64)
+    burst_max_gap_seconds: int = Field(default=180, ge=0, le=86400)
     enable_server_noise_index: bool = True
     server_noise_max_pages: int = Field(default=6, ge=1, le=50)
     enable_temporal_geo_propagation: bool = True
     geo_propagation_max_gap_minutes: int = Field(default=60, ge=1, le=720)
     geo_propagation_max_distance_meters: float = Field(default=2000.0, ge=50.0, le=50000.0)
+    enable_geo_intelligence: bool = True
+    auto_download_geonames: bool = True
+    home_base_radius_km: float = Field(default=50.0, ge=5.0, le=500.0)
+    day_trip_max_km: float = Field(default=120.0, ge=20.0, le=1000.0)
+    trip_geo_bracket_max_hours: float = Field(default=12.0, ge=1.0, le=72.0)
+    home_base_coords: list[float] | None = None
 
 
 class AlbumsConfig(BaseModel):

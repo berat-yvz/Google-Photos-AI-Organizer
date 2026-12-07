@@ -168,6 +168,9 @@ def detect_zero_token_noise(row: Any, config: AppConfig) -> tuple[str, str, floa
     file_name = str(_row_get(row, "file_name") or "")
     thumb_path = _row_get(row, "thumb_path")
     is_video = bool(_row_get(row, "is_video"))
+    is_favorite = bool(_row_get(row, "is_favorite"))
+    is_live_photo = bool(_row_get(row, "is_live_photo"))
+    cached_sharpness = _row_get(row, "sharpness_score")
     server_hint = (_row_get(row, "server_noise_hint") or "").strip()
 
     if server_hint in {"screenshot", "receipt_doc"}:
@@ -187,7 +190,7 @@ def detect_zero_token_noise(row: Any, config: AppConfig) -> tuple[str, str, floa
             f"Ekran görüntüsü dosya adı: {file_name}",
         )
 
-    if config.vision.enable_screen_aspect_prefilter:
+    if config.vision.enable_screen_aspect_prefilter and not is_live_photo:
         res_w = _row_get(row, "res_width")
         res_h = _row_get(row, "res_height")
         geo_lat = _row_get(row, "geo_lat")
@@ -223,10 +226,15 @@ def detect_zero_token_noise(row: Any, config: AppConfig) -> tuple[str, str, floa
     if (
         config.vision.enable_blur_prefilter
         and not is_video
+        and not is_favorite
         and thumb_path
         and Path(thumb_path).exists()
     ):
-        sharpness = compute_laplacian_sharpness(thumb_path)
+        sharpness = (
+            float(cached_sharpness)
+            if cached_sharpness is not None
+            else compute_laplacian_sharpness(thumb_path)
+        )
         if sharpness < config.vision.blur_laplacian_threshold:
             return (
                 "blurry",

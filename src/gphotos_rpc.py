@@ -100,7 +100,9 @@ def parse_wrb_fr_response(response_body: str, rpcid: str) -> Any:
 
 
 def _to_epoch_ms(val: Any) -> int | None:
-    """Convert numeric seconds/milliseconds timestamp into integer milliseconds."""
+    """Convert numeric seconds/milliseconds timestamp (or [ts, tz] pair) into integer milliseconds."""
+    if isinstance(val, list):
+        val = val[0] if val else None
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
@@ -114,6 +116,19 @@ def _to_epoch_ms(val: Any) -> int | None:
     if num < 10_000_000_000:
         return int(num * 1000)
     return int(num)
+
+
+def _to_int_or_none(val: Any) -> int | None:
+    """Convert numeric offset value into an integer, preserving signed offsets."""
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if s and (s.isdigit() or (s[0] in "+-" and s[1:].isdigit())):
+            return int(s)
+    return None
 
 
 def parse_album_entry(item_data: Any) -> RpcAlbum | None:
@@ -131,8 +146,8 @@ def parse_album_entry(item_data: Any) -> RpcAlbum | None:
         is_shared=bool(safe_get(item_data, -1, "72930366", 4, default=False)),
         auth_key=safe_get(item_data, -1, "72930366", 5),
         creation_ts_ms=_to_epoch_ms(safe_get(meta, 4)),
-        start_ts_ms=_to_epoch_ms(safe_get(meta, 5)),
-        end_ts_ms=_to_epoch_ms(safe_get(meta, 6)),
+        start_ts_ms=_to_epoch_ms(safe_get(meta, 5)) or _to_epoch_ms(safe_get(meta, 0)),
+        end_ts_ms=_to_epoch_ms(safe_get(meta, 6)) or _to_epoch_ms(safe_get(meta, 1)),
         modified_ts_ms=_to_epoch_ms(safe_get(meta, 9)),
     )
 
@@ -160,6 +175,9 @@ def parse_album_item(item_data: Any) -> RpcAlbumItem | None:
         album_item_media_key=album_item_key,
         dedup_key=dedup_key,
         thumb_url=safe_get(item_data, 1, 0),
+        timestamp=_to_epoch_ms(safe_get(item_data, 2)),
+        timezone_offset=_to_int_or_none(safe_get(item_data, 4)),
+        creation_timestamp=_to_epoch_ms(safe_get(item_data, 5)),
     )
 
 
@@ -263,6 +281,9 @@ def parse_bulk_media_info(data: Any) -> list[RpcBulkMediaInfo]:
                 description_full=safe_get(entry, 1, 2),
                 file_name=safe_get(entry, 1, 3),
                 size_bytes=safe_get(entry, 1, 9),
+                timestamp=_to_epoch_ms(safe_get(entry, 1, 6)),
+                timezone_offset=_to_int_or_none(safe_get(entry, 1, 7)),
+                creation_timestamp=_to_epoch_ms(safe_get(entry, 1, 8)),
             )
         )
     return results
