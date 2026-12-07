@@ -26,7 +26,7 @@ from src.models import (
 )
 from src.safety import is_existing_album_eligible, is_noise_album_title
 
-_PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized")
+_PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized", "skipped")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS albums (
@@ -256,6 +256,24 @@ class Database:
               AND ABS(geo_lon) <= 1800000000.0
             """
         )
+        # Idempotent migration: heal real Unix-second timestamps (1973-2286) into milliseconds
+        self.conn.execute(
+            """
+            UPDATE photos
+            SET taken_at_ms = CASE
+                    WHEN taken_at_ms IS NOT NULL AND taken_at_ms >= 100000000 AND taken_at_ms < 10000000000
+                    THEN taken_at_ms * 1000
+                    ELSE taken_at_ms
+                END,
+                uploaded_at_ms = CASE
+                    WHEN uploaded_at_ms IS NOT NULL AND uploaded_at_ms >= 100000000 AND uploaded_at_ms < 10000000000
+                    THEN uploaded_at_ms * 1000
+                    ELSE uploaded_at_ms
+                END
+            WHERE (taken_at_ms IS NOT NULL AND taken_at_ms >= 100000000 AND taken_at_ms < 10000000000)
+               OR (uploaded_at_ms IS NOT NULL AND uploaded_at_ms >= 100000000 AND uploaded_at_ms < 10000000000)
+            """
+        )
 
         vision_cols = {
             row["name"]
@@ -457,6 +475,7 @@ class Database:
                    a.item_count,
                    a.is_shared,
                    a.is_thematic_eligible,
+                   a.source,
                    a.modified_ts_ms,
                    COUNT(ap.dedup_key) AS stored_photo_rows,
                    SUM(
@@ -480,6 +499,7 @@ class Database:
                 "item_count": int(row["item_count"] or 0),
                 "is_shared": bool(row["is_shared"]),
                 "is_thematic_eligible": bool(row["is_thematic_eligible"]),
+                "source": str(row["source"] or "existing"),
                 "modified_ts_ms": row["modified_ts_ms"],
                 "stored_photo_rows": int(row["stored_photo_rows"] or 0),
                 "stored_sample_count": int(row["stored_sample_count"] or 0),
@@ -591,7 +611,18 @@ class Database:
         for item in items:
             in_album = 1 if item.dedup_key in album_keys else 0
             status = overrides.get(item.media_key, "pending")
-            taken_at_ms = item.timestamp if item.timestamp is not None else item.creation_timestamp
+            raw_taken = item.timestamp if item.timestamp is not None else item.creation_timestamp
+            taken_at_ms = (
+                int(raw_taken) * 1000
+                if raw_taken is not None and 100_000_000 <= int(raw_taken) < 10_000_000_000
+                else raw_taken
+            )
+            uploaded_at_ms = (
+                int(item.creation_timestamp) * 1000
+                if item.creation_timestamp is not None
+                and 100_000_000 <= int(item.creation_timestamp) < 10_000_000_000
+                else item.creation_timestamp
+            )
             norm_coords = (
                 normalize_wgs84_coords(item.location_coords[0], item.location_coords[1])
                 if item.location_coords and len(item.location_coords) >= 2
@@ -609,7 +640,7 @@ class Database:
                     item.location_name,
                     taken_at_ms,
                     item.timezone_offset,
-                    item.creation_timestamp,
+                    uploaded_at_ms,
                     geo_lat,
                     geo_lon,
                     item.res_width,
@@ -806,6 +837,21 @@ class Database:
             _PROTECTED_RE_SCAN_STATUSES,
         )
         return {row[0] for row in cur.fetchall()}
+
+    def get_ready_pending_media_keys(self) -> set[str]:
+        """Return media_keys already in 'pending' status with a valid cached thumbnail."""
+        cur = self.conn.execute(
+            """
+            SELECT media_key, thumb_path
+            FROM photos
+            WHERE status = 'pending' AND thumb_path IS NOT NULL AND thumb_path != ''
+            """
+        )
+        return {
+            str(row["media_key"])
+            for row in cur.fetchall()
+            if Path(str(row["thumb_path"])).exists()
+        }
 
     def get_albums_needing_enrichment(
         self,
@@ -1297,6 +1343,7 @@ class Database:
                     is_noise = excluded.is_noise,
                     noise_type = excluded.noise_type,
                     confidence = excluded.confidence,
+                    embedding_blob = NULL,
                     model_used = excluded.model_used,
                     analyzed_at = CURRENT_TIMESTAMP
                 """,
@@ -1331,6 +1378,7 @@ class Database:
                    va.is_noise,
                    va.noise_type,
                    va.confidence,
+                   va.embedding_blob,
                    va.model_used
             FROM photos p
             JOIN photos rep
@@ -1361,6 +1409,7 @@ class Database:
                 r["is_noise"],
                 r["noise_type"],
                 r["confidence"],
+                r["embedding_blob"],
                 f"burst_inherit:{r['model_used']}",
             )
             for r in rows
@@ -1372,10 +1421,10 @@ class Database:
                 INSERT OR REPLACE INTO vision_analyses (
                     media_key, visual_summary, primary_domain, social_context, activity_label,
                     theme, tags_json, suggested_album,
-                    matched_existing_album, is_noise, noise_type, confidence, model_used,
+                    matched_existing_album, is_noise, noise_type, confidence, embedding_blob, model_used,
                     analyzed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
                 insert_rows,
             )
@@ -1798,6 +1847,46 @@ class Database:
                 )
         return len(rows)
 
+    def sync_plan_actions_for_execution(
+        self,
+        plan_run_id: str,
+        actions: list[PlanActionItem],
+    ) -> int:
+        """Upsert non-completed plan actions from an edited/loaded plan.json before Phase 4 execution."""
+        if not actions:
+            return 0
+        rows = [
+            (
+                plan_run_id,
+                a.media_key,
+                a.action_type,
+                a.target_album_title,
+                a.target_album_key,
+                a.similarity_score,
+            )
+            for a in actions
+        ]
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO plan_actions (
+                    plan_run_id, media_key, action_type, target_album_title,
+                    target_album_key, similarity_score, execution_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'pending')
+                ON CONFLICT(media_key) DO UPDATE SET
+                    plan_run_id = excluded.plan_run_id,
+                    action_type = excluded.action_type,
+                    target_album_title = excluded.target_album_title,
+                    target_album_key = excluded.target_album_key,
+                    similarity_score = excluded.similarity_score,
+                    error_log = NULL
+                WHERE plan_actions.execution_status != 'completed'
+                """,
+                rows,
+            )
+        return len(rows)
+
     def get_completed_plan_media_keys(self) -> set[str]:
         """Return media_keys already organized or completed in plan_actions."""
         cur = self.conn.execute(
@@ -1946,7 +2035,10 @@ class Database:
             self.conn.executemany(
                 """
                 UPDATE plan_actions
-                SET execution_status = 'completed',
+                SET action_type = 'skip',
+                    target_album_title = NULL,
+                    target_album_key = NULL,
+                    execution_status = 'completed',
                     executed_at = CURRENT_TIMESTAMP,
                     error_log = NULL
                 WHERE media_key = ?

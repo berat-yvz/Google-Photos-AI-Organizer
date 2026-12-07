@@ -944,6 +944,62 @@ def _split_clusters_on_cannot_link(
     return out
 
 
+def _has_trip_cannot_link_conflict(
+    rows_a: list[Any],
+    rows_b: list[Any],
+    *,
+    enabled: bool = True,
+) -> bool:
+    """Return True if two groups contain away-from-home trip photos from distant cities."""
+    if not enabled or not rows_a or not rows_b:
+        return False
+
+    trip_states = {"domestic_trip", "international_trip"}
+
+    def _extract_trip_pts(rows: list[Any]) -> list[tuple[str, str, float | None, float | None]]:
+        pts: list[tuple[str, str, float | None, float | None]] = []
+        for r in rows:
+            mstate = str(_row_get(r, "mobility_state") or "")
+            city = str(_row_get(r, "geo_city") or "").strip().casefold()
+            if mstate not in trip_states or not city:
+                continue
+            cc = str(_row_get(r, "geo_country_code") or "").strip().casefold()
+            lat = _row_get(r, "geo_lat")
+            lon = _row_get(r, "geo_lon")
+            pts.append(
+                (
+                    city,
+                    cc,
+                    float(lat) if lat is not None else None,
+                    float(lon) if lon is not None else None,
+                )
+            )
+        return pts
+
+    pts_a = _extract_trip_pts(rows_a)
+    if not pts_a:
+        return False
+    pts_b = _extract_trip_pts(rows_b)
+    if not pts_b:
+        return False
+
+    for c_a, cc_a, lat_a, lon_a in pts_a:
+        for c_b, cc_b, lat_b, lon_b in pts_b:
+            if c_a == c_b:
+                continue
+            if cc_a and cc_b and cc_a != cc_b:
+                return True
+            if (
+                lat_a is not None
+                and lon_a is not None
+                and lat_b is not None
+                and lon_b is not None
+                and haversine_km(lat_a, lon_a, lat_b, lon_b) > 150.0
+            ):
+                return True
+    return False
+
+
 def _cluster_unmatched_vectors(
     unmatched_mat: np.ndarray,
     *,
@@ -1156,6 +1212,12 @@ def run_plan(
             return service
 
         # --- Prepare multi-sample centroids for owned existing albums ---
+        is_en = (config.vision.language or "tr").strip().lower() == "en"
+        canonical_map_lower = {
+            k.strip().lower(): v.strip()
+            for k, v in config.albums.canonical_album_map.items()
+            if k and v and k.strip() and v.strip()
+        }
         album_centroids: dict[str, np.ndarray] = {}
         album_title_by_key: dict[str, str] = {}
         album_summary_by_key: dict[str, str] = {}
@@ -1181,6 +1243,21 @@ def run_plan(
             else:
                 texts = _parse_album_enrichment_texts(title, alb["description_enriched"])
                 albums_needing_embed.append((akey, texts))
+
+        def _resolve_canonical_album_key(akey: str) -> str:
+            cur_key = akey
+            seen_keys: set[str] = set()
+            while cur_key not in seen_keys:
+                seen_keys.add(cur_key)
+                title_lc = album_title_by_key.get(cur_key, "").strip().lower()
+                mapped_title = canonical_map_lower.get(title_lc)
+                if not mapped_title:
+                    break
+                mapped_key = album_key_by_title_lower.get(mapped_title.lower())
+                if not mapped_key or mapped_key == cur_key:
+                    break
+                cur_key = mapped_key
+            return cur_key
 
         if albums_needing_embed:
             if only_cached_embeddings:
@@ -1229,11 +1306,6 @@ def run_plan(
                             progress.advance(task_id)
 
         # --- Stage 1: Partition noise vs non-noise photos ---
-        canonical_map_lower = {
-            k.strip().lower(): v.strip()
-            for k, v in config.albums.canonical_album_map.items()
-            if k and v and k.strip() and v.strip()
-        }
         actions: list[PlanActionItem] = []
         non_noise_rows: list[Any] = []
         noise_album_cache: dict[str, tuple[str, str] | None] = {}
@@ -1296,22 +1368,37 @@ def run_plan(
             send_names=config.privacy.send_person_names_to_llm,
         )
         photo_vectors: dict[str, np.ndarray] = {}
+        known_vec_by_text: dict[str, np.ndarray] = {}
+        semantic_text_by_key: dict[str, str] = {}
+        for row in non_noise_rows:
+            p_labels = [
+                str(e["label"])
+                for e in people_map.get(str(_row_get(row, "dedup_key") or ""), [])
+                if e.get("label")
+            ]
+            sem_text = _build_photo_semantic_text(row, people_labels=p_labels)
+            semantic_text_by_key[row["media_key"]] = sem_text
+            if row["embedding_blob"]:
+                vec = normalize_vector(unpack_vector(row["embedding_blob"]))
+                photo_vectors[row["media_key"]] = vec
+                known_vec_by_text.setdefault(sem_text, vec)
+
+        reused_blob_updates: list[tuple[bytes, str]] = []
         photos_needing_embed: list[tuple[str, str]] = []
         for row in non_noise_rows:
-            if row["embedding_blob"]:
-                photo_vectors[row["media_key"]] = normalize_vector(unpack_vector(row["embedding_blob"]))
+            mkey = row["media_key"]
+            if mkey in photo_vectors:
+                continue
+            sem_text = semantic_text_by_key[mkey]
+            cached_vec = known_vec_by_text.get(sem_text)
+            if cached_vec is not None:
+                photo_vectors[mkey] = cached_vec
+                reused_blob_updates.append((pack_vector(cached_vec), mkey))
             else:
-                p_labels = [
-                    str(e["label"])
-                    for e in people_map.get(str(_row_get(row, "dedup_key") or ""), [])
-                    if e.get("label")
-                ]
-                photos_needing_embed.append(
-                    (
-                        row["media_key"],
-                        _build_photo_semantic_text(row, people_labels=p_labels),
-                    )
-                )
+                photos_needing_embed.append((mkey, sem_text))
+
+        if reused_blob_updates:
+            db.update_photo_embeddings_batch(reused_blob_updates)
 
         if photos_needing_embed:
             if only_cached_embeddings:
@@ -1321,7 +1408,22 @@ def run_plan(
                     f"[yellow]--only-cached-embeddings etkin: Vektörü olmayan {deferred_count} normal fotoğraf ertelendi; "
                     f"önbellekteki {len(non_noise_rows)} normal + {len(actions)} gürültü fotoğrafı planlanıyor.[/yellow]"
                 )
+                if not non_noise_rows and not actions:
+                    console.print(
+                        "[yellow]--only-cached-embeddings: Planlanacak hazır vektörlü veya gürültü fotoğrafı bulunamadı; mevcut plan korunuyor.[/yellow]"
+                    )
+                    return PlanDocument(
+                        plan_run_id=plan_run_id,
+                        generated_at=generated_at,
+                        total_photos=0,
+                        actions=[],
+                        unassigned_review=[],
+                    )
             else:
+                keys_by_text: dict[str, list[str]] = {}
+                for mkey, sem_text in photos_needing_embed:
+                    keys_by_text.setdefault(sem_text, []).append(mkey)
+                unique_embed_items = list(keys_by_text.items())
                 embed_batch_limit = 40
                 with Progress(
                     SpinnerColumn(),
@@ -1334,18 +1436,22 @@ def run_plan(
                         "Fotoğraf embedding vektörleri hesaplanıyor...",
                         total=len(photos_needing_embed),
                     )
-                    for idx in range(0, len(photos_needing_embed), embed_batch_limit):
-                        chunk = photos_needing_embed[idx : idx + embed_batch_limit]
+                    for idx in range(0, len(unique_embed_items), embed_batch_limit):
+                        chunk = unique_embed_items[idx : idx + embed_batch_limit]
                         vecs = _get_service().embed_texts(
-                            [txt for _, txt in chunk],
+                            [txt for txt, _ in chunk],
                             batch_size=embed_batch_limit,
                         )
                         blob_updates: list[tuple[bytes, str]] = []
-                        for (mkey, _), vec in zip(chunk, vecs, strict=True):
-                            photo_vectors[mkey] = vec
-                            blob_updates.append((pack_vector(vec), mkey))
+                        chunk_photo_count = 0
+                        for (_txt, mkeys), vec in zip(chunk, vecs, strict=True):
+                            packed = pack_vector(vec)
+                            for mkey in mkeys:
+                                photo_vectors[mkey] = vec
+                                blob_updates.append((packed, mkey))
+                                chunk_photo_count += 1
                         db.update_photo_embeddings_batch(blob_updates)
-                        progress.advance(task_id, advance=len(chunk))
+                        progress.advance(task_id, advance=chunk_photo_count)
 
         # --- Stage 2: Priority matching to existing owned albums (ABTT + CSLS + LLM Judge) ---
         unmatched_rows: list[Any] = []
@@ -1437,11 +1543,12 @@ def run_plan(
                             and float(csls_row[vision_idx]) >= 0.0
                             and float(raw_sims[vision_idx]) >= effective_merge_min_sim - 0.02
                         ):
+                            cand_key = _resolve_canonical_album_key(str(vision_key))
                             borderline_candidates.append(
                                 (
                                     f"J{len(borderline_candidates) + 1}",
                                     row,
-                                    str(vision_key),
+                                    cand_key,
                                     float(csls_row[vision_idx]),
                                     float(raw_sims[vision_idx]),
                                 )
@@ -1451,11 +1558,12 @@ def run_plan(
                             best_csls >= config.clustering.csls_borderline_threshold
                             and best_raw >= effective_merge_min_sim - 0.02
                         ):
+                            cand_key = _resolve_canonical_album_key(best_key)
                             borderline_candidates.append(
                                 (
                                     f"J{len(borderline_candidates) + 1}",
                                     row,
-                                    best_key,
+                                    cand_key,
                                     best_csls,
                                     best_raw,
                                 )
@@ -1475,11 +1583,12 @@ def run_plan(
                         matched_sim = best_sim
                         match_reason = "Mevcut albüm centroid eşleşmesi"
                     elif effective_judge and effective_merge_min_sim <= best_sim < effective_existing_min_sim:
+                        cand_key = _resolve_canonical_album_key(best_key)
                         borderline_candidates.append(
                             (
                                 f"J{len(borderline_candidates) + 1}",
                                 row,
-                                best_key,
+                                cand_key,
                                 best_sim,
                                 best_sim,
                             )
@@ -1487,6 +1596,7 @@ def run_plan(
                         queued_borderline = True
 
             if matched_key is not None:
+                matched_key = _resolve_canonical_album_key(matched_key)
                 actions.append(
                     PlanActionItem(
                         media_key=mkey,
@@ -1616,6 +1726,7 @@ def run_plan(
             large_archetypes: dict[str, tuple[str, dict[str, Any]]] = {}
             micro_clusters: list[tuple[str, list[Any], np.ndarray, str, int]] = []
             cohesion_rejected_clusters: list[tuple[str, list[Any], float, str]] = []
+            evicted_from_by_cid: dict[str, str] = {}
 
             min_cohesion = (
                 config.clustering.min_cluster_cohesion_abtt
@@ -1650,6 +1761,7 @@ def run_plan(
                 )
                 cluster_min_size = _cluster_min_size_for(arch)
                 if len(members) >= cluster_min_size:
+                    target_u_cid = f"U{large_idx}"
                     if config.clustering.enable_cohesion_guard:
                         kept, rejected, cohesion_score = apply_cohesion_guard(
                             members,
@@ -1666,11 +1778,12 @@ def run_plan(
                         for out_row in rejected:
                             cid = f"M{micro_idx}"
                             micro_idx += 1
+                            evicted_from_by_cid[cid] = target_u_cid
                             micro_clusters.append(
                                 (cid, [out_row], stage3_vectors[out_row["media_key"]], arch, cluster_min_size)
                             )
 
-                    cid = f"U{large_idx}"
+                    cid = target_u_cid
                     large_idx += 1
                     centroid = normalize_vector(
                         np.mean(np.stack([stage3_vectors[r["media_key"]] for r in members]), axis=0)
@@ -1710,7 +1823,12 @@ def run_plan(
                     m_csls = 2.0 * m_abtt_sims - r_m - csls_r_p
 
                 for akey, a_centroid in stage3_album_centroids.items():
-                    if any(akey in rejected_album_by_media.get(r["media_key"], ()) for r in members):
+                    resolved_akey = _resolve_canonical_album_key(akey)
+                    if any(
+                        akey in rejected_album_by_media.get(r["media_key"], ())
+                        or resolved_akey in rejected_album_by_media.get(r["media_key"], ())
+                        for r in members
+                    ):
                         continue
                     if (
                         abtt_active
@@ -1727,9 +1845,17 @@ def run_plan(
                     if sim > best_sim:
                         best_sim = sim
                         best_target_type = "existing"
-                        best_target_id = akey
+                        best_target_id = resolved_akey
 
                 for u_id, u_centroid in large_centroids.items():
+                    if evicted_from_by_cid.get(cid) == u_id:
+                        continue
+                    if _has_trip_cannot_link_conflict(
+                        members,
+                        large_clusters[u_id],
+                        enabled=config.clustering.enable_cannot_link_trips,
+                    ):
+                        continue
                     sim = float(np.dot(m_centroid, u_centroid))
                     if sim > best_sim:
                         best_sim = sim
@@ -1738,14 +1864,15 @@ def run_plan(
 
                 if best_target_id is not None and best_sim >= stage3_merge_threshold:
                     if best_target_type == "existing":
+                        resolved_target_key = _resolve_canonical_album_key(best_target_id)
                         for r in members:
                             actions.append(
                                 PlanActionItem(
                                     media_key=r["media_key"],
                                     dedup_key=r["dedup_key"],
                                     action_type="add_to_existing",
-                                    target_album_title=album_title_by_key[best_target_id],
-                                    target_album_key=best_target_id,
+                                    target_album_title=album_title_by_key[resolved_target_key],
+                                    target_album_key=resolved_target_key,
                                     similarity_score=round(best_sim, 4),
                                     reason=f"Mikro küme ({len(members)}) mevcut albümle birleştirildi",
                                     archetype="existing",
@@ -1766,8 +1893,13 @@ def run_plan(
                     brief = _build_cluster_brief(
                         cid, members, archetype=m_arch, people_map=people_map
                     )
-                    raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or ["Ayrışmayan Kareler"])[0]
-                    clean_sug = sanitize_thematic_title(raw_sug, (brief["top_themes"] or [""])[0])
+                    default_unassigned = "Unclustered Shots" if is_en else "Ayrışmayan Kareler"
+                    raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or [default_unassigned])[0]
+                    clean_sug = sanitize_thematic_title(
+                        raw_sug,
+                        (brief["top_themes"] or [""])[0],
+                        language=config.vision.language,
+                    )
                     sim_val = round(max(0.0, best_sim), 4)
 
                     unassigned_summaries.append(
@@ -1797,8 +1929,13 @@ def run_plan(
 
             for cid, members, cohesion_score, c_arch in cohesion_rejected_clusters:
                 brief = _build_cluster_brief(cid, members, archetype=c_arch, people_map=people_map)
-                raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or ["Ayrışmayan Kareler"])[0]
-                clean_sug = sanitize_thematic_title(raw_sug, (brief["top_themes"] or [""])[0])
+                default_unassigned = "Unclustered Shots" if is_en else "Ayrışmayan Kareler"
+                raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or [default_unassigned])[0]
+                clean_sug = sanitize_thematic_title(
+                    raw_sug,
+                    (brief["top_themes"] or [""])[0],
+                    language=config.vision.language,
+                )
                 cohesion_val = round(max(0.0, cohesion_score), 4)
                 unassigned_summaries.append(
                     UnassignedClusterSummary(
@@ -1848,12 +1985,17 @@ def run_plan(
                     cid = brief["cluster_id"]
                     members = large_clusters[cid]
                     c_arch, c_arch_meta = large_archetypes[cid]
-                    fallback = (brief["top_suggested_albums"] or brief["top_themes"] or ["Tematik Koleksiyon"])[0]
+                    default_theme_title = "Thematic Collection" if is_en else "Tematik Koleksiyon"
+                    fallback = (brief["top_suggested_albums"] or brief["top_themes"] or [default_theme_title])[0]
                     raw_title = proposed_map.get(cid) or fallback
                     mapped_canonical = canonical_map_lower.get(raw_title.strip().lower())
                     if mapped_canonical:
                         raw_title = mapped_canonical
-                    safe_title = sanitize_thematic_title(raw_title, (brief["top_themes"] or [""])[0])
+                    safe_title = sanitize_thematic_title(
+                        raw_title,
+                        (brief["top_themes"] or [""])[0],
+                        language=config.vision.language,
+                    )
                     ok, reason = validate_thematic_album_title(safe_title)
                     if not ok:
                         raise RuntimeError(f"Date-ban validator rejected cluster title '{safe_title}': {reason}")

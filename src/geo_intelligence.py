@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 _EARTH_RADIUS_KM = 6371.0
 _GEONAMES_CITIES15000_URL = "https://download.geonames.org/export/dump/cities15000.zip"
+_EXCLUDED_GEONAMES_FEATURE_CODES = frozenset({"PPLX", "PPLQ", "PPLW", "PPLH"})
 
 _COUNTRY_NAMES: dict[str, str] = {
     "TR": "Türkiye",
@@ -329,7 +330,7 @@ class OfflineGeoResolver:
         Load cached GeoNames cities15000 index (CC-BY-4.0) if present, optionally
         download it once, and always fall back seamlessly to built-in seed cities.
         """
-        cache_file = cache_dir / "geonames_cities15000.tsv.gz"
+        cache_file = cache_dir / "geonames_cities15000_v2.tsv.gz"
         if not cache_file.exists() and auto_download and "PYTEST_CURRENT_TEST" not in os.environ:
             try:
                 _download_geonames_cities15000(cache_file)
@@ -340,8 +341,7 @@ class OfflineGeoResolver:
             try:
                 loaded = _load_geonames_tsv_gz(cache_file)
                 if loaded:
-                    # Merge seed entries so localized Turkish spellings remain represented too
-                    return cls(loaded)
+                    return cls(_merge_seed_and_geonames(loaded))
             except Exception as exc:
                 logger.warning("Failed to read cached GeoNames file (%s); falling back to seed.", exc)
 
@@ -417,6 +417,9 @@ def _download_geonames_cities15000(dest_tsv_gz: Path) -> None:
                 parts = raw_line.rstrip("\n").split("\t")
                 if len(parts) < 11:
                     continue
+                feature_code = parts[7].strip().upper()
+                if feature_code in _EXCLUDED_GEONAMES_FEATURE_CODES:
+                    continue
                 name = parts[1].strip()
                 lat = parts[4].strip()
                 lon = parts[5].strip()
@@ -428,6 +431,26 @@ def _download_geonames_cities15000(dest_tsv_gz: Path) -> None:
     dest_tsv_gz.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(dest_tsv_gz, "wt", encoding="utf-8") as out_fh:
         out_fh.writelines(rows)
+
+
+def _merge_seed_and_geonames(
+    loaded: list[tuple[float, float, str, str, str]],
+    *,
+    seed_dedup_radius_km: float = 8.0,
+) -> list[tuple[float, float, str, str, str]]:
+    """Keep built-in localized seed cities first and append non-duplicate GeoNames cities."""
+    merged = list(_BUILTIN_SEED_CITIES)
+    seeds_by_cc: dict[str, list[tuple[float, float]]] = {}
+    for s_lat, s_lon, _, _, s_cc in merged:
+        seeds_by_cc.setdefault(s_cc.upper(), []).append((s_lat, s_lon))
+
+    for entry in loaded:
+        g_lat, g_lon, _, _, g_cc = entry
+        cc_seeds = seeds_by_cc.get(g_cc.upper(), ())
+        if any(haversine_km(g_lat, g_lon, s_lat, s_lon) <= seed_dedup_radius_km for s_lat, s_lon in cc_seeds):
+            continue
+        merged.append(entry)
+    return merged
 
 
 def _load_geonames_tsv_gz(path: Path) -> list[tuple[float, float, str, str, str]]:

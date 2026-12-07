@@ -263,7 +263,12 @@ def sanitize_hint_text(text: str | None) -> str:
     return cleaned
 
 
-def sanitize_thematic_title(suggested: str, fallback_theme: str = "") -> str:
+def sanitize_thematic_title(
+    suggested: str,
+    fallback_theme: str = "",
+    *,
+    language: str = "tr",
+) -> str:
     """Ensure suggested album title strictly satisfies the no-date thematic rule."""
     ok, _ = validate_thematic_album_title(suggested)
     if ok:
@@ -282,7 +287,7 @@ def sanitize_thematic_title(suggested: str, fallback_theme: str = "") -> str:
             if ok_theme:
                 return theme_stripped
 
-    return "Genel Anılar"
+    return "Thematic Memories" if (language or "tr").strip().lower() == "en" else "Genel Anılar"
 
 
 def _media_resolution_enum(level: str) -> types.MediaResolution:
@@ -640,8 +645,14 @@ def _analysis_to_record(
     *,
     existing_album_titles: set[str],
     model_used: str,
+    language: str = "tr",
 ) -> dict[str, Any]:
-    clean_album = sanitize_thematic_title(analysis.suggested_album, analysis.theme)
+    is_en = (language or "tr").strip().lower() == "en"
+    clean_album = sanitize_thematic_title(
+        analysis.suggested_album,
+        analysis.theme,
+        language=language,
+    )
     matched = (analysis.matched_existing_album or "").strip()
     if matched not in existing_album_titles:
         matched_or_none: str | None = None
@@ -663,7 +674,7 @@ def _analysis_to_record(
         "primary_domain": analysis.primary_domain or "other",
         "social_context": analysis.social_context or "none",
         "activity_label": strip_date_tokens(analysis.activity_label or "").strip(),
-        "theme": strip_date_tokens(analysis.theme) or "Genel",
+        "theme": strip_date_tokens(analysis.theme) or ("General" if is_en else "Genel"),
         "tags": [t.strip() for t in analysis.tags if t.strip()],
         "suggested_album": clean_album,
         "matched_existing_album": matched_or_none,
@@ -730,7 +741,11 @@ def _enrich_existing_albums(
             for row_id, album_key, album_title in row_entries:
                 item = resp_by_row.get(row_id)
                 if item is not None:
-                    summary = sanitize_thematic_title(item.enriched_summary, album_title)
+                    summary = sanitize_thematic_title(
+                        item.enriched_summary,
+                        album_title,
+                        language=config.vision.language,
+                    )
                     payload = {
                         "summary": summary,
                         "sample_summaries": [s.strip() for s in item.sample_summaries if s.strip()],
@@ -913,6 +928,7 @@ def run_analyze(
                             cell_res,
                             existing_album_titles=existing_titles,
                             model_used=config.vision.model,
+                            language=config.vision.language,
                         )
                         db.save_vision_analyses_batch([rec])
                         stats_summary["gemini_analyzed"] += 1
@@ -970,10 +986,10 @@ def run_analyze(
                             if cell_res is None:
                                 cell_res = GridCellAnalysis(
                                     cell=coord,
-                                    visual_summary="Belirsiz içerik",
-                                    theme="Genel Anılar",
+                                    visual_summary="Uncertain content" if is_en else "Belirsiz içerik",
+                                    theme="Thematic Memories" if is_en else "Genel Anılar",
                                     tags=[],
-                                    suggested_album="Genel Anılar",
+                                    suggested_album="Thematic Memories" if is_en else "Genel Anılar",
                                     matched_existing_album="",
                                     is_noise=False,
                                     noise_type="none",
@@ -986,6 +1002,7 @@ def run_analyze(
                                 cell_res,
                                 existing_album_titles=existing_titles,
                                 model_used=used_model,
+                                language=config.vision.language,
                             )
                             batch_records.append(rec)
                             stats_summary["gemini_analyzed"] += 1

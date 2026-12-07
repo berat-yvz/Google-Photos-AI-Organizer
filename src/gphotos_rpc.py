@@ -224,15 +224,15 @@ def parse_library_item(item_data: Any) -> RpcLibraryItem | None:
         media_key=media_key,
         dedup_key=dedup_key,
         thumbnail_url=thumb,
-        res_width=safe_get(item_data, 1, 1),
-        res_height=safe_get(item_data, 1, 2),
-        timestamp=safe_get(item_data, 2),
-        timezone_offset=safe_get(item_data, 4),
-        creation_timestamp=safe_get(item_data, 5),
+        res_width=_to_int_or_none(safe_get(item_data, 1, 1)),
+        res_height=_to_int_or_none(safe_get(item_data, 1, 2)),
+        timestamp=_to_epoch_ms(safe_get(item_data, 2)),
+        timezone_offset=_to_int_or_none(safe_get(item_data, 4)),
+        creation_timestamp=_to_epoch_ms(safe_get(item_data, 5)),
         is_archived=bool(safe_get(item_data, 13, default=False)),
         is_favorite=bool(safe_get(item_data, -1, "163238866", 0, default=False)),
         is_owned=is_owned,
-        video_duration=safe_get(item_data, -1, "76647426", 0),
+        video_duration=_to_int_or_none(safe_get(item_data, -1, "76647426", 0)),
         description_short=safe_get(item_data, -1, "396644657", 0),
         is_live_photo=safe_get(item_data, -1, "146008172") is not None,
         location_name=str(loc_name) if loc_name else None,
@@ -252,7 +252,7 @@ def parse_library_timeline_page(data: Any) -> tuple[list[RpcLibraryItem], str | 
                 items.append(parsed)
     next_page_id = safe_get(data, 1)
     raw_ts = safe_get(data, 2)
-    last_ts = int(raw_ts) if raw_ts is not None else None
+    last_ts = _to_int_or_none(raw_ts[0] if isinstance(raw_ts, list) and raw_ts else raw_ts)
     return items, (str(next_page_id) if next_page_id else None), last_ts
 
 

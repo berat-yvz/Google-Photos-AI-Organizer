@@ -447,6 +447,10 @@ async def _sync_existing_albums(
 ) -> tuple[list[RpcAlbum], int, int]:
     """Fetch all albums and their item dedupKeys, skipping unchanged albums when incremental=True."""
     prev_fp = db.get_album_sync_fingerprints() if incremental else {}
+    album_sources = {
+        str(r["album_media_key"]): str(r["source"] or "existing")
+        for r in db.conn.execute("SELECT album_media_key, source FROM albums").fetchall()
+    }
     albums = await rpc.get_all_albums()
     db.upsert_albums(
         albums,
@@ -481,7 +485,7 @@ async def _sync_existing_albums(
                 exclude_catchall=config.albums.exclude_catchall_existing_albums,
                 allowlist=config.albums.allowlist_existing_albums,
                 blocklist=config.albums.blocklist_existing_albums,
-                source="existing",
+                source=album_sources.get(album.album_media_key, "existing"),
                 item_count=album.item_count,
                 start_ts_ms=album.start_ts_ms,
                 end_ts_ms=album.end_ts_ms,
@@ -699,6 +703,9 @@ async def run_scan(
 
             albumed_dedup_keys = db.get_all_albumed_dedup_keys()
             protected_keys = db.get_existing_protected_media_keys()
+            ready_pending_keys = (
+                db.get_ready_pending_media_keys() if (resume and not reset_cursor) else set()
+            )
 
             queued_items: list[RpcLibraryItem] = []
             skipped_in_album_items: list[RpcLibraryItem] = []
@@ -734,7 +741,7 @@ async def run_scan(
                     if not item.is_owned:
                         skipped_non_owned += 1
                         continue
-                    if item.media_key in protected_keys:
+                    if item.media_key in protected_keys or item.media_key in ready_pending_keys:
                         skipped_already_processed += 1
                         continue
 

@@ -1185,12 +1185,15 @@ function renderGroups() {{
         if (!renamed || renamed === grp.title) return;
         pushUndoSnapshot();
         const oldLower = grp.title.toLowerCase();
+        const targetItems = ITEMS.filter(
+          x => x.action_type === "create_and_add" && (x.target_album_title || "") === grp.title
+        );
         const existingIdx = AVAILABLE_ALBUMS.findIndex(a => a.title.toLowerCase() === oldLower && a.kind === "new");
         if (existingIdx !== -1) AVAILABLE_ALBUMS.splice(existingIdx, 1);
-        ensureAlbumEntry(renamed, null, "new");
-        for (const it of grp.items) {{
-          it.target_album_title = renamed;
-          it.user_modified = true;
+        for (const it of targetItems) {{
+          const wasIncluded = it.included;
+          assignItemToAlbum(it, renamed);
+          it.included = wasIncluded;
           it.reason = "Önizlemede albüm başlığı düzenlendi";
         }}
         showToast(`Albüm başlığı "${{renamed}}" olarak güncellendi`);

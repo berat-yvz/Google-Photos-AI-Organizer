@@ -20,7 +20,11 @@ from src.config import AppConfig
 from src.database import Database
 from src.gphotos_rpc import BisectionStats, GPhotosRpcClient, apply_with_bisection
 from src.models import PlanActionItem, PlanDocument
-from src.safety import SafetyViolationError, validate_thematic_album_title
+from src.safety import (
+    SafetyViolationError,
+    is_existing_album_eligible,
+    validate_thematic_album_title,
+)
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -124,195 +128,239 @@ async def run_execute(
                 "dry_run_pending": len(writable_actions),
             }
 
+        db.sync_plan_actions_for_execution(doc.plan_run_id, pending_actions)
+
         file_handler = _configure_execution_file_logger(config.resolve_path(config.paths.logs_dir))
         albums_created = 0
         organized_count = 0
         failed_count = 0
+        skipped_count = 0
         bisection_stats = BisectionStats()
 
         try:
-            session_cm = (
-                nullcontext((None, None))
-                if rpc_client is not None
-                else open_browser_session(config)
-            )
-            async with session_cm as (_, page):
-                if rpc_client is not None:
-                    rpc = rpc_client
-                else:
-                    rpc = GPhotosRpcClient(
-                        page,
-                        allow_writes=True,
-                        allow_shared_writes=config.albums.allow_shared_album_writes,
-                        timeout_ms=config.browser.rpc_timeout_ms,
-                    )
-                    gdata = await rpc.extract_wiz_global_data()
-                    logger.info("Executing plan %s as account %s", doc.plan_run_id, gdata.account)
+            # Group writable actions and enforce all safety guards before launching browser
+            groups: dict[tuple[str | None, str], list[PlanActionItem]] = {}
+            for act in writable_actions:
+                title = (act.target_album_title or "").strip()
+                if not act.target_album_key and not title:
+                    db.mark_actions_failed([act.media_key], "Missing target album title/key")
+                    failed_count += 1
+                    continue
+                groups.setdefault((act.target_album_key, title), []).append(act)
 
-                # Group writable actions by target album identity
-                groups: dict[tuple[str | None, str], list[PlanActionItem]] = {}
-                for act in writable_actions:
-                    title = (act.target_album_title or "").strip()
-                    if not act.target_album_key and not title:
-                        db.mark_actions_failed([act.media_key], "Missing target album title/key")
-                        failed_count += 1
-                        continue
-                    groups.setdefault((act.target_album_key, title), []).append(act)
-
-                batch_size = config.albums.write_batch_size
-                item_limit = config.albums.album_item_limit
-
-                with Progress(
-                    SpinnerColumn(),
-                    TextColumn("[progress.description]{task.description}"),
-                    BarColumn(),
-                    TextColumn("{task.completed}/{task.total}"),
-                    console=console,
-                ) as progress:
-                    task_id = progress.add_task("Albüm işlemleri uygulanıyor...", total=len(writable_actions))
-
-                    for (target_key, target_title), group_actions in groups.items():
-                        dedup_map = {a.media_key: a.dedup_key for a in group_actions}
-
-                        # Resolve or create primary target album
-                        is_shared = False
-                        current_item_count = 0
-                        resolved_key = target_key
-                        resolved_title = target_title
-
-                        if resolved_key:
-                            alb_row = db.get_album_by_key(resolved_key)
-                            if alb_row is not None:
-                                is_shared = bool(alb_row["is_shared"])
-                                is_eligible = bool(alb_row["is_thematic_eligible"])
-                                current_item_count = int(alb_row["item_count"] or 0)
-                                resolved_title = resolved_title or str(alb_row["title"])
-                                if not is_eligible:
-                                    raise SafetyViolationError(
-                                        f"Hariç tutulan / tarihli albüme yazma engellendi: '{resolved_title}' ({resolved_key})"
-                                    )
-                            if is_shared and not config.albums.allow_shared_album_writes:
-                                raise SafetyViolationError(
-                                    f"Paylaşılan albüme yazma devre dışı: '{resolved_title}' ({resolved_key})"
-                                )
-                        else:
-                            ok, reason = validate_thematic_album_title(resolved_title)
-                            if not ok:
-                                raise SafetyViolationError(
-                                    f"Tarih yasağı ihlali (yeni albüm engellendi): {reason}"
-                                )
-                            existing = db.get_album_by_title(
-                                resolved_title,
-                                include_shared=config.albums.allow_shared_album_writes,
+            for target_key, target_title in groups:
+                if target_key:
+                    alb_row = db.get_album_by_key(target_key)
+                    if alb_row is not None:
+                        eff_title = target_title or str(alb_row["title"])
+                        if not bool(alb_row["is_thematic_eligible"]):
+                            raise SafetyViolationError(
+                                f"Hariç tutulan / tarihli albüme yazma engellendi: '{eff_title}' ({target_key})"
                             )
-                            if existing is not None:
-                                if not bool(existing["is_thematic_eligible"]):
+                        if bool(alb_row["is_shared"]) and not config.albums.allow_shared_album_writes:
+                            raise SafetyViolationError(
+                                f"Paylaşılan albüme yazma devre dışı: '{eff_title}' ({target_key})"
+                            )
+                    elif target_title:
+                        eligible = is_existing_album_eligible(
+                            target_title,
+                            exclude_dated=config.albums.exclude_dated_existing_albums,
+                            exclude_catchall=config.albums.exclude_catchall_existing_albums,
+                            allowlist=config.albums.allowlist_existing_albums,
+                            blocklist=config.albums.blocklist_existing_albums,
+                            source="existing",
+                        )
+                        if not eligible:
+                            raise SafetyViolationError(
+                                f"Hariç tutulan / engelli albüme yazma engellendi: '{target_title}' ({target_key})"
+                            )
+                else:
+                    ok, reason = validate_thematic_album_title(target_title)
+                    if not ok:
+                        raise SafetyViolationError(
+                            f"Tarih yasağı ihlali (yeni albüm engellendi): {reason}"
+                        )
+                    existing = db.get_album_by_title(
+                        target_title,
+                        include_shared=config.albums.allow_shared_album_writes,
+                    )
+                    if existing is not None and not bool(existing["is_thematic_eligible"]):
+                        raise SafetyViolationError(
+                            f"Hariç tutulan / engelli albüme yazma engellendi: '{existing['title']}' ({existing['album_media_key']})"
+                        )
+
+            if groups:
+                session_cm = (
+                    nullcontext((None, None))
+                    if rpc_client is not None
+                    else open_browser_session(config)
+                )
+                async with session_cm as (_, page):
+                    if rpc_client is not None:
+                        rpc = rpc_client
+                    else:
+                        rpc = GPhotosRpcClient(
+                            page,
+                            allow_writes=True,
+                            allow_shared_writes=config.albums.allow_shared_album_writes,
+                            timeout_ms=config.browser.rpc_timeout_ms,
+                        )
+                        gdata = await rpc.extract_wiz_global_data()
+                        logger.info("Executing plan %s as account %s", doc.plan_run_id, gdata.account)
+
+                    batch_size = config.albums.write_batch_size
+                    item_limit = config.albums.album_item_limit
+
+                    with Progress(
+                        SpinnerColumn(),
+                        TextColumn("[progress.description]{task.description}"),
+                        BarColumn(),
+                        TextColumn("{task.completed}/{task.total}"),
+                        console=console,
+                    ) as progress:
+                        task_id = progress.add_task("Albüm işlemleri uygulanıyor...", total=len(writable_actions))
+
+                        for (target_key, target_title), group_actions in groups.items():
+                            dedup_map = {a.media_key: a.dedup_key for a in group_actions}
+
+                            # Resolve or create primary target album
+                            is_shared = False
+                            current_item_count = 0
+                            resolved_key = target_key
+                            resolved_title = target_title
+
+                            if resolved_key:
+                                alb_row = db.get_album_by_key(resolved_key)
+                                if alb_row is not None:
+                                    is_shared = bool(alb_row["is_shared"])
+                                    is_eligible = bool(alb_row["is_thematic_eligible"])
+                                    current_item_count = int(alb_row["item_count"] or 0)
+                                    resolved_title = resolved_title or str(alb_row["title"])
+                                    if not is_eligible:
+                                        raise SafetyViolationError(
+                                            f"Hariç tutulan / tarihli albüme yazma engellendi: '{resolved_title}' ({resolved_key})"
+                                        )
+                                if is_shared and not config.albums.allow_shared_album_writes:
                                     raise SafetyViolationError(
-                                        f"Hariç tutulan / engelli albüme yazma engellendi: '{existing['title']}' ({existing['album_media_key']})"
+                                        f"Paylaşılan albüme yazma devre dışı: '{resolved_title}' ({resolved_key})"
                                     )
-                                resolved_key = str(existing["album_media_key"])
-                                is_shared = bool(existing["is_shared"])
-                                current_item_count = int(existing["item_count"] or 0)
-                                resolved_title = str(existing["title"])
                             else:
-                                resolved_key = await rpc.create_album(resolved_title)
-                                db.register_created_album(resolved_key, resolved_title)
-                                albums_created += 1
-                                logger.info("Created album '%s' -> %s", resolved_title, resolved_key)
-
-                        # Build (album_key, album_title, is_shared, media_keys_slice) taking 20k limit into account
-                        allocations: list[tuple[str, str, bool, list[str]]] = []
-                        remaining_keys = [a.media_key for a in group_actions]
-                        remaining_cap = max(0, item_limit - current_item_count)
-
-                        if remaining_cap > 0:
-                            first_slice = remaining_keys[:remaining_cap]
-                            remaining_keys = remaining_keys[remaining_cap:]
-                            allocations.append((resolved_key, resolved_title, is_shared, first_slice))
-
-                        overflow_idx = 2
-                        while remaining_keys:
-                            overflow_title = f"{resolved_title} ({overflow_idx})"
-                            overflow_idx += 1
-                            ok, reason = validate_thematic_album_title(overflow_title)
-                            if not ok:
-                                raise SafetyViolationError(f"Taşma albüm adı geçersiz: {reason}")
-                            existing_ov = db.get_album_by_title(overflow_title, include_shared=False)
-                            if existing_ov is not None:
-                                ov_key = str(existing_ov["album_media_key"])
-                                ov_cap = max(0, item_limit - int(existing_ov["item_count"] or 0))
-                                if ov_cap == 0:
-                                    continue
-                            else:
-                                ov_key = await rpc.create_album(overflow_title)
-                                db.register_created_album(ov_key, overflow_title)
-                                albums_created += 1
-                                ov_cap = item_limit
-                                logger.info("Created overflow album '%s' -> %s", overflow_title, ov_key)
-
-                            slice_keys = remaining_keys[:ov_cap]
-                            remaining_keys = remaining_keys[ov_cap:]
-                            allocations.append((ov_key, overflow_title, False, slice_keys))
-
-                        # Execute 250-item chunks with Bisection + checkpoint + jitter
-                        for alloc_idx, (alb_key, alb_title, alb_shared, keys_to_add) in enumerate(allocations):
-                            if alb_shared and not config.albums.allow_shared_album_writes:
-                                raise SafetyViolationError(
-                                    f"Paylaşılan albüme yazma devre dışı: '{alb_title}' ({alb_key})"
+                                ok, reason = validate_thematic_album_title(resolved_title)
+                                if not ok:
+                                    raise SafetyViolationError(
+                                        f"Tarih yasağı ihlali (yeni albüm engellendi): {reason}"
+                                    )
+                                existing = db.get_album_by_title(
+                                    resolved_title,
+                                    include_shared=config.albums.allow_shared_album_writes,
                                 )
+                                if existing is not None:
+                                    if not bool(existing["is_thematic_eligible"]):
+                                        raise SafetyViolationError(
+                                            f"Hariç tutulan / engelli albüme yazma engellendi: '{existing['title']}' ({existing['album_media_key']})"
+                                        )
+                                    resolved_key = str(existing["album_media_key"])
+                                    is_shared = bool(existing["is_shared"])
+                                    current_item_count = int(existing["item_count"] or 0)
+                                    resolved_title = str(existing["title"])
+                                else:
+                                    resolved_key = await rpc.create_album(resolved_title)
+                                    db.register_created_album(resolved_key, resolved_title)
+                                    albums_created += 1
+                                    logger.info("Created album '%s' -> %s", resolved_title, resolved_key)
 
-                            async def _write_chunk(
-                                chunk: list[str],
-                                *,
-                                _key: str = alb_key,
-                                _shared: bool = alb_shared,
-                            ) -> Any:
-                                if _shared:
-                                    return await rpc.add_items_to_shared_album(chunk, _key)
-                                return await rpc.add_items_to_album(chunk, _key)
+                            # Build (album_key, album_title, is_shared, media_keys_slice) taking 20k limit into account
+                            allocations: list[tuple[str, str, bool, list[str]]] = []
+                            remaining_keys = [a.media_key for a in group_actions]
+                            remaining_cap = max(0, item_limit - current_item_count)
 
-                            chunks = [
-                                keys_to_add[i : i + batch_size]
-                                for i in range(0, len(keys_to_add), batch_size)
-                            ]
-                            for c_idx, chunk in enumerate(chunks):
-                                outcome = await apply_with_bisection(
-                                    _write_chunk,
-                                    chunk,
-                                    stats=bisection_stats,
-                                )
-                                if outcome.applied_items:
-                                    db.mark_actions_completed(
-                                        outcome.applied_items,
-                                        target_album_key=alb_key,
-                                        target_album_title=alb_title,
-                                        dedup_map=dedup_map,
-                                    )
-                                    organized_count += len(outcome.applied_items)
-                                    logger.info(
-                                        "Added %d items to '%s' (%s)",
-                                        len(outcome.applied_items),
-                                        alb_title,
-                                        alb_key,
-                                    )
-                                if outcome.failed_items:
-                                    err_msg = str(outcome.error or "Rejected by Google Photos RPC")
-                                    db.mark_actions_failed(outcome.failed_items, err_msg)
-                                    failed_count += len(outcome.failed_items)
-                                    logger.error(
-                                        "Failed %d items for '%s': %s",
-                                        len(outcome.failed_items),
-                                        alb_title,
-                                        err_msg,
+                            if remaining_cap > 0:
+                                first_slice = remaining_keys[:remaining_cap]
+                                remaining_keys = remaining_keys[remaining_cap:]
+                                allocations.append((resolved_key, resolved_title, is_shared, first_slice))
+
+                            overflow_idx = 2
+                            while remaining_keys:
+                                overflow_title = f"{resolved_title} ({overflow_idx})"
+                                overflow_idx += 1
+                                ok, reason = validate_thematic_album_title(overflow_title)
+                                if not ok:
+                                    raise SafetyViolationError(f"Taşma albüm adı geçersiz: {reason}")
+                                existing_ov = db.get_album_by_title(overflow_title, include_shared=False)
+                                if existing_ov is not None:
+                                    ov_key = str(existing_ov["album_media_key"])
+                                    ov_cap = max(0, item_limit - int(existing_ov["item_count"] or 0))
+                                    if ov_cap == 0:
+                                        continue
+                                else:
+                                    ov_key = await rpc.create_album(overflow_title)
+                                    db.register_created_album(ov_key, overflow_title)
+                                    albums_created += 1
+                                    ov_cap = item_limit
+                                    logger.info("Created overflow album '%s' -> %s", overflow_title, ov_key)
+
+                                slice_keys = remaining_keys[:ov_cap]
+                                remaining_keys = remaining_keys[ov_cap:]
+                                allocations.append((ov_key, overflow_title, False, slice_keys))
+
+                            # Execute 250-item chunks with Bisection + checkpoint + jitter
+                            for alloc_idx, (alb_key, alb_title, alb_shared, keys_to_add) in enumerate(allocations):
+                                if alb_shared and not config.albums.allow_shared_album_writes:
+                                    raise SafetyViolationError(
+                                        f"Paylaşılan albüme yazma devre dışı: '{alb_title}' ({alb_key})"
                                     )
 
-                                progress.advance(task_id, advance=len(chunk))
-                                has_more = (c_idx + 1 < len(chunks)) or (alloc_idx + 1 < len(allocations))
-                                if has_more and jitter_range[1] > 0:
-                                    await asyncio.sleep(random.uniform(*jitter_range))
+                                async def _write_chunk(
+                                    chunk: list[str],
+                                    *,
+                                    _key: str = alb_key,
+                                    _shared: bool = alb_shared,
+                                ) -> Any:
+                                    if _shared:
+                                        return await rpc.add_items_to_shared_album(chunk, _key)
+                                    return await rpc.add_items_to_album(chunk, _key)
+
+                                chunks = [
+                                    keys_to_add[i : i + batch_size]
+                                    for i in range(0, len(keys_to_add), batch_size)
+                                ]
+                                for c_idx, chunk in enumerate(chunks):
+                                    outcome = await apply_with_bisection(
+                                        _write_chunk,
+                                        chunk,
+                                        stats=bisection_stats,
+                                    )
+                                    if outcome.applied_items:
+                                        db.mark_actions_completed(
+                                            outcome.applied_items,
+                                            target_album_key=alb_key,
+                                            target_album_title=alb_title,
+                                            dedup_map=dedup_map,
+                                        )
+                                        organized_count += len(outcome.applied_items)
+                                        logger.info(
+                                            "Added %d items to '%s' (%s)",
+                                            len(outcome.applied_items),
+                                            alb_title,
+                                            alb_key,
+                                        )
+                                    if outcome.failed_items:
+                                        err_msg = str(outcome.error or "Rejected by Google Photos RPC")
+                                        db.mark_actions_failed(outcome.failed_items, err_msg)
+                                        failed_count += len(outcome.failed_items)
+                                        logger.error(
+                                            "Failed %d items for '%s': %s",
+                                            len(outcome.failed_items),
+                                            alb_title,
+                                            err_msg,
+                                        )
+
+                                    progress.advance(task_id, advance=len(chunk))
+                                    has_more = (c_idx + 1 < len(chunks)) or (alloc_idx + 1 < len(allocations))
+                                    if has_more and jitter_range[1] > 0:
+                                        await asyncio.sleep(random.uniform(*jitter_range))
 
             # Handle skip actions locally in SQLite
-            skipped_count = 0
             if skip_actions:
                 skipped_count = db.mark_actions_skipped([a.media_key for a in skip_actions])
 
