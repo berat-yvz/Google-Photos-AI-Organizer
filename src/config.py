@@ -37,6 +37,9 @@ class ScanConfig(BaseModel):
     day_trip_max_km: float = Field(default=120.0, ge=20.0, le=1000.0)
     trip_geo_bracket_max_hours: float = Field(default=12.0, ge=1.0, le=72.0)
     home_base_coords: list[float] | None = None
+    enable_people_sync: bool = False
+    people_sync_max_clusters: int = Field(default=40, ge=1, le=200)
+    people_sync_max_pages: int = Field(default=5, ge=1, le=30)
 
 
 class AlbumsConfig(BaseModel):
@@ -117,12 +120,18 @@ class PathsConfig(BaseModel):
     logs_dir: str = "data/logs"
 
 
+class PrivacyConfig(BaseModel):
+    send_person_names_to_llm: bool = False
+    pet_cluster_names: list[str] = Field(default_factory=list)
+
+
 class AppConfig(BaseModel):
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     scan: ScanConfig = Field(default_factory=ScanConfig)
     albums: AlbumsConfig = Field(default_factory=AlbumsConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
     clustering: ClusteringConfig = Field(default_factory=ClusteringConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
 
     def resolve_path(self, relative_or_abs: str, base_dir: Path | None = None) -> Path:

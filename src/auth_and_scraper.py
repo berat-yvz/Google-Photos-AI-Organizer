@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -28,7 +29,7 @@ from src.contact_sheet import (
 from src.database import Database
 from src.geo_intelligence import OfflineGeoResolver
 from src.gphotos_rpc import AuthenticationRequiredError, GPhotosRpcClient
-from src.models import RpcAlbum, RpcAlbumItem, RpcLibraryItem
+from src.models import RpcAlbum, RpcAlbumItem, RpcLibraryItem, RpcPersonCluster
 from src.safety import is_existing_album_eligible, is_noise_album_title
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,182 @@ console = Console()
 
 PHOTOS_HOME_URL = "https://photos.google.com/"
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
+
+_PEOPLE_CLUSTER_HREF_RE = re.compile(r"(?:/search/(_c[A-Za-z0-9_-]+)|/people/([A-Za-z0-9_-]+))")
+_IGNORED_PEOPLE_LABELS = frozenset(
+    {"add a name", "ad ekle", "isim ekle", "who is this?", "bu kim?"}
+)
+
+
+def parse_people_links(
+    raw_links: list[dict[str, Any]],
+    *,
+    pet_names: list[str] | None = None,
+) -> list[RpcPersonCluster]:
+    """Parse `/search/_c...` or `/people/...` anchors into deduplicated RpcPersonCluster models."""
+    pet_set = {n.strip().casefold() for n in (pet_names or ()) if n and n.strip()}
+    seen: set[str] = set()
+    clusters: list[RpcPersonCluster] = []
+
+    for item in raw_links:
+        href = str(item.get("href") or "")
+        match = _PEOPLE_CLUSTER_HREF_RE.search(href)
+        if not match:
+            continue
+        token = (match.group(1) or match.group(2) or "").strip()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+
+        raw_name = str(item.get("text") or "").strip()
+        if raw_name.casefold() in _IGNORED_PEOPLE_LABELS:
+            raw_name = ""
+
+        is_pet = bool(item.get("is_pet")) or (
+            bool(raw_name) and raw_name.casefold() in pet_set
+        )
+        search_query = token if token.startswith("_c") else (raw_name or token)
+        clusters.append(
+            RpcPersonCluster(
+                cluster_id=token,
+                search_query=search_query,
+                display_name=raw_name,
+                is_pet=is_pet,
+                cover_thumb_url=item.get("img") or None,
+            )
+        )
+    return clusters
+
+
+async def discover_people_clusters(
+    page: Any,
+    *,
+    max_clusters: int = 40,
+    pet_names: list[str] | None = None,
+) -> list[RpcPersonCluster]:
+    """Read-only discovery of Google Photos People & Pets clusters from photos.google.com/people."""
+    try:
+        await page.goto("https://photos.google.com/people", wait_until="domcontentloaded")
+        await asyncio.sleep(1.5)
+        raw_links = await page.evaluate(
+            """() => Array.from(
+                document.querySelectorAll('a[href*="/search/_c"], a[href*="/people/"]')
+            ).map(a => ({
+                href: a.getAttribute('href') || '',
+                text: (a.innerText || a.getAttribute('aria-label') || '').trim(),
+                img: (a.querySelector('img') && a.querySelector('img').getAttribute('src')) || null
+            }))"""
+        )
+        clusters = parse_people_links(raw_links or [], pet_names=pet_names)
+        return clusters[: max(1, int(max_clusters))]
+    except Exception as exc:
+        logger.warning("People & Pets discovery skipped or unavailable: %s", exc)
+        return []
+
+
+async def _sync_people_with_client(
+    config: AppConfig,
+    db: Database,
+    rpc: Any,
+    page: Any | None,
+    *,
+    max_clusters: int,
+    max_pages: int,
+    discovered_clusters: list[RpcPersonCluster] | None = None,
+) -> tuple[int, int]:
+    if discovered_clusters is not None:
+        clusters = discovered_clusters[: max(1, int(max_clusters))]
+    elif page is not None:
+        clusters = await discover_people_clusters(
+            page,
+            max_clusters=max_clusters,
+            pet_names=config.privacy.pet_cluster_names,
+        )
+    else:
+        clusters = []
+
+    if not clusters:
+        return 0, 0
+
+    db.upsert_people_clusters(clusters, pet_names=config.privacy.pet_cluster_names)
+    synced_clusters = 0
+    for cl in clusters:
+        try:
+            _, dkeys = await rpc.search_library_keys(cl.search_query, max_pages=max_pages)
+            db.replace_person_cluster_photos(cl.cluster_id, dkeys)
+            synced_clusters += 1
+        except Exception as exc:
+            logger.warning("People cluster EzkLib query failed for %s: %s", cl.cluster_id, exc)
+    db.set_scan_state("last_people_sync_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    return len(clusters), synced_clusters
+
+
+async def run_sync_people(
+    config: AppConfig,
+    *,
+    max_clusters: int | None = None,
+    max_pages: int | None = None,
+    rpc_client: Any | None = None,
+    discovered_clusters: list[RpcPersonCluster] | None = None,
+) -> dict[str, Any]:
+    """Read-only sync of Google Photos People & Pets face clusters via EzkLib."""
+    config.ensure_directories()
+    eff_max_clusters = (
+        max_clusters if max_clusters is not None else config.scan.people_sync_max_clusters
+    )
+    eff_max_pages = max_pages if max_pages is not None else config.scan.people_sync_max_pages
+    db_path = config.resolve_path(config.paths.db_path)
+
+    with Database(db_path) as db:
+        session_cm = (
+            nullcontext((None, None))
+            if rpc_client is not None
+            else open_browser_session(config)
+        )
+        async with session_cm as (_, page):
+            if rpc_client is not None:
+                rpc = rpc_client
+            else:
+                rpc = GPhotosRpcClient(
+                    page,
+                    allow_writes=False,
+                    allow_shared_writes=False,
+                    timeout_ms=config.browser.rpc_timeout_ms,
+                )
+                gdata = await rpc.extract_wiz_global_data()
+                console.print(f"[cyan]Bağlı hesap:[/cyan] {gdata.account or 'Doğrulandı'}")
+
+            discovered_cnt, synced_cnt = await _sync_people_with_client(
+                config,
+                db,
+                rpc,
+                page,
+                max_clusters=eff_max_clusters,
+                max_pages=eff_max_pages,
+                discovered_clusters=discovered_clusters,
+            )
+            pstats = db.get_people_stats()
+
+    summary: dict[str, Any] = {
+        "clusters_discovered": discovered_cnt,
+        "clusters_synced": synced_cnt,
+        "total_clusters": pstats["total_clusters"],
+        "named_clusters": pstats["named_clusters"],
+        "pet_clusters": pstats["pet_clusters"],
+        "linked_photos": pstats["linked_photos"],
+    }
+
+    table = Table(title="Kişi ve Evcil Hayvan Kümesi Özeti")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="bold green", justify="right")
+    table.add_row("Keşfedilen Küme", str(summary["clusters_discovered"]))
+    table.add_row("Senkronize Edilen Küme", str(summary["clusters_synced"]))
+    table.add_row("Kayıtlı Toplam Küme", str(summary["total_clusters"]))
+    table.add_row("Adlandırılmış Küme", str(summary["named_clusters"]))
+    table.add_row("Evcil Hayvan Kümesi", str(summary["pet_clusters"]))
+    table.add_row("Kişi Etiketli Benzersiz Öğe", str(summary["linked_photos"]))
+    console.print(table)
+    return summary
 
 
 def _find_chrome_executable() -> str | None:
@@ -699,6 +876,15 @@ async def run_scan(
                     day_trip_max_km=config.scan.day_trip_max_km,
                     trip_bracket_max_hours=config.scan.trip_geo_bracket_max_hours,
                     manual_home_coords=manual_home,
+                )
+            if config.scan.enable_people_sync and page is not None:
+                await _sync_people_with_client(
+                    config,
+                    db,
+                    rpc,
+                    page,
+                    max_clusters=config.scan.people_sync_max_clusters,
+                    max_pages=config.scan.people_sync_max_pages,
                 )
             db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 

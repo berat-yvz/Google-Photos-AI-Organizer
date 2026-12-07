@@ -25,6 +25,9 @@ scan:
   day_trip_max_km: 120.0
   trip_geo_bracket_max_hours: 12.0
   home_base_coords: null
+  enable_people_sync: false
+  people_sync_max_clusters: 40
+  people_sync_max_pages: 5
 
 albums:
   allow_shared_album_writes: false
@@ -90,6 +93,10 @@ clustering:
   session_max_distance_meters: 500.0
   session_min_size: 3
   session_majority_ratio: 0.70
+
+privacy:
+  send_person_names_to_llm: false
+  pet_cluster_names: []
 
 paths:
   db_path: "data/organizer.db"

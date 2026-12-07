@@ -15,7 +15,14 @@ from src.geo_intelligence import (
     infer_home_bases,
 )
 from src.metadata_utils import classify_media_source, parse_date_from_filename
-from src.models import PlanActionItem, RpcAlbum, RpcAlbumItem, RpcBulkMediaInfo, RpcLibraryItem
+from src.models import (
+    PlanActionItem,
+    RpcAlbum,
+    RpcAlbumItem,
+    RpcBulkMediaInfo,
+    RpcLibraryItem,
+    RpcPersonCluster,
+)
 from src.safety import is_existing_album_eligible, is_noise_album_title
 
 _PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized")
@@ -130,6 +137,25 @@ CREATE TABLE IF NOT EXISTS scan_state (
     value TEXT,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS people_clusters (
+    cluster_id TEXT PRIMARY KEY,
+    alias_code TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    is_pet INTEGER NOT NULL DEFAULT 0,
+    photo_count INTEGER NOT NULL DEFAULT 0,
+    cover_thumb_url TEXT,
+    last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS photo_people (
+    dedup_key TEXT NOT NULL,
+    cluster_id TEXT NOT NULL REFERENCES people_clusters(cluster_id) ON DELETE CASCADE,
+    PRIMARY KEY (dedup_key, cluster_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_photo_people_dedup_key ON photo_people(dedup_key);
+CREATE INDEX IF NOT EXISTS idx_photo_people_cluster_id ON photo_people(cluster_id);
 """
 
 
@@ -1372,6 +1398,7 @@ class Database:
         enriched_albums = self.conn.execute(
             "SELECT COUNT(*) AS cnt FROM albums WHERE description_enriched IS NOT NULL AND description_enriched != ''"
         ).fetchone()["cnt"]
+        people_stats = self.get_people_stats()
 
         return {
             "total_albums": album_row["total_albums"] or 0,
@@ -1388,6 +1415,182 @@ class Database:
             "cached_thumbnails": cached_thumbs or 0,
             "analyzed_count": analyzed_count or 0,
             "noise_count": noise_count or 0,
+            "people_clusters_count": people_stats["total_clusters"],
+            "people_linked_photos": people_stats["linked_photos"],
+        }
+
+    def upsert_people_clusters(
+        self,
+        clusters: list[RpcPersonCluster],
+        *,
+        pet_names: list[str] | None = None,
+    ) -> int:
+        """Persist discovered Google Photos face/pet clusters with stable anonymized alias codes."""
+        if not clusters:
+            return 0
+        pet_name_set = {n.strip().casefold() for n in (pet_names or ()) if n and n.strip()}
+        existing_rows = self.conn.execute(
+            "SELECT cluster_id, alias_code FROM people_clusters"
+        ).fetchall()
+        existing_aliases = {str(r["cluster_id"]): str(r["alias_code"]) for r in existing_rows}
+
+        max_person_idx = 0
+        max_pet_idx = 0
+        for code in existing_aliases.values():
+            if code.startswith("PERSON_") and code[7:].isdigit():
+                max_person_idx = max(max_person_idx, int(code[7:]))
+            elif code.startswith("PET_") and code[4:].isdigit():
+                max_pet_idx = max(max_pet_idx, int(code[4:]))
+
+        rows: list[tuple[str, str, str, int, str | None]] = []
+        for cl in clusters:
+            cid = cl.cluster_id.strip()
+            if not cid:
+                continue
+            dname = (cl.display_name or "").strip()
+            is_pet = bool(cl.is_pet or (dname and dname.casefold() in pet_name_set))
+            alias = existing_aliases.get(cid)
+            if not alias:
+                if is_pet:
+                    max_pet_idx += 1
+                    alias = f"PET_{max_pet_idx:02d}"
+                else:
+                    max_person_idx += 1
+                    alias = f"PERSON_{max_person_idx:02d}"
+                existing_aliases[cid] = alias
+            rows.append((cid, alias, dname, 1 if is_pet else 0, cl.cover_thumb_url))
+
+        if not rows:
+            return 0
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO people_clusters (
+                    cluster_id, alias_code, display_name, is_pet, cover_thumb_url, last_synced_at
+                )
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(cluster_id) DO UPDATE SET
+                    display_name = CASE
+                        WHEN excluded.display_name != '' THEN excluded.display_name
+                        ELSE people_clusters.display_name
+                    END,
+                    is_pet = MAX(people_clusters.is_pet, excluded.is_pet),
+                    cover_thumb_url = COALESCE(excluded.cover_thumb_url, people_clusters.cover_thumb_url),
+                    last_synced_at = CURRENT_TIMESTAMP
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def replace_person_cluster_photos(self, cluster_id: str, dedup_keys: set[str]) -> int:
+        """Replace photo_people links for a cluster and update its photo_count."""
+        clean_keys = [k for k in dedup_keys if k]
+        with self.conn:
+            self.conn.execute("DELETE FROM photo_people WHERE cluster_id = ?", (cluster_id,))
+            if clean_keys:
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO photo_people (dedup_key, cluster_id) VALUES (?, ?)",
+                    [(dk, cluster_id) for dk in clean_keys],
+                )
+            self.conn.execute(
+                "UPDATE people_clusters SET photo_count = ?, last_synced_at = CURRENT_TIMESTAMP WHERE cluster_id = ?",
+                (len(clean_keys), cluster_id),
+            )
+        return len(clean_keys)
+
+    def recompute_people_aliases(self) -> None:
+        """Ensure every people_clusters row has a non-empty stable alias_code."""
+        rows = self.conn.execute(
+            "SELECT cluster_id, alias_code, is_pet FROM people_clusters ORDER BY rowid ASC"
+        ).fetchall()
+        max_person = 0
+        max_pet = 0
+        missing: list[tuple[str, bool]] = []
+        for r in rows:
+            code = str(r["alias_code"] or "").strip()
+            if code.startswith("PERSON_") and code[7:].isdigit():
+                max_person = max(max_person, int(code[7:]))
+            elif code.startswith("PET_") and code[4:].isdigit():
+                max_pet = max(max_pet, int(code[4:]))
+            elif not code:
+                missing.append((str(r["cluster_id"]), bool(r["is_pet"])))
+
+        updates: list[tuple[str, str]] = []
+        for cid, is_pet in missing:
+            if is_pet:
+                max_pet += 1
+                updates.append((f"PET_{max_pet:02d}", cid))
+            else:
+                max_person += 1
+                updates.append((f"PERSON_{max_person:02d}", cid))
+        if updates:
+            with self.conn:
+                self.conn.executemany(
+                    "UPDATE people_clusters SET alias_code = ? WHERE cluster_id = ?",
+                    updates,
+                )
+
+    def get_people_map_for_dedup_keys(
+        self,
+        dedup_keys: list[str],
+        *,
+        send_names: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return person/pet cluster entries per dedup_key, anonymized unless send_names=True."""
+        if not dedup_keys:
+            return {}
+        unique_keys = list(dict.fromkeys(k for k in dedup_keys if k))
+        result: dict[str, list[dict[str, Any]]] = {}
+        for start in range(0, len(unique_keys), 400):
+            chunk = unique_keys[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = self.conn.execute(
+                f"""
+                SELECT pp.dedup_key,
+                       pc.cluster_id,
+                       pc.alias_code,
+                       pc.display_name,
+                       pc.is_pet,
+                       pc.photo_count
+                FROM photo_people pp
+                JOIN people_clusters pc ON pc.cluster_id = pp.cluster_id
+                WHERE pp.dedup_key IN ({placeholders})
+                ORDER BY pc.photo_count DESC, pc.alias_code ASC
+                """,
+                chunk,
+            )
+            for row in cur.fetchall():
+                dname = str(row["display_name"] or "").strip()
+                alias = str(row["alias_code"])
+                label = dname if (send_names and dname) else alias
+                result.setdefault(str(row["dedup_key"]), []).append(
+                    {
+                        "cluster_id": str(row["cluster_id"]),
+                        "alias_code": alias,
+                        "label": label,
+                        "is_pet": bool(row["is_pet"]),
+                        "photo_count": int(row["photo_count"] or 0),
+                    }
+                )
+        return result
+
+    def get_people_stats(self) -> dict[str, int]:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS total_clusters,
+                   SUM(CASE WHEN display_name IS NOT NULL AND display_name != '' THEN 1 ELSE 0 END) AS named_clusters,
+                   SUM(CASE WHEN is_pet = 1 THEN 1 ELSE 0 END) AS pet_clusters
+            FROM people_clusters
+            """
+        ).fetchone()
+        linked = self.conn.execute(
+            "SELECT COUNT(DISTINCT dedup_key) AS cnt FROM photo_people"
+        ).fetchone()["cnt"]
+        return {
+            "total_clusters": int((row["total_clusters"] if row else 0) or 0),
+            "named_clusters": int((row["named_clusters"] if row else 0) or 0),
+            "pet_clusters": int((row["pet_clusters"] if row else 0) or 0),
+            "linked_photos": int(linked or 0),
         }
 
     def get_analyzed_photos_for_planning(

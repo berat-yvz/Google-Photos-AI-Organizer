@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 _UUID_STEM_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:[_-].*)?$",
@@ -195,3 +196,31 @@ def classify_media_source(
     if _UUID_STEM_RE.match(stem) or _HEX_BLOB_STEM_RE.match(stem):
         return "social_dl"
     return "other"
+
+
+def compute_people_jaccard(set_a: set[str], set_b: set[str]) -> float:
+    """Compute Jaccard similarity between two sets of person/pet cluster IDs."""
+    if not set_a or not set_b:
+        return 0.0
+    union_len = len(set_a | set_b)
+    if union_len == 0:
+        return 0.0
+    return len(set_a & set_b) / union_len
+
+
+def format_people_hint(
+    people_entries: list[dict[str, Any]],
+    *,
+    send_names: bool = False,
+) -> str:
+    """Format person/pet cluster entries into a privacy-safe hint string."""
+    if not people_entries:
+        return ""
+    labels: list[str] = []
+    for entry in people_entries:
+        alias = str(entry.get("alias_code") or "").strip()
+        raw_label = str(entry.get("label") or "").strip()
+        chosen = raw_label if send_names and raw_label else (alias or raw_label)
+        if chosen and chosen not in labels:
+            labels.append(chosen)
+    return ", ".join(labels)

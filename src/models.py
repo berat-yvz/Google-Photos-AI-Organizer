@@ -112,6 +112,16 @@ class RpcBulkMediaInfo(BaseModel):
     creation_timestamp: int | None = None
 
 
+class RpcPersonCluster(BaseModel):
+    """Google Photos People & Pets face cluster reference."""
+
+    cluster_id: str
+    search_query: str
+    display_name: str = ""
+    is_pet: bool = False
+    cover_thumb_url: str | None = None
+
+
 class GridCellAnalysis(BaseModel):
     """Single cell classification returned by Gemini Vision."""
 

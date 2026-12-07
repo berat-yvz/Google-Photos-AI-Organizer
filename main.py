@@ -13,7 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from src.album_auditor import run_audit_albums
-from src.auth_and_scraper import run_init_login, run_scan, run_sync_albums
+from src.auth_and_scraper import run_init_login, run_scan, run_sync_albums, run_sync_people
 from src.cluster_planner import run_plan
 from src.config import load_config
 from src.database import Database
@@ -107,6 +107,29 @@ def sync_albums_cmd(
     """Yalnızca Google Fotoğraflar albüm listesini ve tematik uygunluk durumunu senkronize eder."""
     config = load_config(config_path)
     asyncio.run(run_sync_albums(config, force_full=force_full))
+
+
+@app.command("sync-people")
+def sync_people_cmd(
+    max_clusters: Optional[int] = typer.Option(
+        None,
+        "--max-clusters",
+        min=1,
+        max=200,
+        help="Senkronize edilecek maksimum kişi/evcil hayvan kümesi sayısı.",
+    ),
+    max_pages: Optional[int] = typer.Option(
+        None,
+        "--max-pages",
+        min=1,
+        max=30,
+        help="Küme başına taranacak maksimum EzkLib sayfası.",
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Google Fotoğraflar Kişiler & Evcil Hayvanlar kümelerini salt-okunur indeksler (anonim alias ile)."""
+    config = load_config(config_path)
+    asyncio.run(run_sync_people(config, max_clusters=max_clusters, max_pages=max_pages))
 
 
 @app.command("audit-albums")
@@ -412,6 +435,9 @@ def status(
     photo_table.add_row("Bekleyen Burst Kopyası (Tekrar Analiz Yok)", str(stats["pending_burst_duplicates"]))
     photo_table.add_row("Analiz Kaydı (vision_analyses)", str(stats["analyzed_count"]))
     photo_table.add_row("Tespit Edilen Gürültü", str(stats["noise_count"]))
+    if int(stats.get("people_clusters_count") or 0) > 0:
+        photo_table.add_row("Kişi / Evcil Hayvan Kümesi", str(stats["people_clusters_count"]))
+        photo_table.add_row("Kişi Etiketli Benzersiz Öğe", str(stats["people_linked_photos"]))
     photo_table.add_row(
         "Tarama İmleci (scan --resume)",
         "Kayıtlı (devam edilebilir)" if saved_cursor else "Başlangıçta",
