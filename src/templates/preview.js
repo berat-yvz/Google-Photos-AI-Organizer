@@ -62,8 +62,9 @@ const I18N = {
     jobs_execute_desc: "Onaylanan planı gerçek hesabınızdaki albümlere yazar.",
     jobs_execute_confirm: "Hesabıma uygula",
     jobs_execute_run: "Uygula",
-    jobs_maint_label: "Yardımcı ve Bakım Araçları",
+    jobs_maint_label: "Yardımcı Komutlar",
     jobs_sync_btn: "Albümleri Senkronize Et",
+    jobs_audit_btn: "Albüm Denetimi",
     jobs_doctor_btn: "Sistem Kontrolü",
     jobs_estimate_btn: "Maliyet Tahmini",
     jobs_backfill_btn: "Metaveri Tamamla",
@@ -216,8 +217,9 @@ const I18N = {
     jobs_execute_desc: "Writes the approved plan into your live account.",
     jobs_execute_confirm: "Apply to my account",
     jobs_execute_run: "Apply",
-    jobs_maint_label: "Maintenance & Utilities",
+    jobs_maint_label: "Utility Commands",
     jobs_sync_btn: "Sync Albums",
+    jobs_audit_btn: "Audit Albums",
     jobs_doctor_btn: "System Check",
     jobs_estimate_btn: "Cost Estimate",
     jobs_backfill_btn: "Backfill Metadata",
@@ -393,7 +395,6 @@ let lbIndex = -1;
   document.getElementById("toggle-low-sim").textContent = T.toggle_low_sim;
   document.getElementById("toggle-judge").textContent = T.toggle_judge;
   document.getElementById("undo-btn").textContent = T.undo;
-  document.getElementById("export-btn").textContent = T.export_btn;
   document.getElementById("scroll-top-btn").textContent = T.scroll_top;
   document.getElementById("multi-include-btn").textContent = T.multi_include;
   document.getElementById("multi-exclude-btn").textContent = T.multi_exclude;
@@ -429,17 +430,15 @@ let lbIndex = -1;
   });
 
   if (SERVE_MODE) {
-    const jobsBtn = document.getElementById("jobs-btn");
+    document.getElementById("main-tabs").style.display = "inline-flex";
+    document.getElementById("tab-albums-btn").textContent = T.sidebar_title;
+    document.getElementById("jobs-btn-label").textContent = T.jobs_btn;
     const statusBtn = document.getElementById("status-btn");
     const saveBtn = document.getElementById("save-server-btn");
-    const exportBtn = document.getElementById("export-btn");
-    jobsBtn.style.display = "inline-flex";
-    jobsBtn.textContent = T.jobs_btn;
     statusBtn.style.display = "inline-flex";
     statusBtn.textContent = T.status_btn;
     saveBtn.style.display = "inline-flex";
     saveBtn.textContent = T.save_server;
-    exportBtn.className = "btn btn-soft";
   }
 
   document.getElementById("jobs-modal-title").textContent = T.jobs_modal_title;
@@ -463,6 +462,7 @@ let lbIndex = -1;
   document.getElementById("job-run-execute").textContent = T.jobs_execute_run;
   document.getElementById("jobs-maint-label").textContent = T.jobs_maint_label;
   document.getElementById("job-run-sync").textContent = T.jobs_sync_btn;
+  document.getElementById("job-run-audit").textContent = T.jobs_audit_btn;
   document.getElementById("job-run-doctor").textContent = T.jobs_doctor_btn;
   document.getElementById("job-run-estimate").textContent = T.jobs_estimate_btn;
   document.getElementById("job-run-backfill").textContent = T.jobs_backfill_btn;
@@ -1207,7 +1207,6 @@ document.addEventListener("keydown", (e) => {
   const lbEl = document.getElementById("lightbox");
 
   if (e.key === "Escape") {
-    if (jobsModalEl.classList.contains("open")) { jobsModalEl.classList.remove("open"); return; }
     if (scModal.classList.contains("open")) { scModal.classList.remove("open"); return; }
     if (lbEl.classList.contains("open")) { lbEl.classList.remove("open"); return; }
     if (selectedKeys.size > 0) { selectedKeys.clear(); lastSelectedIdx = null; renderAll(); return; }
@@ -1287,20 +1286,6 @@ function buildExportDoc() {
   };
 }
 
-document.getElementById("export-btn").onclick = () => {
-  const blob = new Blob([JSON.stringify(buildExportDoc(), null, 2)], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "plan.json";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  hasUnsavedChanges = false;
-  showToast(T.exported_toast);
-};
-
 if (SERVE_MODE) {
   const saveBtn = document.getElementById("save-server-btn");
   saveBtn.onclick = async () => {
@@ -1352,9 +1337,12 @@ if (SERVE_MODE) {
     }
   };
 
-  // Control Center
-  const jobsModal = document.getElementById("jobs-modal");
+  // Control Center (Full-page view switcher)
+  const albumsView = document.getElementById("albums-view");
+  const jobsView = document.getElementById("jobs-modal");
+  const tabAlbumsBtn = document.getElementById("tab-albums-btn");
   const jobsBtn = document.getElementById("jobs-btn");
+  const liveDot = document.getElementById("jobs-live-dot");
   const cancelBtn = document.getElementById("jobs-cancel-btn");
   const statusPill = document.getElementById("jobs-status-pill");
   const logBox = document.getElementById("jobs-log-box");
@@ -1363,12 +1351,23 @@ if (SERVE_MODE) {
   const execBtn = document.getElementById("job-run-execute");
   const allJobBtns = [
     "job-run-scan", "job-run-analyze", "job-run-plan", "job-run-execute",
-    "job-run-sync", "job-run-doctor", "job-run-estimate",
+    "job-run-sync", "job-run-audit", "job-run-doctor", "job-run-estimate",
     "job-run-backfill", "job-run-geo", "job-run-cleanup"
   ].map(id => document.getElementById(id));
 
   let pollTimer = null;
   let lastCompletedId = null;
+
+  const showView = (which) => {
+    const isJobs = which === "jobs";
+    albumsView.style.display = isJobs ? "none" : "flex";
+    jobsView.style.display = isJobs ? "block" : "none";
+    tabAlbumsBtn.classList.toggle("active", !isJobs);
+    tabAlbumsBtn.setAttribute("aria-selected", String(!isJobs));
+    jobsBtn.classList.toggle("active", isJobs);
+    jobsBtn.setAttribute("aria-selected", String(isJobs));
+    if (isJobs) refreshJobs();
+  };
 
   const syncExecBtn = (running) => { execBtn.disabled = running || !confirmCb.checked; };
   confirmCb.onchange = () => syncExecBtn(statusPill.classList.contains("running"));
@@ -1381,6 +1380,7 @@ if (SERVE_MODE) {
     for (const b of allJobBtns) if (b !== execBtn) b.disabled = running;
     syncExecBtn(running);
     cancelBtn.style.display = running ? "inline-flex" : "none";
+    liveDot.style.display = running ? "inline-block" : "none";
 
     const st = job ? job.status : "ready";
     const labels = {
@@ -1441,9 +1441,8 @@ if (SERVE_MODE) {
     }
   }
 
-  jobsBtn.onclick = () => { jobsModal.classList.add("open"); refreshJobs(); };
-  document.getElementById("jobs-close").onclick = () => jobsModal.classList.remove("open");
-  jobsModal.onclick = (e) => { if (e.target === jobsModal) jobsModal.classList.remove("open"); };
+  tabAlbumsBtn.onclick = () => showView("albums");
+  jobsBtn.onclick = () => showView("jobs");
   cancelBtn.onclick = async () => {
     try { await fetch("/api/jobs/cancel", { method: "POST" }); refreshJobs(); }
     catch (err) { showToast(String(err)); }
@@ -1461,11 +1460,17 @@ if (SERVE_MODE) {
     confirmed: Boolean(confirmCb.checked)
   });
   document.getElementById("job-run-sync").onclick = () => startJob("sync-albums", {});
+  document.getElementById("job-run-audit").onclick = () => startJob("audit-albums", {});
   document.getElementById("job-run-doctor").onclick = () => startJob("doctor", {});
   document.getElementById("job-run-estimate").onclick = () => startJob("estimate", {});
   document.getElementById("job-run-backfill").onclick = () => startJob("backfill-metadata", {});
   document.getElementById("job-run-geo").onclick = () => startJob("geo-enrich", {});
   document.getElementById("job-run-cleanup").onclick = () => startJob("cleanup", {});
+
+  // If no plan exists yet, open directly on the Operations view
+  if (ITEMS.length === 0) {
+    showView("jobs");
+  }
 }
 
 renderAll();

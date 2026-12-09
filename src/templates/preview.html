@@ -29,20 +29,26 @@ __INLINE_CSS__
       </div>
     </div>
 
+    <div class="header-center" id="main-tabs" style="display:none;" role="tablist">
+      <button class="tab-pill active" id="tab-albums-btn" type="button" role="tab" aria-selected="true">Albümler</button>
+      <button class="tab-pill" id="jobs-btn" type="button" role="tab" aria-selected="false">
+        <span id="jobs-btn-label">İşlemler</span>
+        <span class="live-dot" id="jobs-live-dot" style="display:none;"></span>
+      </button>
+    </div>
+
     <div class="header-right">
-      <button class="btn btn-soft" id="jobs-btn" type="button" style="display:none;">İşlemler</button>
       <button class="btn btn-ghost" id="status-btn" type="button" style="display:none;">Durum</button>
       <button class="btn btn-ghost" id="undo-btn" type="button" disabled title="Ctrl+Z">Geri Al</button>
       <button class="icon-btn" id="theme-toggle" type="button" title="Tema Değiştir" aria-label="Tema Değiştir">☾</button>
       <button class="icon-btn" id="shortcuts-btn" type="button" title="Kısayollar (?)" aria-label="Kısayollar">?</button>
       <button class="btn btn-primary" id="save-server-btn" type="button" style="display:none;">Kaydet</button>
-      <button class="btn btn-primary" id="export-btn" type="button">Planı İndir</button>
     </div>
   </div>
   <div id="status-drawer" class="status-drawer" style="display:none;"></div>
 </header>
 
-<div class="app-shell">
+<div class="app-shell" id="albums-view">
   <aside class="sidebar" id="album-sidebar" aria-label="Albümler">
     <div class="sidebar-top">
       <div class="sidebar-heading">
@@ -163,17 +169,16 @@ __INLINE_CSS__
   </div>
 </div>
 
-<div id="jobs-modal" class="modal-overlay" role="dialog" aria-modal="true">
-  <div class="modal-card modal-wide">
-    <div class="modal-header">
+<section id="jobs-modal" class="ops-view" style="display:none;" aria-label="İşlemler">
+  <div class="ops-container">
+    <div class="ops-header">
       <div>
         <h2 id="jobs-modal-title">İşlemler</h2>
-        <p class="modal-sub" id="jobs-modal-sub">Tarama, analiz, planlama ve uygulama adımlarını buradan çalıştırın.</p>
+        <p class="modal-sub" id="jobs-modal-sub">Tarama, analiz, planlama ve uygulama adımlarını tek tıkla çalıştırın.</p>
       </div>
       <div class="modal-header-right">
         <span id="jobs-status-pill" class="status-badge">Hazır</span>
         <button class="btn btn-danger btn-sm" id="jobs-cancel-btn" type="button" style="display:none;">Durdur</button>
-        <button class="icon-btn" id="jobs-close" type="button" aria-label="Kapat">✕</button>
       </div>
     </div>
 
@@ -252,27 +257,28 @@ __INLINE_CSS__
       </section>
     </div>
 
-    <details class="maint-details">
-      <summary id="jobs-maint-label">Yardımcı ve Bakım Araçları</summary>
+    <div class="maint-card">
+      <div class="maint-title" id="jobs-maint-label">Yardımcı Komutlar</div>
       <div class="maint-actions">
         <button class="btn btn-soft btn-sm" id="job-run-sync" type="button">Albümleri Senkronize Et</button>
+        <button class="btn btn-soft btn-sm" id="job-run-audit" type="button">Albüm Denetimi</button>
         <button class="btn btn-soft btn-sm" id="job-run-doctor" type="button">Sistem Kontrolü</button>
         <button class="btn btn-soft btn-sm" id="job-run-estimate" type="button">Maliyet Tahmini</button>
         <button class="btn btn-soft btn-sm" id="job-run-backfill" type="button">Metaveri Tamamla</button>
         <button class="btn btn-soft btn-sm" id="job-run-geo" type="button">Konum Zenginleştir</button>
         <button class="btn btn-soft btn-sm" id="job-run-cleanup" type="button">Önbellek Temizle</button>
       </div>
-    </details>
+    </div>
 
     <div class="log-panel">
       <div class="log-panel-head">
         <span id="jobs-log-title">İşlem Günlüğü</span>
         <span id="jobs-log-meta" class="log-meta"></span>
       </div>
-      <pre id="jobs-log-box" class="log-output"></pre>
+      <pre id="jobs-log-box" class="log-output ops-log-output"></pre>
     </div>
   </div>
-</div>
+</section>
 
 <div id="shortcuts-modal" class="modal-overlay" role="dialog" aria-modal="true">
   <div class="modal-card modal-narrow">

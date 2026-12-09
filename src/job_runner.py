@@ -75,6 +75,9 @@ def build_allowlisted_cli_args(
     if act == "sync-albums":
         return ["sync-albums", *cfg_arg]
 
+    if act == "audit-albums":
+        return ["audit-albums", *cfg_arg]
+
     if act == "doctor":
         return ["doctor", *cfg_arg]
 
