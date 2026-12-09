@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import sqlite3
 from collections import Counter
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -44,6 +45,36 @@ def _configure_execution_file_logger(logs_dir: Path) -> logging.FileHandler:
     return handler
 
 
+def create_sqlite_backup(
+    db_path: Path,
+    backup_dir: Path,
+    *,
+    keep: int = 5,
+) -> Path | None:
+    """Create a consistent SQLite hot backup before execute mutations, keeping only the latest `keep` snapshots."""
+    if not db_path.exists():
+        return None
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    dest = backup_dir / f"organizer_{ts}.db"
+    src_conn = sqlite3.connect(str(db_path), timeout=30.0)
+    dst_conn = sqlite3.connect(str(dest))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    existing = sorted(
+        backup_dir.glob("organizer_*.db"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for stale in existing[max(1, int(keep)) :]:
+        stale.unlink(missing_ok=True)
+    return dest
+
+
 def _render_dry_run_preview(
     doc: PlanDocument,
     writable: list[PlanActionItem],
@@ -75,6 +106,7 @@ async def run_execute(
     plan_path: Path | None = None,
     execute: bool = False,
     limit_actions: int | None = None,
+    only_albums: list[str] | None = None,
     jitter_range: tuple[float, float] = (0.6, 1.8),
     rpc_client: Any | None = None,
 ) -> dict[str, int]:
@@ -108,6 +140,13 @@ async def run_execute(
         already_completed = len(doc.actions) - len(pending_actions)
 
         writable_actions = [a for a in pending_actions if a.action_type in _WRITABLE_ACTION_TYPES]
+        if only_albums:
+            wanted = {t.strip().casefold() for t in only_albums if t and t.strip()}
+            writable_actions = [
+                a
+                for a in writable_actions
+                if (a.target_album_title or "").strip().casefold() in wanted
+            ]
         skip_actions = [a for a in pending_actions if a.action_type == "skip"]
         unassigned_actions = [a for a in pending_actions if a.action_type == "unassigned_review"]
 
@@ -129,6 +168,14 @@ async def run_execute(
             }
 
         db.sync_plan_actions_for_execution(doc.plan_run_id, pending_actions)
+        if writable_actions:
+            bak = create_sqlite_backup(
+                db_path,
+                db_path.parent / "backups",
+                keep=5,
+            )
+            if bak is not None:
+                console.print(f"[dim]Otomatik DB yedeği alındı: {bak}[/dim]")
 
         file_handler = _configure_execution_file_logger(config.resolve_path(config.paths.logs_dir))
         albums_created = 0

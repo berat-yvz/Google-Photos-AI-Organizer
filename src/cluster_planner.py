@@ -520,6 +520,68 @@ def _ensure_unique_thematic_title(
         suffix += 1
 
 
+def _select_representative_summaries(
+    member_rows: list[Any],
+    *,
+    vectors_by_key: dict[str, np.ndarray] | None = None,
+    max_samples: int = 6,
+) -> list[str]:
+    """Select centroid medoids + temporally/spatially diverse visual summaries for cluster naming."""
+    if not member_rows:
+        return []
+
+    chosen_indices: list[int] = []
+    seen_summaries: set[str] = set()
+
+    def _add_idx(idx: int) -> None:
+        if idx in chosen_indices:
+            return
+        summary = str(_row_get(member_rows[idx], "visual_summary") or "").strip()
+        if not summary:
+            return
+        norm_s = summary.lower()
+        if norm_s in seen_summaries and len(chosen_indices) < len(member_rows):
+            return
+        seen_summaries.add(norm_s)
+        chosen_indices.append(idx)
+
+    if vectors_by_key and len(member_rows) > 3:
+        valid_pairs = [
+            (idx, vectors_by_key[str(_row_get(r, "media_key") or "")])
+            for idx, r in enumerate(member_rows)
+            if str(_row_get(r, "media_key") or "") in vectors_by_key
+        ]
+        if valid_pairs:
+            mat = np.stack([v for _, v in valid_pairs])
+            centroid = normalize_vector(np.mean(mat, axis=0))
+            sims = mat @ centroid
+            medoid_order = np.argsort(-sims)
+            for pos in medoid_order[:3]:
+                _add_idx(valid_pairs[int(pos)][0])
+
+    timed_order = sorted(
+        range(len(member_rows)),
+        key=lambda i: (
+            _row_get(member_rows[i], "taken_at_ms") is None,
+            int(_row_get(member_rows[i], "taken_at_ms") or 0),
+            i,
+        ),
+    )
+    if timed_order:
+        for pick_pos in (0, len(timed_order) // 2, len(timed_order) - 1):
+            _add_idx(timed_order[pick_pos])
+
+    for idx in range(len(member_rows)):
+        if len(chosen_indices) >= max_samples:
+            break
+        _add_idx(idx)
+
+    return [
+        str(_row_get(member_rows[idx], "visual_summary") or "")
+        for idx in chosen_indices[:max_samples]
+    ]
+
+
 def _build_cluster_brief(
     cluster_id: str,
     member_rows: list[Any],
@@ -527,6 +589,7 @@ def _build_cluster_brief(
     archetype: str | None = None,
     arch_meta: dict[str, Any] | None = None,
     people_map: dict[str, list[dict[str, Any]]] | None = None,
+    vectors_by_key: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Any]:
     themes = Counter(
         strip_date_tokens(str(_row_get(r, "theme") or ""))
@@ -577,7 +640,11 @@ def _build_cluster_brief(
         "top_suggested_albums": [k for k, _ in suggested.most_common(4)],
         "top_tags": [k for k, _ in tags.most_common(8)],
         "top_locations": [k for k, _ in locations.most_common(4)],
-        "sample_summaries": [str(_row_get(r, "visual_summary") or "") for r in member_rows[:4]],
+        "sample_summaries": _select_representative_summaries(
+            member_rows,
+            vectors_by_key=vectors_by_key,
+            max_samples=6,
+        ),
     }
     if archetype:
         brief["archetype"] = archetype
@@ -800,7 +867,7 @@ def run_plan(
                     f"[yellow]--only-cached-embeddings etkin: Vektörü önbellekte olmayan {len(albums_needing_embed)} mevcut albüm centroid'i atlandı.[/yellow]"
                 )
             else:
-                embed_batch_limit = 40
+                embed_batch_limit = 100 if eff_provider == "gemini" else 32
                 album_groups: list[list[tuple[str, list[str]]]] = []
                 cur_group: list[tuple[str, list[str]]] = []
                 cur_text_count = 0
@@ -1003,7 +1070,7 @@ def run_plan(
                     for mkey, sem_text in photos_needing_embed:
                         keys_by_text.setdefault(sem_text, []).append(mkey)
                     unique_embed_items = list(keys_by_text.items())
-                    embed_batch_limit = 40
+                    embed_batch_limit = 100 if eff_provider == "gemini" else 32
                     with Progress(
                         SpinnerColumn(),
                         TextColumn("[progress.description]{task.description}"),
@@ -1034,6 +1101,13 @@ def run_plan(
                                 blob_updates,
                                 embedding_model=eff_emb_model,
                                 embedding_dim=chunk_dim,
+                            )
+                            db.log_api_usage(
+                                phase="plan",
+                                operation="embed_photos",
+                                model_name=eff_emb_model,
+                                request_count=1,
+                                item_count=len(chunk),
                             )
                             progress.advance(task_id, advance=chunk_photo_count)
 
@@ -1130,14 +1204,65 @@ def run_plan(
                         k_photos=config.clustering.csls_k_photos,
                     )
 
+        preferred_by_media, rejected_titles_by_media, excluded_media_keys = (
+            db.get_user_feedback_maps()
+        )
         borderline_candidates: list[tuple[str, Any, str, float, float]] = []
         for row_idx, row in enumerate(non_noise_rows):
             mkey = row["media_key"]
+            if mkey in excluded_media_keys:
+                actions.append(
+                    PlanActionItem(
+                        media_key=mkey,
+                        dedup_key=row["dedup_key"],
+                        action_type="skip",
+                        reason="Önceki kullanıcı tercihiyle hariç tutuldu",
+                    )
+                )
+                continue
+            if mkey in preferred_by_media:
+                pref_key, pref_title = preferred_by_media[mkey]
+                canon_pref_key = album_key_by_title_lower.get(pref_title.lower()) or (
+                    pref_key if pref_key in album_title_by_key else None
+                )
+                if canon_pref_key is not None:
+                    resolved_pref_key = _resolve_canonical_album_key(canon_pref_key)
+                    actions.append(
+                        PlanActionItem(
+                            media_key=mkey,
+                            dedup_key=row["dedup_key"],
+                            action_type="add_to_existing",
+                            target_album_title=album_title_by_key[resolved_pref_key],
+                            target_album_key=resolved_pref_key,
+                            similarity_score=1.0,
+                            reason="Önceki kullanıcı tercihine göre atandı",
+                        )
+                    )
+                    continue
+                ok_pref, _ = validate_thematic_album_title(pref_title)
+                if ok_pref:
+                    actions.append(
+                        PlanActionItem(
+                            media_key=mkey,
+                            dedup_key=row["dedup_key"],
+                            action_type="create_and_add",
+                            target_album_title=pref_title,
+                            target_album_key=None,
+                            similarity_score=1.0,
+                            reason="Önceki kullanıcı tercihine göre atandı",
+                        )
+                    )
+                    continue
+
             pvec = photo_vectors[mkey]
             matched_key: str | None = None
             matched_sim: float = 0.0
             match_reason = "Mevcut albüm centroid eşleşmesi"
             queued_borderline = False
+            rejected_titles = rejected_titles_by_media.get(mkey, set())
+
+            def _is_rejected_album(akey_cand: str, _rej: set[str] = rejected_titles) -> bool:
+                return album_title_by_key.get(akey_cand, "").strip().lower() in _rej
 
             if album_matrix is not None and len(album_keys_ordered) > 0:
                 raw_sims = album_matrix @ pvec
@@ -1156,6 +1281,7 @@ def run_plan(
 
                     if (
                         vision_idx is not None
+                        and not _is_rejected_album(str(vision_key))
                         and float(csls_row[vision_idx]) >= config.clustering.csls_vision_confirm_threshold
                         and float(raw_sims[vision_idx]) >= effective_merge_min_sim
                     ):
@@ -1163,7 +1289,8 @@ def run_plan(
                         matched_sim = float(raw_sims[vision_idx])
                         match_reason = "Mevcut albüm eşleşmesi (Vision + ABTT+CSLS)"
                     elif (
-                        best_csls >= config.clustering.csls_auto_match_threshold
+                        not _is_rejected_album(best_key)
+                        and best_csls >= config.clustering.csls_auto_match_threshold
                         and best_raw >= effective_merge_min_sim
                     ):
                         matched_key = best_key
@@ -1172,63 +1299,79 @@ def run_plan(
                     elif effective_judge:
                         if (
                             vision_idx is not None
+                            and not _is_rejected_album(str(vision_key))
                             and float(csls_row[vision_idx]) >= 0.0
                             and float(raw_sims[vision_idx]) >= effective_merge_min_sim - 0.02
                         ):
                             cand_key = _resolve_canonical_album_key(str(vision_key))
-                            borderline_candidates.append(
-                                (
-                                    f"J{len(borderline_candidates) + 1}",
-                                    row,
-                                    cand_key,
-                                    float(csls_row[vision_idx]),
-                                    float(raw_sims[vision_idx]),
+                            if not _is_rejected_album(cand_key):
+                                borderline_candidates.append(
+                                    (
+                                        f"J{len(borderline_candidates) + 1}",
+                                        row,
+                                        cand_key,
+                                        float(csls_row[vision_idx]),
+                                        float(raw_sims[vision_idx]),
+                                    )
                                 )
-                            )
-                            queued_borderline = True
+                                queued_borderline = True
                         elif (
-                            best_csls >= config.clustering.csls_borderline_threshold
+                            not _is_rejected_album(best_key)
+                            and best_csls >= config.clustering.csls_borderline_threshold
                             and best_raw >= effective_merge_min_sim - 0.02
                         ):
                             cand_key = _resolve_canonical_album_key(best_key)
-                            borderline_candidates.append(
-                                (
-                                    f"J{len(borderline_candidates) + 1}",
-                                    row,
-                                    cand_key,
-                                    best_csls,
-                                    best_raw,
+                            if not _is_rejected_album(cand_key):
+                                borderline_candidates.append(
+                                    (
+                                        f"J{len(borderline_candidates) + 1}",
+                                        row,
+                                        cand_key,
+                                        best_csls,
+                                        best_raw,
+                                    )
                                 )
-                            )
-                            queued_borderline = True
+                                queued_borderline = True
                 else:
                     best_idx = int(np.argmax(raw_sims))
                     best_key = album_keys_ordered[best_idx]
                     best_sim = float(raw_sims[best_idx])
 
-                    if vision_idx is not None and float(raw_sims[vision_idx]) >= effective_merge_min_sim:
+                    if (
+                        vision_idx is not None
+                        and not _is_rejected_album(str(vision_key))
+                        and float(raw_sims[vision_idx]) >= effective_merge_min_sim
+                    ):
                         matched_key = vision_key
                         matched_sim = float(raw_sims[vision_idx])
                         match_reason = "Mevcut albüm centroid eşleşmesi"
-                    elif best_sim >= effective_existing_min_sim:
+                    elif not _is_rejected_album(best_key) and best_sim >= effective_existing_min_sim:
                         matched_key = best_key
                         matched_sim = best_sim
                         match_reason = "Mevcut albüm centroid eşleşmesi"
-                    elif effective_judge and effective_merge_min_sim <= best_sim < effective_existing_min_sim:
+                    elif (
+                        effective_judge
+                        and not _is_rejected_album(best_key)
+                        and effective_merge_min_sim <= best_sim < effective_existing_min_sim
+                    ):
                         cand_key = _resolve_canonical_album_key(best_key)
-                        borderline_candidates.append(
-                            (
-                                f"J{len(borderline_candidates) + 1}",
-                                row,
-                                cand_key,
-                                best_sim,
-                                best_sim,
+                        if not _is_rejected_album(cand_key):
+                            borderline_candidates.append(
+                                (
+                                    f"J{len(borderline_candidates) + 1}",
+                                    row,
+                                    cand_key,
+                                    best_sim,
+                                    best_sim,
+                                )
                             )
-                        )
-                        queued_borderline = True
+                            queued_borderline = True
 
             if matched_key is not None:
                 matched_key = _resolve_canonical_album_key(matched_key)
+                if _is_rejected_album(matched_key):
+                    unmatched_rows.append(row)
+                    continue
                 actions.append(
                     PlanActionItem(
                         media_key=mkey,
@@ -1560,7 +1703,13 @@ def run_plan(
                         )
 
             for cid, members, cohesion_score, c_arch in cohesion_rejected_clusters:
-                brief = _build_cluster_brief(cid, members, archetype=c_arch, people_map=people_map)
+                brief = _build_cluster_brief(
+                    cid,
+                    members,
+                    archetype=c_arch,
+                    people_map=people_map,
+                    vectors_by_key=stage3_vectors,
+                )
                 default_unassigned = "Unclustered Shots" if is_en else "Ayrışmayan Kareler"
                 raw_sug = (brief["top_suggested_albums"] or brief["top_themes"] or [default_unassigned])[0]
                 clean_sug = sanitize_thematic_title(
@@ -1603,6 +1752,7 @@ def run_plan(
                         archetype=large_archetypes[cid][0],
                         arch_meta=large_archetypes[cid][1],
                         people_map=people_map,
+                        vectors_by_key=stage3_vectors,
                     )
                     for cid, members in large_clusters.items()
                 ]
@@ -1672,6 +1822,11 @@ def run_plan(
         # --- Stage 5: Temporal/Geo Micro-Session Smoothing (without Date Albums) ---
         smoothed_keys: set[str] = set()
         if effective_session_smoothing and actions:
+            for mk, r_titles in rejected_titles_by_media.items():
+                for rt in r_titles:
+                    rk = album_key_by_title_lower.get(rt)
+                    if rk:
+                        rejected_album_by_media.setdefault(mk, set()).add(rk)
             photo_rows_by_key = {r["media_key"]: r for r in analyzed_rows}
             actions, smoothed_keys = apply_session_smoothing(
                 actions,

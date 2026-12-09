@@ -82,6 +82,7 @@ class VisionConfig(BaseModel):
     enable_blur_prefilter: bool = True
     blur_laplacian_threshold: float = Field(default=28.0, ge=0.0, le=500.0)
     enrich_existing_albums: bool = True
+    auto_clean_contact_sheets: bool = True
     max_retries: int = Field(default=5, ge=1, le=10)
     request_delay_sec: float = Field(default=0.0, ge=0.0, le=30.0)
     noise_policy: Literal["skip", "separate_albums"] = "separate_albums"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -96,9 +97,7 @@ def assign_burst_groups(
         if max_time_gap_seconds is not None and max_time_gap_seconds > 0
         else None
     )
-    leaders: list[tuple[int, str, int | None]] = []  # (hash_int, group_id, taken_at_ms)
-    group_members: dict[str, list[tuple[int, str, bool, float | None]]] = {}
-
+    parsed_entries: list[tuple[int, str, int, int | None, float | None, bool]] = []
     for orig_idx, entry in enumerate(items):
         if len(entry) < 2:
             continue
@@ -107,30 +106,53 @@ def assign_burst_groups(
         taken_at_ms = int(entry[2]) if len(entry) >= 3 and entry[2] is not None else None
         sharpness = float(entry[3]) if len(entry) >= 4 and entry[3] is not None else None
         is_fav = bool(entry[4]) if len(entry) >= 5 and entry[4] is not None else False
-
         if not hex_hash:
             continue
         try:
             h_int = int(hex_hash, 16)
         except ValueError:
             continue
+        parsed_entries.append((orig_idx, media_key, h_int, taken_at_ms, sharpness, is_fav))
 
+    if max_gap_ms is not None:
+        parsed_entries.sort(key=lambda e: (e[3] is None, e[3] if e[3] is not None else 0, e[0]))
+
+    timed_leaders: deque[tuple[int, str, int]] = deque()
+    untimed_leaders: list[tuple[int, str]] = []
+    group_members: dict[str, list[tuple[int, str, bool, float | None]]] = {}
+
+    for orig_idx, media_key, h_int, taken_at_ms, sharpness, is_fav in parsed_entries:
         matched_group: str | None = None
-        for leader_int, group_id, leader_ts in leaders:
-            if (h_int ^ leader_int).bit_count() <= max_distance:
-                if (
-                    max_gap_ms is not None
-                    and taken_at_ms is not None
-                    and leader_ts is not None
-                    and abs(taken_at_ms - leader_ts) > max_gap_ms
-                ):
-                    continue
-                matched_group = group_id
-                break
+        if max_gap_ms is not None and taken_at_ms is not None:
+            cutoff = taken_at_ms - max_gap_ms
+            while timed_leaders and timed_leaders[0][2] < cutoff:
+                timed_leaders.popleft()
+            for leader_int, group_id, _leader_ts in timed_leaders:
+                if (h_int ^ leader_int).bit_count() <= max_distance:
+                    matched_group = group_id
+                    break
+            if matched_group is None:
+                for leader_int, group_id in untimed_leaders:
+                    if (h_int ^ leader_int).bit_count() <= max_distance:
+                        matched_group = group_id
+                        break
+        else:
+            for leader_int, group_id, _ in timed_leaders:
+                if (h_int ^ leader_int).bit_count() <= max_distance:
+                    matched_group = group_id
+                    break
+            if matched_group is None:
+                for leader_int, group_id in untimed_leaders:
+                    if (h_int ^ leader_int).bit_count() <= max_distance:
+                        matched_group = group_id
+                        break
 
         if matched_group is None:
             matched_group = f"burst_{media_key[:12]}"
-            leaders.append((h_int, matched_group, taken_at_ms))
+            if taken_at_ms is not None:
+                timed_leaders.append((h_int, matched_group, taken_at_ms))
+            else:
+                untimed_leaders.append((h_int, matched_group))
 
         group_members.setdefault(matched_group, []).append(
             (orig_idx, media_key, is_fav, sharpness)

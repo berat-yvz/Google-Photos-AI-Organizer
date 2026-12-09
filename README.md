@@ -259,7 +259,10 @@ albums:
 | `analyze` | Faz 2: Yerel ön filtreler + albüm profilleme + kronolojik contact-sheet ve tekil doğrulamayla görselleri analiz eder. | `--limit / -n`, `--batch-size` (vars. 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--enrich-albums / --no-enrich-albums` |
 | `plan` | Faz 3: ABTT+CSLS, Gemma 4 doğrulama, PhotoTOC olay segmentasyonu, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 albüm arketipi, cohesion guard ve oturum düzeltmesiyle `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--embedding-provider` (`gemini` / `ollama` / `local_tfidf`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--only-cached-embeddings`, `--output / -o` |
 | `preview` | Mevcut `plan.json` dosyasından interaktif HTML önizlemeyi (`plan_preview.html`) üretir veya `--serve` ile düzenlemeleri doğrudan diske ve DB'ye kaydeden yerel sunucuyu başlatır. | `--plan`, `--output / -o`, `--open`, `--serve`, `--port` (vars. 8765), `--config` |
-| `execute` | Faz 4: `plan.json` işlemlerini önizler veya `--execute` verildiğinde Google Fotoğraflar'da uygular. | `--plan`, `--execute`, `--limit-actions`, `--config` |
+| `execute` | Faz 4: `plan.json` işlemlerini önizler; `--execute` verildiğinde otomatik SQLite yedeği alıp Google Fotoğraflar'a uygular (`--only-album` ile seçili albümler uygulanabilir). | `--plan`, `--execute`, `--limit-actions`, `--only-album`, `--config` |
+| `setup` | İlk kurulum sihirbazı: `.env` API anahtarı, dil, video politikası ve embedding sağlayıcısını ayarlar. | `--api-key`, `--language`, `--embedding-provider`, `--skip-videos`, `--non-interactive` |
+| `estimate` | API çağrısı yapmadan bekleyen Vision, Embedding ve Taxonomy istek sayısını tahmin eder. | `--skip-in-albums`, `--skip-videos`, `--embedding-provider`, `--config` |
+| `compare-plans` | İki farklı `plan.json` dosyasını kapsam, inceleme adedi ve benzerlik açısından yan yana kıyaslar. | `PLAN_A`, `PLAN_B` |
 | `run` | Uçtan uca güvenli dry-run orkestratörü: sırasıyla `scan -> analyze -> plan -> preview` çalıştırır (`execute` çağırmaz). | `--limit / -n`, `--resume / --no-resume`, `--cluster-algo`, `--embedding-provider`, `--auto-cached-fallback`, `--open`, `--config` |
 | `backfill-metadata` | Eski DB kayıtlarında dosya adından `taken_at_ms` ve `source_hint` alanlarını çevrimdışı kurtarır. | `--config` |
 | `backfill-taxonomy` | Eski `vision_analyses` kayıtlarının `primary_domain`, `social_context` ve `activity_label` alanlarını metin modeliyle doldurur (0 Vision kotası). | `--limit / -n`, `--batch-size`, `--config` |
@@ -423,7 +426,8 @@ Google-Photos-AI-Organizer/
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                # Pydantic tabanlı config.yaml yükleyici ve doğrulayıcı
-│   ├── database.py              # SQLite WAL bağlantısı, şema güncellemeleri, konum tamamlama ve checkpoint katmanı
+│   ├── db_schema.py             # SQLite WAL tablo tanımları (SCHEMA_SQL) ve idempotent şema göçleri
+│   ├── database.py              # SQLite WAL bağlantısı, geri bildirim hafızası, konum tamamlama ve checkpoint katmanı
 │   ├── models.py                # RPC, Structured Output (Vision, Judge) ve PlanDocument şemaları
 │   ├── safety.py                # RPC allowlist, tarih/tekil etkinlik yasağı ve albüm uygunluk kontrolleri
 │   ├── gphotos_rpc.py           # Sayfa içi batchexecute RPC istemcisi (EzkLib dahil) + bisection hata izolasyonu
@@ -444,7 +448,7 @@ Google-Photos-AI-Organizer/
 │   ├── album_auditor.py         # Çevrimdışı albüm denetimi ve config.yaml --apply birleştirici
 │   ├── maintenance.py           # Çevrimdışı doctor, cleanup ve backfill-metadata bakımı
 │   └── executor.py              # Faz 4: --execute kilitli, allowlist korumalı, checkpoint destekli yürütücü
-├── tests/                       # Çevrimdışı pytest test paketi (128 test, 22 dosya)
+├── tests/                       # Çevrimdışı pytest test paketi (132 test, 23 dosya)
 └── data/                        # Yerel çalışma verileri (.gitignore'da)
     ├── organizer.db             # SQLite WAL durum veritabanı
     ├── plan.json                # Faz 3'te üretilen dry-run aksiyon planı
@@ -478,7 +482,7 @@ Google-Photos-AI-Organizer/
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **128 birim ve entegrasyon testi** (`pytest`) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **132 birim ve entegrasyon testi** (`pytest`) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

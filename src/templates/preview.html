@@ -24,6 +24,8 @@ __INLINE_CSS__
       <button class="btn" id="sidebar-toggle" type="button">Albüm Listesi</button>
       <button class="btn" id="undo-btn" type="button" disabled title="Ctrl+Z">Geri Al</button>
       <button class="btn" id="theme-toggle" type="button">Açık Tema</button>
+      <button class="btn" id="shortcuts-btn" type="button" title="?">?</button>
+      <button class="btn" id="status-btn" type="button" style="display:none;">Sistem Durumu</button>
       <button class="btn server-save" id="save-server-btn" type="button" style="display:none;">Planı Doğrudan Kaydet</button>
       <button class="btn primary" id="export-btn" type="button">Güncel plan.json İndir</button>
     </div>
@@ -65,7 +67,10 @@ __INLINE_CSS__
       <span class="divider-v"></span>
       <button class="btn" id="toggle-modified" type="button">Sadece Düzenlenenler</button>
       <button class="btn" id="toggle-excluded" type="button">Sadece Çıkarılanlar</button>
+      <button class="btn" id="toggle-low-sim" type="button">Sınırda / Düşük Benzerlik</button>
+      <button class="btn" id="toggle-judge" type="button">LLM Hakem Onaylı</button>
     </div>
+    <div id="status-drawer" class="status-drawer" style="display:none;"></div>
   </div>
 </header>
 
@@ -105,6 +110,16 @@ __INLINE_CSS__
       <span id="lb-shortcuts-hint">Kısayollar: ← / → Gezinme · Boşluk Ekle/Çıkar · ESC Kapat</span>
       <a id="lb-link" href="#" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Google Fotoğraflar'da Aç ↗</a>
     </div>
+  </div>
+</div>
+
+<div id="shortcuts-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="lb-top">
+      <strong id="shortcuts-title">Klavye Kısayolları</strong>
+      <button class="btn" id="shortcuts-close" type="button">Kapat (ESC)</button>
+    </div>
+    <ul id="shortcuts-list" class="shortcuts-list"></ul>
   </div>
 </div>
 

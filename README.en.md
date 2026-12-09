@@ -266,7 +266,10 @@ albums:
 | `analyze` | Phase 2: Runs local pre-filters, profiles active albums, and classifies chronological contact sheets + low-confidence single re-verification. | `--limit / -n`, `--batch-size` (default 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--enrich-albums / --no-enrich-albums` |
 | `plan` | Phase 3: Runs ABTT+CSLS, Gemma 4 Judge, PhotoTOC event segmentation, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 album archetypes, cohesion guard, and session smoothing to generate `plan.json` + `plan_preview.html` (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--embedding-provider` (`gemini` / `ollama` / `local_tfidf`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--only-cached-embeddings`, `--output / -o` |
 | `preview` | Builds the interactive HTML Preview (`plan_preview.html`) from `plan.json`, or starts a local server (`--serve`) to save edits directly back to disk & SQLite. | `--plan`, `--output / -o`, `--open`, `--serve`, `--port` (default 8765), `--config` |
-| `execute` | Phase 4: Shows dry-run action counts or applies approved `plan.json` writes when `--execute` is passed. | `--plan`, `--execute`, `--limit-actions`, `--config` |
+| `execute` | Phase 4: Shows dry-run action counts or creates a rolling SQLite backup and applies approved `plan.json` writes (`--only-album` supports selective apply). | `--plan`, `--execute`, `--limit-actions`, `--only-album`, `--config` |
+| `setup` | First-time setup wizard for `.env` API key, language, video policy, and embedding provider. | `--api-key`, `--language`, `--embedding-provider`, `--skip-videos`, `--non-interactive` |
+| `estimate` | Estimates pending Vision, Embedding, and Taxonomy API requests offline before running. | `--skip-in-albums`, `--skip-videos`, `--embedding-provider`, `--config` |
+| `compare-plans` | Compares two `plan.json` files side-by-side (album coverage, review counts, similarity). | `PLAN_A`, `PLAN_B` |
 | `run` | Safe end-to-end dry-run orchestrator: executes `scan -> analyze -> plan -> preview` sequentially (never calls `execute`). | `--limit / -n`, `--resume / --no-resume`, `--cluster-algo`, `--embedding-provider`, `--auto-cached-fallback`, `--open`, `--config` |
 | `backfill-metadata` | Recovers missing `taken_at_ms` from filenames and backfills `source_hint` offline in SQLite. | `--config` |
 | `backfill-taxonomy` | Populates `primary_domain`, `social_context`, and `activity_label` on legacy `vision_analyses` rows via text model (0 Vision quota). | `--limit / -n`, `--batch-size`, `--config` |
@@ -400,7 +403,8 @@ Google-Photos-AI-Organizer/
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                # Pydantic config.yaml loader & validator
-│   ├── database.py              # SQLite WAL repository, schema migrations, geo propagation, checkpoints
+│   ├── db_schema.py             # SQLite WAL schema definitions (SCHEMA_SQL) and idempotent migrations
+│   ├── database.py              # SQLite WAL repository, user feedback memory, geo propagation, checkpoints
 │   ├── models.py                # Typed RPC, Structured Output (Vision, Judge, Taxonomy), and PlanDocument schemas
 │   ├── safety.py                # Strict RPC allowlist, date/single-event ban, and album eligibility guard
 │   ├── gphotos_rpc.py           # In-page batchexecute RPC client (including EzkLib search) + bisection
@@ -421,7 +425,7 @@ Google-Photos-AI-Organizer/
 │   ├── album_auditor.py         # Offline existing-album auditor & config.yaml --apply merger
 │   ├── maintenance.py           # Offline doctor, cleanup, and backfill-metadata helpers
 │   └── executor.py              # Phase 4: --execute-locked, safety-guarded, checkpointed RPC executor
-├── tests/                       # Offline pytest test suite (128 unit and integration tests across 22 files)
+├── tests/                       # Offline pytest test suite (132 unit and integration tests across 23 files)
 └── data/                        # Local runtime artifacts (gitignored)
     ├── organizer.db
     ├── plan.json
@@ -450,7 +454,7 @@ Google-Photos-AI-Organizer/
 
 ### Offline Test Suite & CI
 
-All **128 unit and integration tests** (`pytest`) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
+All **132 unit and integration tests** (`pytest`) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
 
 ```bash
 pytest -v

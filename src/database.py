@@ -10,6 +10,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from src.db_schema import SCHEMA_SQL as SCHEMA_SQL
+from src.db_schema import apply_schema_migrations
 from src.geo_intelligence import (
     OfflineGeoResolver,
     classify_mobility_state,
@@ -29,146 +31,6 @@ from src.safety import is_existing_album_eligible, is_noise_album_title
 
 _PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized", "skipped", "skipped_video")
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS albums (
-    album_media_key TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    url TEXT NOT NULL,
-    item_count INTEGER DEFAULT 0,
-    is_shared INTEGER NOT NULL DEFAULT 0,
-    is_thematic_eligible INTEGER NOT NULL DEFAULT 1,
-    auth_key TEXT,
-    source TEXT NOT NULL DEFAULT 'existing',
-    description_enriched TEXT,
-    centroid_blob BLOB,
-    embedding_model TEXT,
-    embedding_dim INTEGER,
-    start_ts_ms INTEGER,
-    end_ts_ms INTEGER,
-    modified_ts_ms INTEGER,
-    last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS album_photos (
-    album_media_key TEXT NOT NULL,
-    dedup_key TEXT NOT NULL,
-    album_item_media_key TEXT,
-    thumb_url TEXT,
-    taken_at_ms INTEGER,
-    is_sample INTEGER NOT NULL DEFAULT 0,
-    sample_thumb_path TEXT,
-    PRIMARY KEY (album_media_key, dedup_key)
-);
-
-CREATE INDEX IF NOT EXISTS idx_album_photos_dedup_key
-    ON album_photos(dedup_key);
-
-CREATE TABLE IF NOT EXISTS photos (
-    media_key TEXT PRIMARY KEY,
-    dedup_key TEXT NOT NULL,
-    url TEXT NOT NULL,
-    thumbnail_url TEXT NOT NULL,
-    thumb_path TEXT,
-    phash TEXT,
-    burst_group_id TEXT,
-    is_burst_rep INTEGER NOT NULL DEFAULT 1,
-    file_name TEXT,
-    description TEXT,
-    location_name TEXT,
-    taken_at_ms INTEGER,
-    timezone_offset_ms INTEGER,
-    uploaded_at_ms INTEGER,
-    filename_parsed_ts_ms INTEGER,
-    geo_lat REAL,
-    geo_lon REAL,
-    geo_city TEXT,
-    geo_admin1 TEXT,
-    geo_country_code TEXT,
-    geo_country_name TEXT,
-    distance_from_home_km REAL,
-    mobility_state TEXT,
-    res_width INTEGER,
-    res_height INTEGER,
-    is_video INTEGER NOT NULL DEFAULT 0,
-    video_duration_ms INTEGER,
-    is_favorite INTEGER NOT NULL DEFAULT 0,
-    is_live_photo INTEGER NOT NULL DEFAULT 0,
-    source_hint TEXT,
-    sharpness_score REAL,
-    is_archived INTEGER NOT NULL DEFAULT 0,
-    is_owned INTEGER NOT NULL DEFAULT 1,
-    in_existing_album INTEGER NOT NULL DEFAULT 0,
-    server_noise_hint TEXT,
-    status TEXT NOT NULL DEFAULT 'pending',
-    error_message TEXT,
-    discovered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_photos_dedup_key ON photos(dedup_key);
-CREATE INDEX IF NOT EXISTS idx_photos_status ON photos(status);
-CREATE INDEX IF NOT EXISTS idx_photos_burst_group ON photos(burst_group_id);
-
-CREATE TABLE IF NOT EXISTS vision_analyses (
-    media_key TEXT PRIMARY KEY REFERENCES photos(media_key),
-    visual_summary TEXT NOT NULL,
-    primary_domain TEXT NOT NULL DEFAULT 'other',
-    social_context TEXT NOT NULL DEFAULT 'none',
-    activity_label TEXT NOT NULL DEFAULT '',
-    theme TEXT NOT NULL,
-    tags_json TEXT NOT NULL,
-    suggested_album TEXT NOT NULL,
-    matched_existing_album TEXT,
-    is_noise INTEGER NOT NULL DEFAULT 0,
-    noise_type TEXT NOT NULL DEFAULT 'none',
-    confidence REAL NOT NULL,
-    embedding_blob BLOB,
-    embedding_model TEXT,
-    embedding_dim INTEGER,
-    model_used TEXT,
-    analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS plan_actions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    plan_run_id TEXT NOT NULL,
-    media_key TEXT UNIQUE NOT NULL REFERENCES photos(media_key),
-    action_type TEXT NOT NULL,
-    target_album_title TEXT,
-    target_album_key TEXT,
-    similarity_score REAL,
-    execution_status TEXT NOT NULL DEFAULT 'pending',
-    executed_at TIMESTAMP,
-    error_log TEXT
-);
-
-CREATE TABLE IF NOT EXISTS scan_state (
-    key TEXT PRIMARY KEY,
-    value TEXT,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS people_clusters (
-    cluster_id TEXT PRIMARY KEY,
-    alias_code TEXT NOT NULL,
-    display_name TEXT NOT NULL DEFAULT '',
-    is_pet INTEGER NOT NULL DEFAULT 0,
-    photo_count INTEGER NOT NULL DEFAULT 0,
-    cover_thumb_url TEXT,
-    last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS photo_people (
-    dedup_key TEXT NOT NULL,
-    cluster_id TEXT NOT NULL REFERENCES people_clusters(cluster_id) ON DELETE CASCADE,
-    PRIMARY KEY (dedup_key, cluster_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_photo_people_dedup_key ON photo_people(dedup_key);
-CREATE INDEX IF NOT EXISTS idx_photo_people_cluster_id ON photo_people(cluster_id);
-"""
-
-
 class Database:
     """Thread-safe SQLite WAL repository for pipeline state."""
 
@@ -186,127 +48,7 @@ class Database:
 
     def _ensure_schema_migrations(self) -> None:
         """Apply idempotent column migrations for existing databases."""
-        album_cols = {
-            row["name"]
-            for row in self.conn.execute("PRAGMA table_info(albums)").fetchall()
-        }
-        if "is_thematic_eligible" not in album_cols:
-            self.conn.execute(
-                "ALTER TABLE albums ADD COLUMN is_thematic_eligible INTEGER NOT NULL DEFAULT 1"
-            )
-        if "start_ts_ms" not in album_cols:
-            self.conn.execute("ALTER TABLE albums ADD COLUMN start_ts_ms INTEGER")
-        if "end_ts_ms" not in album_cols:
-            self.conn.execute("ALTER TABLE albums ADD COLUMN end_ts_ms INTEGER")
-        if "modified_ts_ms" not in album_cols:
-            self.conn.execute("ALTER TABLE albums ADD COLUMN modified_ts_ms INTEGER")
-        if "embedding_model" not in album_cols:
-            self.conn.execute("ALTER TABLE albums ADD COLUMN embedding_model TEXT")
-        if "embedding_dim" not in album_cols:
-            self.conn.execute("ALTER TABLE albums ADD COLUMN embedding_dim INTEGER")
-
-        album_photo_cols = {
-            row["name"]
-            for row in self.conn.execute("PRAGMA table_info(album_photos)").fetchall()
-        }
-        if "taken_at_ms" not in album_photo_cols:
-            self.conn.execute("ALTER TABLE album_photos ADD COLUMN taken_at_ms INTEGER")
-
-        photo_cols = {
-            row["name"]
-            for row in self.conn.execute("PRAGMA table_info(photos)").fetchall()
-        }
-        if "taken_at_ms" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN taken_at_ms INTEGER")
-        if "timezone_offset_ms" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN timezone_offset_ms INTEGER")
-        if "uploaded_at_ms" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN uploaded_at_ms INTEGER")
-        if "filename_parsed_ts_ms" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN filename_parsed_ts_ms INTEGER")
-        if "geo_lat" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lat REAL")
-        if "geo_lon" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_lon REAL")
-        if "geo_city" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_city TEXT")
-        if "geo_admin1" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_admin1 TEXT")
-        if "geo_country_code" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_country_code TEXT")
-        if "geo_country_name" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN geo_country_name TEXT")
-        if "distance_from_home_km" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN distance_from_home_km REAL")
-        if "mobility_state" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN mobility_state TEXT")
-        if "is_favorite" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0")
-        if "is_live_photo" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN is_live_photo INTEGER NOT NULL DEFAULT 0")
-        if "source_hint" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN source_hint TEXT")
-        if "sharpness_score" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN sharpness_score REAL")
-        if "server_noise_hint" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN server_noise_hint TEXT")
-        if "video_duration_ms" not in photo_cols:
-            self.conn.execute("ALTER TABLE photos ADD COLUMN video_duration_ms INTEGER")
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at_ms);"
-        )
-        # Idempotent migration: heal legacy Google Photos E7 microdegree coordinates to WGS84 decimal degrees
-        self.conn.execute(
-            """
-            UPDATE photos
-            SET geo_lat = geo_lat / 10000000.0,
-                geo_lon = geo_lon / 10000000.0
-            WHERE geo_lat IS NOT NULL
-              AND geo_lon IS NOT NULL
-              AND (ABS(geo_lat) > 90.0 OR ABS(geo_lon) > 180.0)
-              AND ABS(geo_lat) <= 900000000.0
-              AND ABS(geo_lon) <= 1800000000.0
-            """
-        )
-        # Idempotent migration: heal real Unix-second timestamps (1973-2286) into milliseconds
-        self.conn.execute(
-            """
-            UPDATE photos
-            SET taken_at_ms = CASE
-                    WHEN taken_at_ms IS NOT NULL AND taken_at_ms >= 100000000 AND taken_at_ms < 10000000000
-                    THEN taken_at_ms * 1000
-                    ELSE taken_at_ms
-                END,
-                uploaded_at_ms = CASE
-                    WHEN uploaded_at_ms IS NOT NULL AND uploaded_at_ms >= 100000000 AND uploaded_at_ms < 10000000000
-                    THEN uploaded_at_ms * 1000
-                    ELSE uploaded_at_ms
-                END
-            WHERE (taken_at_ms IS NOT NULL AND taken_at_ms >= 100000000 AND taken_at_ms < 10000000000)
-               OR (uploaded_at_ms IS NOT NULL AND uploaded_at_ms >= 100000000 AND uploaded_at_ms < 10000000000)
-            """
-        )
-
-        vision_cols = {
-            row["name"]
-            for row in self.conn.execute("PRAGMA table_info(vision_analyses)").fetchall()
-        }
-        if "primary_domain" not in vision_cols:
-            self.conn.execute(
-                "ALTER TABLE vision_analyses ADD COLUMN primary_domain TEXT NOT NULL DEFAULT 'other'"
-            )
-        if "social_context" not in vision_cols:
-            self.conn.execute(
-                "ALTER TABLE vision_analyses ADD COLUMN social_context TEXT NOT NULL DEFAULT 'none'"
-            )
-        if "activity_label" not in vision_cols:
-            self.conn.execute(
-                "ALTER TABLE vision_analyses ADD COLUMN activity_label TEXT NOT NULL DEFAULT ''"
-            )
-        if "embedding_model" not in vision_cols:
-            self.conn.execute("ALTER TABLE vision_analyses ADD COLUMN embedding_model TEXT")
-        if "embedding_dim" not in vision_cols:
-            self.conn.execute("ALTER TABLE vision_analyses ADD COLUMN embedding_dim INTEGER")
+        apply_schema_migrations(self.conn)
 
     def close(self) -> None:
         self.conn.close()
@@ -774,8 +516,8 @@ class Database:
             )
         return len(rows)
 
-    def backfill_photo_metadata(self) -> dict[str, int]:
-        """Backfill filename_parsed_ts_ms, missing taken_at_ms, and source_hint locally offline."""
+    def backfill_photo_metadata(self, *, skip_videos: bool = True) -> dict[str, int]:
+        """Backfill filename_parsed_ts_ms, missing taken_at_ms, source_hint, and video skip status offline."""
         cur = self.conn.execute(
             """
             SELECT media_key, file_name, taken_at_ms, filename_parsed_ts_ms,
@@ -835,11 +577,24 @@ class Database:
                     """,
                     updates,
                 )
+        videos_normalized = 0
+        if skip_videos:
+            with self.conn:
+                v_cur = self.conn.execute(
+                    """
+                    UPDATE photos
+                    SET status = 'skipped_video', updated_at = CURRENT_TIMESTAMP
+                    WHERE is_video = 1 AND status IN ('pending', 'planned')
+                    """
+                )
+                videos_normalized = max(0, int(v_cur.rowcount))
+
         return {
             "inspected": len(rows),
             "filename_ts_filled": fn_ts_filled,
             "taken_at_recovered": taken_at_recovered,
             "source_hint_filled": src_hint_filled,
+            "videos_normalized": videos_normalized,
         }
 
     def update_photo_thumb_and_hash(
@@ -2034,6 +1789,110 @@ class Database:
                 [(k,) for k in media_keys],
             )
         return len(media_keys)
+
+    def record_user_feedback_batch(
+        self,
+        entries: list[tuple[str, str, str | None, str]],
+    ) -> int:
+        """Persist human preview edits: (media_key, feedback_type, album_key, album_title)."""
+        if not entries:
+            return 0
+        cleaned = [
+            (str(mk), str(ft), ak, str(at or "").strip())
+            for mk, ft, ak, at in entries
+        ]
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO user_feedback (
+                    media_key, feedback_type, target_album_key, target_album_title
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(media_key, feedback_type, target_album_title) DO UPDATE SET
+                    target_album_key = COALESCE(excluded.target_album_key, user_feedback.target_album_key),
+                    created_at = CURRENT_TIMESTAMP
+                """,
+                cleaned,
+            )
+        return len(cleaned)
+
+    def get_user_feedback_maps(
+        self,
+    ) -> tuple[dict[str, tuple[str | None, str]], dict[str, set[str]], set[str]]:
+        """Return (preferred_by_media, rejected_titles_lower_by_media, excluded_media_keys)."""
+        rows = self.conn.execute(
+            """
+            SELECT media_key, feedback_type, target_album_key, target_album_title
+            FROM user_feedback
+            ORDER BY created_at ASC, rowid ASC
+            """
+        ).fetchall()
+        preferred: dict[str, tuple[str | None, str]] = {}
+        rejected: dict[str, set[str]] = {}
+        excluded: set[str] = set()
+        for r in rows:
+            mk = str(r["media_key"])
+            ft = str(r["feedback_type"])
+            at = str(r["target_album_title"] or "").strip()
+            ak = str(r["target_album_key"]) if r["target_album_key"] else None
+            if ft == "exclude":
+                excluded.add(mk)
+                preferred.pop(mk, None)
+            elif ft == "prefer_album" and at:
+                preferred[mk] = (ak, at)
+                excluded.discard(mk)
+            elif ft == "reject_album" and at:
+                rejected.setdefault(mk, set()).add(at.lower())
+        return preferred, rejected, excluded
+
+    def log_api_usage(
+        self,
+        *,
+        phase: str,
+        operation: str,
+        model_name: str,
+        request_count: int = 1,
+        item_count: int = 0,
+        fallback_count: int = 0,
+    ) -> None:
+        """Record API call telemetry for quota observability."""
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO api_usage_log (
+                    phase, operation, model_name, request_count, item_count, fallback_count
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    phase,
+                    operation,
+                    model_name,
+                    max(0, int(request_count)),
+                    max(0, int(item_count)),
+                    max(0, int(fallback_count)),
+                ),
+            )
+
+    def get_api_usage_summary(self, *, hours: int = 24) -> list[dict[str, Any]]:
+        """Return aggregated API usage stats for the last `hours` hours."""
+        rows = self.conn.execute(
+            """
+            SELECT
+                phase,
+                operation,
+                model_name,
+                SUM(request_count) AS requests,
+                SUM(item_count) AS items,
+                SUM(fallback_count) AS fallbacks
+            FROM api_usage_log
+            WHERE created_at >= datetime('now', ?)
+            GROUP BY phase, operation, model_name
+            ORDER BY requests DESC
+            """,
+            (f"-{max(1, int(hours))} hours",),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def replace_plan_actions(
         self,

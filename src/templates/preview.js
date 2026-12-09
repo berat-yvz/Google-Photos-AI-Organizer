@@ -31,6 +31,19 @@ const I18N = {
     expand_all: "Tümünü Genişlet",
     toggle_modified: "Sadece Düzenlenenler",
     toggle_excluded: "Sadece Çıkarılanlar",
+    toggle_low_sim: "Sınırda / Düşük Benzerlik",
+    toggle_judge: "LLM Hakem Onaylı",
+    status_btn: "Sistem Durumu",
+    shortcuts_title: "Klavye Kısayolları",
+    shortcuts_items: [
+      "← / → : Lightbox içinde önceki/sonraki kare",
+      "Boşluk (Space) : Lightbox'ta seçili kareyi plana ekle/çıkar",
+      "Ctrl+Z : Son düzenlemeyi geri al",
+      "Shift+Tık (Seç kutusu) : Aralık seçimi (toplu taşıma)",
+      "? : Kısayollar penceresini aç / kapat",
+      "ESC : Açık pencereyi kapat"
+    ],
+    avg_sim_label: "ort.",
     all_archetypes: "Tüm Arketipler",
     empty_state: "Filtrelere uyan öğe bulunamadı.",
     unassigned_group_title: "İncelemeye Ayrılan Kareler",
@@ -148,6 +161,19 @@ const I18N = {
     expand_all: "Expand All",
     toggle_modified: "Edited Only",
     toggle_excluded: "Excluded Only",
+    toggle_low_sim: "Borderline / Low Sim",
+    toggle_judge: "Judge Approved",
+    status_btn: "System Status",
+    shortcuts_title: "Keyboard Shortcuts",
+    shortcuts_items: [
+      "← / → : Previous / next photo in Lightbox",
+      "Space : Toggle include/exclude in Lightbox",
+      "Ctrl+Z : Undo last edit",
+      "Shift+Click (Select checkbox) : Range select for bulk move",
+      "? : Toggle shortcuts help",
+      "ESC : Close open dialog"
+    ],
+    avg_sim_label: "avg.",
     all_archetypes: "All Archetypes",
     empty_state: "No items match the current filters.",
     unassigned_group_title: "Items Held for Review",
@@ -264,6 +290,23 @@ document.getElementById("meta-gen-at").textContent = PLAN_META.generated_at;
   document.getElementById("expand-all-btn").textContent = T.expand_all;
   document.getElementById("toggle-modified").textContent = T.toggle_modified;
   document.getElementById("toggle-excluded").textContent = T.toggle_excluded;
+  document.getElementById("toggle-low-sim").textContent = T.toggle_low_sim;
+  document.getElementById("toggle-judge").textContent = T.toggle_judge;
+  document.getElementById("shortcuts-title").textContent = T.shortcuts_title;
+  const scList = document.getElementById("shortcuts-list");
+  if (scList) {
+    scList.textContent = "";
+    for (const line of T.shortcuts_items) {
+      const li = document.createElement("li");
+      li.textContent = line;
+      scList.appendChild(li);
+    }
+  }
+  const statusBtn = document.getElementById("status-btn");
+  if (SERVE_MODE && statusBtn) {
+    statusBtn.style.display = "inline-block";
+    statusBtn.textContent = T.status_btn;
+  }
   document.getElementById("export-btn").textContent = T.export_btn;
   document.getElementById("lb-prev").textContent = T.lb_prev;
   document.getElementById("lb-next").textContent = T.lb_next;
@@ -303,6 +346,8 @@ let activeFilter = "all";
 let activeArchetype = "all";
 let onlyModified = false;
 let onlyExcluded = false;
+let onlyLowSim = false;
+let onlyJudgeApproved = false;
 let sortMode = "count_desc";
 let searchQuery = "";
 let hasUnsavedChanges = false;
@@ -583,6 +628,14 @@ function matchesFilters(it) {
   if (activeArchetype !== "all" && (it.archetype || "") !== activeArchetype) return false;
   if (onlyModified && !it.user_modified) return false;
   if (onlyExcluded && !(isWritableType(it.action_type) && !it.included)) return false;
+  if (onlyLowSim) {
+    const isLow = it.action_type === "unassigned_review" || (it.similarity_score !== null && it.similarity_score !== undefined && Number(it.similarity_score) < 0.85);
+    if (!isLow) return false;
+  }
+  if (onlyJudgeApproved) {
+    const rsn = String(it.reason || "").toLowerCase();
+    if (!rsn.includes("hakem") && !rsn.includes("judge")) return false;
+  }
   if (!searchQuery) return true;
   const q = searchQuery.toLowerCase();
   const hay = [
@@ -725,6 +778,14 @@ function renderGroups() {
       titleBox.append(ab);
     }
     titleBox.append(h2, countSpan);
+    const scored = grp.items.filter(x => x.similarity_score !== null && x.similarity_score !== undefined);
+    if (scored.length > 0) {
+      const avg = scored.reduce((s, x) => s + Number(x.similarity_score), 0) / scored.length;
+      const avgBadge = document.createElement("span");
+      avgBadge.className = "group-avg-sim";
+      avgBadge.textContent = `${T.avg_sim_label} ${avg.toFixed(3)}`;
+      titleBox.append(avgBadge);
+    }
     titleBox.onclick = (e) => {
       if (e.target.closest("select") || e.target.closest("a")) return;
       if (collapsedGroups.has(grp.key)) collapsedGroups.delete(grp.key);
@@ -1065,11 +1126,23 @@ document.addEventListener("keydown", (e) => {
   const tag = (document.activeElement && document.activeElement.tagName) || "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   const lbOpen = document.getElementById("lightbox").classList.contains("open");
-  if (e.key === "Escape" && lbOpen) {
-    document.getElementById("lightbox").classList.remove("open");
-    return;
+  const scModal = document.getElementById("shortcuts-modal");
+  if (e.key === "Escape") {
+    if (scModal && scModal.classList.contains("open")) {
+      scModal.classList.remove("open");
+      return;
+    }
+    if (lbOpen) {
+      document.getElementById("lightbox").classList.remove("open");
+      return;
+    }
   }
   if (inInput) return;
+  if (e.key === "?" && scModal) {
+    e.preventDefault();
+    scModal.classList.toggle("open");
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
     e.preventDefault();
     undoLastAction();
@@ -1157,6 +1230,64 @@ document.getElementById("toggle-excluded").onclick = (e) => {
   e.currentTarget.classList.toggle("active", onlyExcluded);
   renderGroups();
 };
+
+document.getElementById("toggle-low-sim").onclick = (e) => {
+  onlyLowSim = !onlyLowSim;
+  e.currentTarget.classList.toggle("active", onlyLowSim);
+  renderGroups();
+};
+
+document.getElementById("toggle-judge").onclick = (e) => {
+  onlyJudgeApproved = !onlyJudgeApproved;
+  e.currentTarget.classList.toggle("active", onlyJudgeApproved);
+  renderGroups();
+};
+
+const shortcutsBtn = document.getElementById("shortcuts-btn");
+const shortcutsModal = document.getElementById("shortcuts-modal");
+if (shortcutsBtn && shortcutsModal) {
+  shortcutsBtn.onclick = () => shortcutsModal.classList.toggle("open");
+  document.getElementById("shortcuts-close").onclick = () => shortcutsModal.classList.remove("open");
+  shortcutsModal.onclick = (e) => {
+    if (e.target === shortcutsModal) shortcutsModal.classList.remove("open");
+  };
+}
+
+const statusBtn = document.getElementById("status-btn");
+const statusDrawer = document.getElementById("status-drawer");
+if (statusBtn && statusDrawer) {
+  statusBtn.onclick = async () => {
+    if (statusDrawer.style.display !== "none") {
+      statusDrawer.style.display = "none";
+      return;
+    }
+    try {
+      const resp = await fetch("/api/status");
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || "HTTP error");
+      const st = data.stats || {};
+      const bySt = st.photos_by_status || {};
+      statusDrawer.textContent = "";
+      const parts = [
+        `${T.stats_total}: ${st.total_photos ?? 0}`,
+        `analyzed: ${bySt.analyzed ?? 0}`,
+        `organized: ${bySt.organized ?? 0}`,
+        `pending: ${bySt.pending ?? 0}`,
+        `skipped_video: ${bySt.skipped_video ?? 0}`,
+        `noise: ${st.noise_count ?? 0}`,
+        `albums: ${st.eligible_owned_albums ?? 0}/${st.owned_albums ?? 0}`
+      ];
+      for (const p of parts) {
+        const span = document.createElement("span");
+        span.textContent = p;
+        statusDrawer.appendChild(span);
+      }
+      statusDrawer.style.display = "flex";
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+}
 
 window.addEventListener("scroll", () => {
   document.getElementById("scroll-top-btn").classList.toggle("visible", window.scrollY > 400);

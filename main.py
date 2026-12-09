@@ -18,7 +18,14 @@ from src.config import load_config
 from src.database import Database
 from src.executor import run_execute
 from src.geo_intelligence import OfflineGeoResolver
-from src.maintenance import run_backfill_metadata, run_cleanup, run_doctor
+from src.maintenance import (
+    compare_plan_files,
+    run_backfill_metadata,
+    run_cleanup,
+    run_doctor,
+    run_estimate,
+    run_setup,
+)
 from src.preview_report import build_preview_from_plan_file, serve_plan_preview
 from src.safety import SafetyViolationError
 from src.vision_analyzer import (
@@ -195,6 +202,12 @@ def geo_enrich_cmd(
         else None
     )
     with Database(config.resolve_path(config.paths.db_path)) as db:
+        temporal_prop = 0
+        if config.scan.enable_temporal_geo_propagation:
+            temporal_prop = db.propagate_temporal_locations(
+                max_gap_minutes=config.scan.geo_propagation_max_gap_minutes,
+                max_distance_meters=config.scan.geo_propagation_max_distance_meters,
+            )
         stats = db.enrich_photos_geo_intelligence(
             resolver,
             home_base_radius_km=config.scan.home_base_radius_km,
@@ -212,6 +225,7 @@ def geo_enrich_cmd(
         if stats["home_base_city"]
         else "Tespit edilemedi",
     )
+    table.add_row("Komşu Karelerden Konum Tamamlanan", str(temporal_prop))
     table.add_row("Koordinattan Çözülen Kare", str(stats["resolved_coords"]))
     table.add_row("Eksik location_name Doldurulan", str(stats["filled_missing_location_names"]))
     table.add_row("Ev Üssü Çekimi (home_base)", str(stats["home_base_photos"]))
@@ -421,6 +435,11 @@ def execute(
     limit_actions: int | None = typer.Option(
         None, "--limit-actions", min=1, help="Tek seferde uygulanacak maksimum yazma aksiyonu."
     ),
+    only_album: list[str] | None = typer.Option(
+        None,
+        "--only-album",
+        help="Yalnızca belirtilen hedef albüm başlıklarını uygula (birden fazla kez verilebilir).",
+    ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
     """Faz 4: Onaylı plan.json dosyasını allowlist korumalı RPC ile Google Fotoğraflar'a uygular."""
@@ -432,6 +451,7 @@ def execute(
                 plan_path=plan_file,
                 execute=execute_flag,
                 limit_actions=limit_actions,
+                only_albums=only_album,
             )
         )
     except (FileNotFoundError, SafetyViolationError) as exc:
@@ -459,6 +479,7 @@ def status(
         )
         stats = db.get_pipeline_stats()
         run_history = db.get_completed_run_history(limit=5)
+        api_usage = db.get_api_usage_summary(hours=24)
         saved_cursor = (
             db.get_scan_state(f"library_scan_cursor:{config.scan.library_source}") or ""
         ).strip()
@@ -514,6 +535,65 @@ def status(
                 str(row["last_executed_at"] or "-"),
             )
         console.print(hist_table)
+
+    if api_usage:
+        api_tbl = Table(title="Son 24 Saatlik API Kullanımı")
+        api_tbl.add_column("Faz / İşlem", style="cyan")
+        api_tbl.add_column("Model", style="white")
+        api_tbl.add_column("İstek", justify="right", style="bold green")
+        api_tbl.add_column("Öğe", justify="right")
+        api_tbl.add_column("Fallback", justify="right", style="yellow")
+        for u in api_usage:
+            api_tbl.add_row(
+                f"{u['phase']}:{u['operation']}",
+                str(u["model_name"]),
+                str(u["requests"]),
+                str(u["items"]),
+                str(u["fallbacks"]),
+            )
+        console.print(api_tbl)
+
+
+@app.command("setup")
+def setup_cmd(
+    api_key: str | None = typer.Option(None, "--api-key", help="Gemini API anahtarı (.env içine kaydedilir)."),
+    language: str | None = typer.Option(None, "--language", help="Çıktı dili: tr veya en."),
+    embedding_provider: str | None = typer.Option(
+        None, "--embedding-provider", help="Embedding sağlayıcısı: gemini, ollama veya local_tfidf."
+    ),
+    skip_videos: bool | None = typer.Option(
+        None, "--skip-videos/--no-skip-videos", help="Videoları atla (varsayılan: true)."
+    ),
+    non_interactive: bool = typer.Option(
+        False, "--non-interactive", help="Soru sormadan verilen bayraklarla/varsayılanlarla yapılandır."
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """İlk kurulum sihirbazı: .env API anahtarı, dil, video politikası ve embedding sağlayıcısını ayarlar."""
+    try:
+        run_setup(
+            config_path=config_path,
+            api_key=api_key,
+            language=language,
+            embedding_provider=embedding_provider,
+            skip_videos=skip_videos,
+            non_interactive=non_interactive,
+        )
+    except ValueError as exc:
+        console.print(f"[bold red]Hata:[/bold red] {exc}")
+        raise typer.Exit(code=1) from None
+
+
+@app.command("compare-plans")
+def compare_plans_cmd(
+    plan_a: Path = typer.Argument(..., help="İlk plan.json dosyası."),
+    plan_b: Path = typer.Argument(..., help="İkinci plan.json dosyası."),
+) -> None:
+    """İki farklı plan.json dosyasını albüm kapsamı, inceleme adedi ve benzerlik açısından karşılaştırır."""
+    if not plan_a.exists() or not plan_b.exists():
+        console.print("[bold red]Hata:[/bold red] Karşılaştırılacak plan dosyalarından biri bulunamadı.")
+        raise typer.Exit(code=1)
+    compare_plan_files(plan_a, plan_b)
 
 
 @app.command("backfill-metadata")
@@ -580,6 +660,29 @@ def doctor_cmd(
     """Yapılandırma, API anahtarı, Chrome profili, SQLite bütünlüğü ve bekleyen kuyrukların sağlığını kontrol eder."""
     config = load_config(config_path)
     run_doctor(config, config_path=config_path)
+
+
+@app.command("estimate")
+def estimate_cmd(
+    skip_in_albums: bool | None = typer.Option(
+        None, "--skip-in-albums/--no-skip-in-albums", help="Albümdeki öğeleri hesaba katma."
+    ),
+    skip_videos: bool | None = typer.Option(
+        None, "--skip-videos/--no-skip-videos", help="Videoları hesaba katma."
+    ),
+    embedding_provider: str | None = typer.Option(
+        None, "--embedding-provider", help="Tahmin için embedding sağlayıcısı: gemini, ollama veya local_tfidf."
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """API isteği göndermeden analyze/plan/backfill-taxonomy için tahmini çağrı sayısını hesaplar."""
+    config = load_config(config_path)
+    run_estimate(
+        config,
+        skip_in_albums=skip_in_albums,
+        skip_videos=skip_videos,
+        embedding_provider=embedding_provider,
+    )
 
 
 @app.command("run")

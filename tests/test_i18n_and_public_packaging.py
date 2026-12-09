@@ -147,14 +147,14 @@ def test_readme_references_test_count_and_no_stale_local_uris() -> None:
     root = Path(__file__).resolve().parent.parent
     readme_txt = (root / "README.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_txt
-    assert "128 birim ve entegrasyon testi" in readme_txt
+    assert "132 birim ve entegrasyon testi" in readme_txt
     assert "MIT Lisansı" in readme_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_txt
     assert "[English](README.en.md)" in readme_txt
 
     readme_en_txt = (root / "README.en.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_en_txt
-    assert "128 unit and integration tests" in readme_en_txt
+    assert "132 unit and integration tests" in readme_en_txt
     assert "[MIT License](LICENSE)" in readme_en_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_en_txt
     assert "[Türkçe](README.md)" in readme_en_txt

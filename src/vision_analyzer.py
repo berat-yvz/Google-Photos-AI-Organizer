@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -453,6 +454,8 @@ class GeminiVisionService:
         genai_client: Any | None = None,
     ) -> None:
         self.config = config
+        self.last_model_used: str = config.vision.model
+        self.fallback_used_count: int = 0
         if genai_client is not None:
             self.client = genai_client
         else:
@@ -530,13 +533,15 @@ class GeminiVisionService:
         primary = self.config.vision.model
         fallback = (self.config.vision.fallback_model or "").strip()
         try:
-            return self._invoke_model_structured(
+            res = self._invoke_model_structured(
                 model_name=primary,
                 contents=contents,
                 system_instruction=system_instruction,
                 response_schema=response_schema,
                 resolution_level=resolution_level,
             )
+            self.last_model_used = primary
+            return res
         except Exception as exc:
             if fallback and fallback != primary and _is_quota_or_rate_error(exc):
                 logger.warning(
@@ -545,13 +550,16 @@ class GeminiVisionService:
                     exc,
                     fallback,
                 )
-                return self._invoke_model_structured(
+                res = self._invoke_model_structured(
                     model_name=fallback,
                     contents=contents,
                     system_instruction=system_instruction,
                     response_schema=response_schema,
                     resolution_level=resolution_level,
                 )
+                self.last_model_used = fallback
+                self.fallback_used_count += 1
+                return res
             raise
 
     def enrich_album_batch(
@@ -976,11 +984,12 @@ def run_analyze(
                             hint,
                             existing_catalog,
                         )
+                        actual_model = getattr(service, "last_model_used", None) or config.vision.model
                         rec = _analysis_to_record(
                             row["media_key"],
                             cell_res,
                             existing_album_titles=existing_titles,
-                            model_used=config.vision.model,
+                            model_used=actual_model,
                             language=config.vision.language,
                         )
                         db.save_vision_analyses_batch([rec])
@@ -1013,12 +1022,15 @@ def run_analyze(
                             coord_entries,
                             existing_catalog,
                         )
+                        grid_model = getattr(service, "last_model_used", None) or config.vision.model
+                        if config.vision.auto_clean_contact_sheets:
+                            sheet_path.unlink(missing_ok=True)
 
                         batch_records: list[dict[str, Any]] = []
                         for coord, mkey in coord_map.items():
                             row = row_by_key[mkey]
                             cell_res = grid_results.get(coord)
-                            used_model = f"{config.vision.model}:grid"
+                            used_model = f"{grid_model}:grid"
 
                             needs_reverify = (
                                 cell_res is None
@@ -1031,7 +1043,8 @@ def run_analyze(
                                         _hint_for_row(row),
                                         existing_catalog,
                                     )
-                                    used_model = f"{config.vision.model}:single_reverify"
+                                    reverify_model = getattr(service, "last_model_used", None) or config.vision.model
+                                    used_model = f"{reverify_model}:single_reverify"
                                     stats_summary["low_conf_reverified"] += 1
                                 except Exception as exc:
                                     logger.warning("Single re-verify failed for %s: %s", mkey, exc)
@@ -1071,6 +1084,20 @@ def run_analyze(
             skip_videos=effective_skip_videos,
         )
         stats_summary["burst_inherited"] += inherited_after
+        if stats_summary["gemini_analyzed"] > 0:
+            db.log_api_usage(
+                phase="analyze",
+                operation="vision",
+                model_name=getattr(service, "last_model_used", None) or config.vision.model,
+                request_count=max(
+                    1,
+                    math.ceil(stats_summary["gemini_analyzed"] / effective_batch_size)
+                    if effective_mode != "multi_image"
+                    else stats_summary["gemini_analyzed"],
+                ),
+                item_count=stats_summary["gemini_analyzed"],
+                fallback_count=getattr(service, "fallback_used_count", 0),
+            )
 
     table = Table(title="Faz 2 — Görsel Analiz Özeti")
     table.add_column("Metrik", style="cyan")

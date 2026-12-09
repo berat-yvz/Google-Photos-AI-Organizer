@@ -68,6 +68,7 @@ vision:
   enable_blur_prefilter: true
   blur_laplacian_threshold: 28.0
   enrich_existing_albums: true
+  auto_clean_contact_sheets: true
   max_retries: 5
   request_delay_sec: 0.0
   noise_policy: "separate_albums"

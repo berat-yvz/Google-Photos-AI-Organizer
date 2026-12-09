@@ -215,9 +215,33 @@ def save_edited_plan_payload(
     doc = PlanDocument.model_validate_json(payload_bytes)
     db_path = config.resolve_path(config.paths.db_path)
 
+    prev_actions_by_key: dict[str, tuple[str, str | None, str]] = {}
+    if plan_path.exists():
+        try:
+            prev_doc = PlanDocument.model_validate_json(plan_path.read_text(encoding="utf-8"))
+            for pa in prev_doc.actions:
+                prev_actions_by_key[pa.media_key] = (
+                    pa.action_type,
+                    pa.target_album_key,
+                    (pa.target_album_title or "").strip(),
+                )
+        except Exception:
+            prev_actions_by_key = {}
+
     with Database(db_path) as db:
+        feedback_entries: list[tuple[str, str, str | None, str]] = []
         for act in doc.actions:
+            old = prev_actions_by_key.get(act.media_key)
             if act.action_type not in _WRITABLE_ACTION_TYPES:
+                if (
+                    old is not None
+                    and old[0] in _WRITABLE_ACTION_TYPES
+                    and act.action_type == "skip"
+                    and ("önizlemede çıkarıldı" in (act.reason or "").lower() or "excluded in preview" in (act.reason or "").lower())
+                ):
+                    feedback_entries.append((act.media_key, "exclude", None, ""))
+                    if old[2]:
+                        feedback_entries.append((act.media_key, "reject_album", old[1], old[2]))
                 continue
             title = (act.target_album_title or "").strip()
             if not title:
@@ -247,12 +271,18 @@ def save_edited_plan_payload(
                         raise SafetyViolationError(
                             f"Dondurulmuş / hariç tutulan mevcut albüme yazma engellendi: '{row['title']}'."
                         )
+            if old is not None and (old[2].lower() != title.lower() or old[0] not in _WRITABLE_ACTION_TYPES):
+                feedback_entries.append((act.media_key, "prefer_album", act.target_album_key, title))
+                if old[0] in _WRITABLE_ACTION_TYPES and old[2]:
+                    feedback_entries.append((act.media_key, "reject_album", old[1], old[2]))
 
         plan_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = plan_path.with_suffix(".json.tmp")
         tmp_path.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
         tmp_path.replace(plan_path)
         db.replace_plan_actions(doc.plan_run_id, doc.actions)
+        if feedback_entries:
+            db.record_user_feedback_batch(feedback_entries)
 
     return {
         "ok": True,
@@ -293,6 +323,14 @@ def create_preview_http_server(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/status":
+                try:
+                    with Database(config.resolve_path(config.paths.db_path)) as db:
+                        stats = db.get_pipeline_stats()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "stats": stats})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
             rel_path = unquote(parsed.path or "/").lstrip("/")
             if not rel_path or rel_path == "index.html":
                 # Re-render on refresh so saved edits reflect immediately
