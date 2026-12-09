@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import subprocess
 import sys
@@ -150,7 +151,11 @@ class BackgroundJobManager:
             options,
             config_path=self.config_path,
         )
-        cmd = [sys.executable, "-u", "main.py", *cli_args]
+        cmd = [sys.executable, "-X", "utf8", "-u", "main.py", *cli_args]
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["NO_COLOR"] = "1"
 
         with self._lock:
             if self._active_job is not None and self._active_job.status == "running":
@@ -167,6 +172,7 @@ class BackgroundJobManager:
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.workdir),
+                env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

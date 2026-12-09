@@ -71,9 +71,28 @@ const I18N = {
     jobs_geo_btn: "Konum Zenginleştir",
     jobs_cleanup_btn: "Önbellek Temizle",
     jobs_log_title: "İşlem Günlüğü",
+    jobs_copy_btn: "Kopyala",
+    jobs_copied_toast: "Günlük panoya kopyalandı",
     jobs_log_empty: "Henüz bir işlem çalıştırılmadı. Yukarıdan bir adım seçerek başlayın.",
     jobs_started_toast: "Başlatıldı: ",
     jobs_plan_reloading: "Plan hazır, ekran yenileniyor...",
+    stat_total: "Toplam Fotoğraf",
+    stat_analyzed: "Analiz Edilen",
+    stat_organized: "Düzenlenen",
+    stat_albums: "Aktif Albüm",
+    action_labels: {
+      scan: "Kütüphaneyi Tara",
+      analyze: "Görsel Analiz",
+      plan: "Albüm Planlama",
+      execute: "Google Fotoğraflar'a Uygula",
+      "sync-albums": "Albümleri Senkronize Et",
+      "audit-albums": "Albüm Denetimi",
+      doctor: "Sistem Kontrolü",
+      estimate: "Maliyet Tahmini",
+      "backfill-metadata": "Metaveri Tamamla",
+      "geo-enrich": "Konum Zenginleştir",
+      cleanup: "Önbellek Temizle"
+    },
     shortcuts_title: "Klavye Kısayolları",
     shortcuts_items: [
       "/ : Arama kutusuna odaklan",
@@ -226,9 +245,28 @@ const I18N = {
     jobs_geo_btn: "Geo-Enrich",
     jobs_cleanup_btn: "Clean Cache",
     jobs_log_title: "Activity Log",
+    jobs_copy_btn: "Copy",
+    jobs_copied_toast: "Log copied to clipboard",
     jobs_log_empty: "No activity yet. Pick a step above to get started.",
     jobs_started_toast: "Started: ",
     jobs_plan_reloading: "Plan ready, refreshing...",
+    stat_total: "Total Photos",
+    stat_analyzed: "Analyzed",
+    stat_organized: "Organized",
+    stat_albums: "Active Albums",
+    action_labels: {
+      scan: "Scan Library",
+      analyze: "Analyze Photos",
+      plan: "Build Plan",
+      execute: "Apply to Google Photos",
+      "sync-albums": "Sync Albums",
+      "audit-albums": "Audit Albums",
+      doctor: "System Check",
+      estimate: "Cost Estimate",
+      "backfill-metadata": "Backfill Metadata",
+      "geo-enrich": "Geo-Enrich",
+      cleanup: "Clean Cache"
+    },
     shortcuts_title: "Keyboard Shortcuts",
     shortcuts_items: [
       "/ : Focus search",
@@ -469,6 +507,11 @@ let lbIndex = -1;
   document.getElementById("job-run-geo").textContent = T.jobs_geo_btn;
   document.getElementById("job-run-cleanup").textContent = T.jobs_cleanup_btn;
   document.getElementById("jobs-log-title").textContent = T.jobs_log_title;
+  document.getElementById("jobs-copy-log").textContent = T.jobs_copy_btn;
+  document.getElementById("stat-lbl-total").textContent = T.stat_total;
+  document.getElementById("stat-lbl-analyzed").textContent = T.stat_analyzed;
+  document.getElementById("stat-lbl-organized").textContent = T.stat_organized;
+  document.getElementById("stat-lbl-albums").textContent = T.stat_albums;
 })();
 
 function showToast(msg) {
@@ -1362,16 +1405,39 @@ if (SERVE_MODE) {
     const isJobs = which === "jobs";
     albumsView.style.display = isJobs ? "none" : "flex";
     jobsView.style.display = isJobs ? "block" : "none";
+    document.getElementById("sidebar-toggle").style.display = isJobs ? "none" : "inline-flex";
+    document.getElementById("undo-btn").style.display = isJobs ? "none" : "inline-flex";
+    document.getElementById("save-server-btn").style.display = isJobs ? "none" : "inline-flex";
     tabAlbumsBtn.classList.toggle("active", !isJobs);
     tabAlbumsBtn.setAttribute("aria-selected", String(!isJobs));
     jobsBtn.classList.toggle("active", isJobs);
     jobsBtn.setAttribute("aria-selected", String(isJobs));
-    if (isJobs) refreshJobs();
+    if (isJobs) {
+      refreshJobs();
+      refreshOpsStats();
+    }
   };
+
+  async function refreshOpsStats() {
+    try {
+      const resp = await fetch("/api/status");
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) return;
+      const st = data.stats || {};
+      const by = st.photos_by_status || {};
+      document.getElementById("stat-val-total").textContent = Number(st.total_photos ?? 0).toLocaleString(UI_LANG);
+      document.getElementById("stat-val-analyzed").textContent = Number(by.analyzed ?? 0).toLocaleString(UI_LANG);
+      document.getElementById("stat-val-organized").textContent = Number(by.organized ?? 0).toLocaleString(UI_LANG);
+      document.getElementById("stat-val-albums").textContent = `${st.eligible_owned_albums ?? 0} / ${st.owned_albums ?? 0}`;
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
 
   const syncExecBtn = (running) => { execBtn.disabled = running || !confirmCb.checked; };
   confirmCb.onchange = () => syncExecBtn(statusPill.classList.contains("running"));
 
+  let wasRunning = false;
   const renderJobSnap = (snap) => {
     const active = snap.active_job || null;
     const job = active || snap.last_job || null;
@@ -1382,6 +1448,10 @@ if (SERVE_MODE) {
     cancelBtn.style.display = running ? "inline-flex" : "none";
     liveDot.style.display = running ? "inline-block" : "none";
 
+    document.querySelectorAll(".step-card[data-step-action]").forEach((card) => {
+      card.classList.toggle("is-running", running && active.action === card.dataset.stepAction);
+    });
+
     const st = job ? job.status : "ready";
     const labels = {
       ready: T.jobs_ready,
@@ -1390,13 +1460,19 @@ if (SERVE_MODE) {
       failed: T.jobs_failed,
       cancelled: T.jobs_cancelled
     };
+    const actTitle = job ? ((T.action_labels && T.action_labels[job.action]) || job.action) : "";
     statusPill.className = "status-badge" + (job ? " " + st : "");
-    statusPill.textContent = job ? `${job.action} · ${labels[st] || st}` : T.jobs_ready;
+    statusPill.textContent = job ? `${actTitle} · ${labels[st] || st}` : T.jobs_ready;
 
-    logMeta.textContent = job ? `${job.job_id}${job.exit_code !== null && job.exit_code !== undefined ? " · çıkış=" + job.exit_code : ""}` : "";
+    logMeta.textContent = job ? `${actTitle}${job.exit_code !== null && job.exit_code !== undefined ? " · çıkış " + job.exit_code : ""}` : "";
     const lines = job && Array.isArray(job.logs) ? job.logs : [];
     logBox.textContent = lines.length ? lines.join("\n") : T.jobs_log_empty;
     logBox.scrollTop = logBox.scrollHeight;
+
+    if (wasRunning && !running) {
+      refreshOpsStats();
+    }
+    wasRunning = running;
 
     if (running) {
       if (!pollTimer) pollTimer = window.setInterval(refreshJobs, 1500);
@@ -1411,6 +1487,15 @@ if (SERVE_MODE) {
       window.setTimeout(() => window.location.reload(), 900);
     } else if (!running && job && job.job_id) {
       lastCompletedId = job.job_id;
+    }
+  };
+
+  document.getElementById("jobs-copy-log").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(logBox.textContent || "");
+      showToast(T.jobs_copied_toast);
+    } catch (_) {
+      // ignore clipboard denial
     }
   };
 

@@ -182,8 +182,27 @@ __INLINE_CSS__
       </div>
     </div>
 
+    <div class="ops-stats-grid" id="ops-stats-row">
+      <div class="stat-tile">
+        <span class="stat-label" id="stat-lbl-total">Toplam Fotoğraf</span>
+        <strong class="stat-value" id="stat-val-total">—</strong>
+      </div>
+      <div class="stat-tile">
+        <span class="stat-label" id="stat-lbl-analyzed">Analiz Edilen</span>
+        <strong class="stat-value" id="stat-val-analyzed">—</strong>
+      </div>
+      <div class="stat-tile">
+        <span class="stat-label" id="stat-lbl-organized">Düzenlenen</span>
+        <strong class="stat-value" id="stat-val-organized">—</strong>
+      </div>
+      <div class="stat-tile">
+        <span class="stat-label" id="stat-lbl-albums">Aktif Albüm</span>
+        <strong class="stat-value" id="stat-val-albums">—</strong>
+      </div>
+    </div>
+
     <div class="stepper-grid">
-      <section class="step-card">
+      <section class="step-card" data-step-action="scan">
         <div class="step-top">
           <span class="step-num">1</span>
           <div>
@@ -209,7 +228,7 @@ __INLINE_CSS__
         </div>
       </section>
 
-      <section class="step-card">
+      <section class="step-card" data-step-action="analyze">
         <div class="step-top">
           <span class="step-num">2</span>
           <div>
@@ -222,7 +241,7 @@ __INLINE_CSS__
         </div>
       </section>
 
-      <section class="step-card">
+      <section class="step-card" data-step-action="plan">
         <div class="step-top">
           <span class="step-num">3</span>
           <div>
@@ -239,7 +258,7 @@ __INLINE_CSS__
         </div>
       </section>
 
-      <section class="step-card step-card-apply">
+      <section class="step-card step-card-apply" data-step-action="execute">
         <div class="step-top">
           <span class="step-num accent-green">4</span>
           <div>
@@ -273,7 +292,10 @@ __INLINE_CSS__
     <div class="log-panel">
       <div class="log-panel-head">
         <span id="jobs-log-title">İşlem Günlüğü</span>
-        <span id="jobs-log-meta" class="log-meta"></span>
+        <div class="log-head-right">
+          <span id="jobs-log-meta" class="log-meta"></span>
+          <button class="btn-log-copy" id="jobs-copy-log" type="button">Kopyala</button>
+        </div>
       </div>
       <pre id="jobs-log-box" class="log-output ops-log-output"></pre>
     </div>
