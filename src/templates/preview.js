@@ -1546,7 +1546,8 @@ if (SERVE_MODE) {
     logBox.textContent = lines.length ? lines.join("\n") : T.jobs_log_empty;
     logBox.scrollTop = logBox.scrollHeight;
 
-    if (wasRunning && !running) {
+    const justFinished = wasRunning && !running;
+    if (justFinished) {
       refreshOpsStats();
     }
     wasRunning = running;
@@ -1558,8 +1559,17 @@ if (SERVE_MODE) {
       pollTimer = null;
     }
 
-    if (!running && job && job.action === "plan" && job.status === "completed" && job.job_id !== lastCompletedId) {
+    const alreadyReloadedId = sessionStorage.getItem("gphotos_reloaded_plan_job");
+    if (
+      justFinished
+      && job
+      && job.action === "plan"
+      && job.status === "completed"
+      && job.job_id !== lastCompletedId
+      && job.job_id !== alreadyReloadedId
+    ) {
       lastCompletedId = job.job_id;
+      sessionStorage.setItem("gphotos_reloaded_plan_job", job.job_id);
       showToast(T.jobs_plan_reloading);
       window.setTimeout(() => window.location.reload(), 900);
     } else if (!running && job && job.job_id) {
