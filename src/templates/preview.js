@@ -38,6 +38,42 @@ const I18N = {
     copy_key: "Kopyala",
     copied_toast: "Media Key panoya kopyalandı",
     status_btn: "Sistem Durumu",
+    jobs_btn: "İşlemler",
+    jobs_modal_title: "İşlemler",
+    jobs_ready: "Hazır",
+    jobs_running: "Çalışıyor",
+    jobs_succeeded: "Tamamlandı",
+    jobs_failed: "Hata",
+    jobs_cancelled: "Durduruldu",
+    jobs_cancel: "Durdur",
+    jobs_scan_title: "Kütüphaneyi Tara",
+    jobs_scan_desc: "Yeni fotoğrafları tarar ve önbelleğe alır.",
+    jobs_scan_limit: "Limit",
+    jobs_scan_all: "Tümü",
+    jobs_scan_resume: "Kaldığı yerden",
+    jobs_scan_run: "Tara",
+    jobs_analyze_title: "Görselleri Analiz Et",
+    jobs_analyze_desc: "Ön filtreler ve yapay zeka ile fotoğrafları inceler.",
+    jobs_analyze_run: "Analiz Et",
+    jobs_plan_title: "Plan Oluştur",
+    jobs_plan_desc: "Fotoğrafları kümeler ve taslak albüm planı hazırlar.",
+    jobs_plan_cached: "Yalnızca önbellek",
+    jobs_plan_run: "Plan Oluştur",
+    jobs_execute_title: "Google Fotoğraflar'a Uygula",
+    jobs_execute_desc: "Onaylanan planı gerçek hesabınızdaki albümlere yazar.",
+    jobs_execute_confirm: "Gerçek hesabıma uygula",
+    jobs_execute_run: "Uygula",
+    jobs_maint_label: "Bakım ve Yardımcı Araçlar",
+    jobs_sync_btn: "Albümleri Senkronize Et",
+    jobs_doctor_btn: "Sistem Kontrolü",
+    jobs_estimate_btn: "Maliyet Tahmini",
+    jobs_backfill_btn: "Metaveri Tamamla",
+    jobs_geo_btn: "Konum Zenginleştir",
+    jobs_cleanup_btn: "Önbellek Temizle",
+    jobs_log_title: "Canlı Çıktı",
+    jobs_log_empty: "Henüz çalıştırılmış bir işlem yok. Başlamak için yukarıdaki adımlardan birini seçin.",
+    jobs_started_toast: "İşlem başlatıldı: ",
+    jobs_plan_reloading: "Plan tamamlandı, ekran yenileniyor...",
     shortcuts_title: "Klavye Kısayolları",
     shortcuts_items: [
       "/ : Arama kutusuna odaklan",
@@ -173,6 +209,42 @@ const I18N = {
     copy_key: "Copy",
     copied_toast: "Media Key copied to clipboard",
     status_btn: "System Status",
+    jobs_btn: "Actions",
+    jobs_modal_title: "Actions",
+    jobs_ready: "Ready",
+    jobs_running: "Running",
+    jobs_succeeded: "Completed",
+    jobs_failed: "Failed",
+    jobs_cancelled: "Stopped",
+    jobs_cancel: "Stop",
+    jobs_scan_title: "Scan Library",
+    jobs_scan_desc: "Scans new photos and caches thumbnails.",
+    jobs_scan_limit: "Limit",
+    jobs_scan_all: "All",
+    jobs_scan_resume: "Resume",
+    jobs_scan_run: "Scan",
+    jobs_analyze_title: "Analyze Photos",
+    jobs_analyze_desc: "Runs local prefilters and AI vision analysis.",
+    jobs_analyze_run: "Analyze",
+    jobs_plan_title: "Build Plan",
+    jobs_plan_desc: "Clusters photos and prepares a dry-run album plan.",
+    jobs_plan_cached: "Cached only",
+    jobs_plan_run: "Build Plan",
+    jobs_execute_title: "Apply to Google Photos",
+    jobs_execute_desc: "Writes the approved plan into your Google Photos albums.",
+    jobs_execute_confirm: "Apply to my live account",
+    jobs_execute_run: "Apply",
+    jobs_maint_label: "Maintenance & Utilities",
+    jobs_sync_btn: "Sync Albums",
+    jobs_doctor_btn: "System Check",
+    jobs_estimate_btn: "Cost Estimate",
+    jobs_backfill_btn: "Backfill Metadata",
+    jobs_geo_btn: "Geo-Enrich",
+    jobs_cleanup_btn: "Clean Cache",
+    jobs_log_title: "Live Output",
+    jobs_log_empty: "No job has run yet. Pick a step above to start.",
+    jobs_started_toast: "Job started: ",
+    jobs_plan_reloading: "Plan completed, reloading view...",
     shortcuts_title: "Keyboard Shortcuts",
     shortcuts_items: [
       "/ : Focus search box",
@@ -315,6 +387,41 @@ document.getElementById("meta-gen-at").textContent = PLAN_META.generated_at;
       li.textContent = line;
       scList.appendChild(li);
     }
+  }
+  const jobsBtn = document.getElementById("jobs-btn");
+  if (SERVE_MODE && jobsBtn) {
+    jobsBtn.style.display = "inline-block";
+    jobsBtn.textContent = T.jobs_btn;
+  }
+  const jobsTitle = document.getElementById("jobs-modal-title");
+  if (jobsTitle) {
+    jobsTitle.textContent = T.jobs_modal_title;
+    document.getElementById("jobs-close").textContent = T.lb_close;
+    document.getElementById("jobs-cancel-btn").textContent = T.jobs_cancel;
+    document.getElementById("job-scan-title").textContent = T.jobs_scan_title;
+    document.getElementById("job-scan-desc").textContent = T.jobs_scan_desc;
+    document.getElementById("job-scan-limit-label").textContent = T.jobs_scan_limit;
+    document.getElementById("job-scan-resume-label").textContent = T.jobs_scan_resume;
+    document.getElementById("job-run-scan").textContent = T.jobs_scan_run;
+    document.getElementById("job-analyze-title").textContent = T.jobs_analyze_title;
+    document.getElementById("job-analyze-desc").textContent = T.jobs_analyze_desc;
+    document.getElementById("job-run-analyze").textContent = T.jobs_analyze_run;
+    document.getElementById("job-plan-title").textContent = T.jobs_plan_title;
+    document.getElementById("job-plan-desc").textContent = T.jobs_plan_desc;
+    document.getElementById("job-plan-cached-label").textContent = T.jobs_plan_cached;
+    document.getElementById("job-run-plan").textContent = T.jobs_plan_run;
+    document.getElementById("job-execute-title").textContent = T.jobs_execute_title;
+    document.getElementById("job-execute-desc").textContent = T.jobs_execute_desc;
+    document.getElementById("job-execute-confirm-label").textContent = T.jobs_execute_confirm;
+    document.getElementById("job-run-execute").textContent = T.jobs_execute_run;
+    document.getElementById("jobs-maint-label").textContent = T.jobs_maint_label;
+    document.getElementById("job-run-sync").textContent = T.jobs_sync_btn;
+    document.getElementById("job-run-doctor").textContent = T.jobs_doctor_btn;
+    document.getElementById("job-run-estimate").textContent = T.jobs_estimate_btn;
+    document.getElementById("job-run-backfill").textContent = T.jobs_backfill_btn;
+    document.getElementById("job-run-geo").textContent = T.jobs_geo_btn;
+    document.getElementById("job-run-cleanup").textContent = T.jobs_cleanup_btn;
+    document.getElementById("jobs-log-title").textContent = T.jobs_log_title;
   }
   const statusBtn = document.getElementById("status-btn");
   if (SERVE_MODE && statusBtn) {
@@ -1188,7 +1295,12 @@ document.addEventListener("keydown", (e) => {
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   const lbOpen = document.getElementById("lightbox").classList.contains("open");
   const scModal = document.getElementById("shortcuts-modal");
+  const jobsModalEl = document.getElementById("jobs-modal");
   if (e.key === "Escape") {
+    if (jobsModalEl && jobsModalEl.classList.contains("open")) {
+      jobsModalEl.classList.remove("open");
+      return;
+    }
     if (scModal && scModal.classList.contains("open")) {
       scModal.classList.remove("open");
       return;
@@ -1522,6 +1634,170 @@ if (saveServerBtn) {
       saveServerBtn.textContent = T.save_server;
     }
   };
+}
+
+const jobsBtn = document.getElementById("jobs-btn");
+const jobsModal = document.getElementById("jobs-modal");
+if (SERVE_MODE && jobsBtn && jobsModal) {
+  let jobsPollTimer = null;
+  let lastSeenCompletedId = null;
+
+  const jobsActionButtons = [
+    "job-run-scan",
+    "job-run-analyze",
+    "job-run-plan",
+    "job-run-execute",
+    "job-run-sync",
+    "job-run-doctor",
+    "job-run-estimate",
+    "job-run-backfill",
+    "job-run-geo",
+    "job-run-cleanup"
+  ].map(id => document.getElementById(id)).filter(Boolean);
+
+  const confirmExecuteCb = document.getElementById("job-execute-confirm");
+  const executeRunBtn = document.getElementById("job-run-execute");
+  const cancelJobBtn = document.getElementById("jobs-cancel-btn");
+  const statusPill = document.getElementById("jobs-status-pill");
+  const logBox = document.getElementById("jobs-log-box");
+  const logMeta = document.getElementById("jobs-log-meta");
+
+  const syncExecuteDisabled = (isRunning) => {
+    if (executeRunBtn) {
+      executeRunBtn.disabled = isRunning || !(confirmExecuteCb && confirmExecuteCb.checked);
+    }
+  };
+  if (confirmExecuteCb) {
+    confirmExecuteCb.onchange = () => {
+      const running = statusPill && statusPill.classList.contains("running");
+      syncExecuteDisabled(Boolean(running));
+    };
+  }
+
+  const renderJobSnapshot = (snap) => {
+    const active = snap.active_job || null;
+    const job = active || snap.last_job || null;
+    const isRunning = Boolean(active);
+
+    for (const b of jobsActionButtons) {
+      if (b !== executeRunBtn) b.disabled = isRunning;
+    }
+    syncExecuteDisabled(isRunning);
+    if (cancelJobBtn) cancelJobBtn.style.display = isRunning ? "inline-block" : "none";
+
+    if (statusPill) {
+      const st = job ? job.status : "ready";
+      const labelMap = {
+        ready: T.jobs_ready,
+        running: T.jobs_running,
+        completed: T.jobs_succeeded,
+        failed: T.jobs_failed,
+        cancelled: T.jobs_cancelled
+      };
+      statusPill.className = "jobs-status-pill" + (job ? " " + st : "");
+      statusPill.textContent = job ? `${job.action}: ${labelMap[st] || st}` : T.jobs_ready;
+    }
+
+    if (logMeta) {
+      logMeta.textContent = job ? `${job.job_id} · exit=${job.exit_code ?? "-"}` : "";
+    }
+    if (logBox) {
+      const lines = job && Array.isArray(job.logs) ? job.logs : [];
+      logBox.textContent = lines.length > 0 ? lines.join("\n") : T.jobs_log_empty;
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    if (isRunning) {
+      if (!jobsPollTimer) {
+        jobsPollTimer = window.setInterval(() => { refreshJobs(); }, 1500);
+      }
+    } else if (jobsPollTimer) {
+      window.clearInterval(jobsPollTimer);
+      jobsPollTimer = null;
+    }
+
+    if (!isRunning && job && job.action === "plan" && job.status === "completed" && job.job_id !== lastSeenCompletedId) {
+      lastSeenCompletedId = job.job_id;
+      showToast(T.jobs_plan_reloading);
+      window.setTimeout(() => { window.location.reload(); }, 900);
+    } else if (!isRunning && job && job.job_id) {
+      lastSeenCompletedId = job.job_id;
+    }
+  };
+
+  async function refreshJobs() {
+    try {
+      const resp = await fetch("/api/jobs");
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        renderJobSnapshot(data);
+      }
+    } catch (_) {
+      // ignore transient poll errors
+    }
+  }
+
+  async function startJob(action, options) {
+    try {
+      const resp = await fetch("/api/jobs/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, options: options || {} })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || ("HTTP " + resp.status));
+      }
+      showToast(T.jobs_started_toast + action);
+      renderJobSnapshot({ active_job: data.job, last_job: data.job });
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+      refreshJobs();
+    }
+  }
+
+  jobsBtn.onclick = () => {
+    jobsModal.classList.add("open");
+    refreshJobs();
+  };
+  document.getElementById("jobs-close").onclick = () => {
+    jobsModal.classList.remove("open");
+  };
+  jobsModal.onclick = (e) => {
+    if (e.target === jobsModal) jobsModal.classList.remove("open");
+  };
+
+  if (cancelJobBtn) {
+    cancelJobBtn.onclick = async () => {
+      try {
+        await fetch("/api/jobs/cancel", { method: "POST" });
+        refreshJobs();
+      } catch (err) {
+        showToast(String(err));
+      }
+    };
+  }
+
+  document.getElementById("job-run-scan").onclick = () => {
+    const limitVal = Number(document.getElementById("job-scan-limit").value);
+    const resumeVal = Boolean(document.getElementById("job-scan-resume").checked);
+    startJob("scan", { limit: limitVal, resume: resumeVal });
+  };
+  document.getElementById("job-run-analyze").onclick = () => startJob("analyze", {});
+  document.getElementById("job-run-plan").onclick = () => {
+    const onlyCached = Boolean(document.getElementById("job-plan-cached").checked);
+    startJob("plan", { only_cached_embeddings: onlyCached });
+  };
+  document.getElementById("job-run-execute").onclick = () => {
+    const confirmed = Boolean(confirmExecuteCb && confirmExecuteCb.checked);
+    startJob("execute", { confirmed });
+  };
+  document.getElementById("job-run-sync").onclick = () => startJob("sync-albums", {});
+  document.getElementById("job-run-doctor").onclick = () => startJob("doctor", {});
+  document.getElementById("job-run-estimate").onclick = () => startJob("estimate", {});
+  document.getElementById("job-run-backfill").onclick = () => startJob("backfill-metadata", {});
+  document.getElementById("job-run-geo").onclick = () => startJob("geo-enrich", {});
+  document.getElementById("job-run-cleanup").onclick = () => startJob("cleanup", {});
 }
 
 renderGroups();

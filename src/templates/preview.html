@@ -28,6 +28,7 @@ __INLINE_CSS__
       <button class="btn" id="undo-btn" type="button" disabled title="Ctrl+Z">Geri Al</button>
       <button class="btn" id="theme-toggle" type="button">Açık Tema</button>
       <button class="btn" id="shortcuts-btn" type="button" title="?">?</button>
+      <button class="btn" id="jobs-btn" type="button" style="display:none;">İşlemler</button>
       <button class="btn" id="status-btn" type="button" style="display:none;">Durum</button>
       <button class="btn server-save" id="save-server-btn" type="button" style="display:none;">Değişiklikleri Kaydet</button>
       <button class="btn primary" id="export-btn" type="button">Planı İndir</button>
@@ -147,6 +148,115 @@ __INLINE_CSS__
     <div class="lb-footer-bar">
       <span id="lb-shortcuts-hint">← / → Gezinme · Boşluk Dahil/Çıkar · ESC Kapat</span>
       <a id="lb-link" href="#" target="_blank" rel="noopener noreferrer" style="color: var(--accent); text-decoration: none; font-weight: 500;">Google Fotoğraflar'da Aç ↗</a>
+    </div>
+  </div>
+</div>
+
+<div id="jobs-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div class="modal-box jobs-modal-box">
+    <div class="lb-top">
+      <strong id="jobs-modal-title">İşlemler</strong>
+      <div class="jobs-header-actions">
+        <span id="jobs-status-pill" class="jobs-status-pill">Hazır</span>
+        <button class="btn danger-outline" id="jobs-cancel-btn" type="button" style="display:none;">Durdur</button>
+        <button class="btn" id="jobs-close" type="button">Kapat (ESC)</button>
+      </div>
+    </div>
+
+    <div class="jobs-steps-grid">
+      <div class="job-step-card">
+        <div class="job-step-head">
+          <span class="job-step-num">1</span>
+          <div>
+            <div class="job-step-title" id="job-scan-title">Kütüphaneyi Tara</div>
+            <div class="job-step-desc" id="job-scan-desc">Yeni fotoğrafları tarar ve önbelleğe alır.</div>
+          </div>
+        </div>
+        <div class="job-step-controls">
+          <label class="job-inline-label">
+            <span id="job-scan-limit-label">Limit</span>
+            <select id="job-scan-limit" class="select-sm">
+              <option value="100">100</option>
+              <option value="200" selected>200</option>
+              <option value="500">500</option>
+              <option value="1000">1000</option>
+            </select>
+          </label>
+          <label class="job-check">
+            <input type="checkbox" id="job-scan-resume" checked />
+            <span id="job-scan-resume-label">Kaldığı yerden</span>
+          </label>
+          <button class="btn primary" id="job-run-scan" type="button">Tara</button>
+        </div>
+      </div>
+
+      <div class="job-step-card">
+        <div class="job-step-head">
+          <span class="job-step-num">2</span>
+          <div>
+            <div class="job-step-title" id="job-analyze-title">Görselleri Analiz Et</div>
+            <div class="job-step-desc" id="job-analyze-desc">Ön filtreler ve yapay zeka ile fotoğrafları inceler.</div>
+          </div>
+        </div>
+        <div class="job-step-controls">
+          <span></span>
+          <button class="btn primary" id="job-run-analyze" type="button">Analiz Et</button>
+        </div>
+      </div>
+
+      <div class="job-step-card">
+        <div class="job-step-head">
+          <span class="job-step-num">3</span>
+          <div>
+            <div class="job-step-title" id="job-plan-title">Plan Oluştur</div>
+            <div class="job-step-desc" id="job-plan-desc">Fotoğrafları kümeler ve taslak albüm planı hazırlar.</div>
+          </div>
+        </div>
+        <div class="job-step-controls">
+          <label class="job-check">
+            <input type="checkbox" id="job-plan-cached" />
+            <span id="job-plan-cached-label">Yalnızca önbellek</span>
+          </label>
+          <button class="btn primary" id="job-run-plan" type="button">Plan Oluştur</button>
+        </div>
+      </div>
+
+      <div class="job-step-card job-step-apply">
+        <div class="job-step-head">
+          <span class="job-step-num">4</span>
+          <div>
+            <div class="job-step-title" id="job-execute-title">Google Fotoğraflar'a Uygula</div>
+            <div class="job-step-desc" id="job-execute-desc">Onaylanan planı gerçek hesabınızdaki albümlere yazar.</div>
+          </div>
+        </div>
+        <div class="job-step-controls">
+          <label class="job-check">
+            <input type="checkbox" id="job-execute-confirm" />
+            <span id="job-execute-confirm-label">Gerçek hesabıma uygula</span>
+          </label>
+          <button class="btn primary" id="job-run-execute" type="button" disabled>Uygula</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="jobs-maint-section">
+      <div class="jobs-maint-label" id="jobs-maint-label">Bakım ve Yardımcı Araçlar</div>
+      <div class="jobs-maint-row">
+        <button class="btn" id="job-run-sync" type="button">Albümleri Senkronize Et</button>
+        <button class="btn" id="job-run-doctor" type="button">Sistem Kontrolü</button>
+        <button class="btn" id="job-run-estimate" type="button">Maliyet Tahmini</button>
+        <button class="btn" id="job-run-backfill" type="button">Metaveri Tamamla</button>
+        <button class="btn" id="job-run-geo" type="button">Konum Zenginleştir</button>
+        <button class="btn" id="job-run-cleanup" type="button">Önbellek Temizle</button>
+      </div>
+    </div>
+
+    <div class="jobs-log-wrap">
+      <div class="jobs-log-head">
+        <span id="jobs-log-title">Canlı Çıktı</span>
+        <span id="jobs-log-meta" class="jobs-log-meta"></span>
+      </div>
+      <pre id="jobs-log-box" class="jobs-log-box"></pre>
     </div>
   </div>
 </div>

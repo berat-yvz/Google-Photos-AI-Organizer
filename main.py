@@ -409,6 +409,7 @@ def preview_cmd(
                 output_path=output,
                 port=port,
                 open_browser=open_browser,
+                config_path=config_path,
             )
             return
         out_path = build_preview_from_plan_file(
@@ -422,6 +423,32 @@ def preview_cmd(
     console.print(f"[bold green]Görsel önizleme oluşturuldu:[/bold green] {out_path}")
     if open_browser:
         webbrowser.open(out_path.resolve().as_uri())
+
+
+@app.command("ui")
+def ui_cmd(
+    port: int = typer.Option(
+        8765,
+        "--port",
+        min=0,
+        max=65535,
+        help="Yerel kontrol paneli HTTP portu (varsayılan: 8765).",
+    ),
+    no_open: bool = typer.Option(
+        False,
+        "--no-open",
+        help="Tarayıcıyı otomatik açma.",
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Tarama, analiz, planlama ve uygulama işlemlerini yöneten web kontrol panelini başlatır."""
+    config = load_config(config_path)
+    serve_plan_preview(
+        config,
+        port=port,
+        open_browser=not no_open,
+        config_path=config_path,
+    )
 
 
 @app.command("execute")

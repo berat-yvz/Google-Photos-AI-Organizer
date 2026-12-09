@@ -425,7 +425,7 @@ Google-Photos-AI-Organizer/
 │   ├── album_auditor.py         # Offline existing-album auditor & config.yaml --apply merger
 │   ├── maintenance.py           # Offline doctor, cleanup, and backfill-metadata helpers
 │   └── executor.py              # Phase 4: --execute-locked, safety-guarded, checkpointed RPC executor
-├── tests/                       # Offline pytest test suite (132 unit and integration tests across 23 files)
+├── tests/                       # Offline pytest test suite (136 unit and integration tests across 24 files)
 └── data/                        # Local runtime artifacts (gitignored)
     ├── organizer.db
     ├── plan.json
@@ -454,7 +454,7 @@ Google-Photos-AI-Organizer/
 
 ### Offline Test Suite & CI
 
-All **132 unit and integration tests** (`pytest`) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
+All **136 unit and integration tests** (`pytest`) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
 
 ```bash
 pytest -v

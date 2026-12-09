@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import webbrowser
+from datetime import UTC, datetime
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +17,7 @@ from urllib.parse import unquote, urlparse
 
 from src.config import AppConfig
 from src.database import Database
+from src.job_runner import BackgroundJobManager, JobBusyError
 from src.models import PlanDocument
 from src.safety import SafetyViolationError, validate_thematic_album_title
 
@@ -186,10 +188,18 @@ def build_preview_from_plan_file(
     config.ensure_directories()
     src_plan = plan_path or config.resolve_path(config.paths.plan_path)
     if not src_plan.exists():
-        raise FileNotFoundError(
-            f"Plan dosyası bulunamadı: {src_plan}. Lütfen önce 'plan' komutunu çalıştırın."
+        if not serve_mode:
+            raise FileNotFoundError(
+                f"Plan dosyası bulunamadı: {src_plan}. Lütfen önce 'plan' komutunu çalıştırın."
+            )
+        doc = PlanDocument(
+            plan_run_id="plan_empty",
+            generated_at=datetime.now(UTC).isoformat(),
+            total_photos=0,
+            actions=[],
         )
-    doc = PlanDocument.model_validate_json(src_plan.read_text(encoding="utf-8"))
+    else:
+        doc = PlanDocument.model_validate_json(src_plan.read_text(encoding="utf-8"))
     target_html = output_path or (
         src_plan.with_suffix(".html")
         if plan_path is not None
@@ -297,8 +307,9 @@ def create_preview_http_server(
     plan_path: Path | None = None,
     output_path: Path | None = None,
     port: int = 8765,
+    config_path: Path | None = None,
 ) -> tuple[ThreadingHTTPServer, Path, Path]:
-    """Create a loopback HTTP server that serves the preview UI, thumbnails, and POST /api/save-plan."""
+    """Create a loopback HTTP server that serves the preview UI, thumbnails, and control APIs."""
     src_plan = (plan_path or config.resolve_path(config.paths.plan_path)).resolve()
     html_path = build_preview_from_plan_file(
         config,
@@ -307,6 +318,10 @@ def create_preview_http_server(
         serve_mode=True,
     ).resolve()
     asset_root = html_path.parent.resolve()
+    job_manager = BackgroundJobManager(
+        workdir=Path.cwd(),
+        config_path=config_path or Path("config.yaml"),
+    )
 
     class PreviewRequestHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -330,6 +345,9 @@ def create_preview_http_server(
                     self._send_json(HTTPStatus.OK, {"ok": True, "stats": stats})
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
+            if parsed.path == "/api/jobs":
+                self._send_json(HTTPStatus.OK, {"ok": True, **job_manager.get_snapshot()})
                 return
             rel_path = unquote(parsed.path or "/").lstrip("/")
             if not rel_path or rel_path == "index.html":
@@ -363,21 +381,56 @@ def create_preview_http_server(
             self.end_headers()
             self.wfile.write(body)
 
-        def do_POST(self) -> None:  # noqa: N802
-            parsed = urlparse(self.path)
-            if parsed.path != "/api/save-plan":
-                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Bilinmeyen endpoint."})
-                return
+        def _read_body(self, *, allow_empty: bool = False) -> bytes | None:
             try:
                 content_length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Geçersiz Content-Length."})
-                return
+                return None
+            if content_length == 0 and allow_empty:
+                return b""
             if content_length <= 0 or content_length > 64 * 1024 * 1024:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "İstek boyutu geçersiz."})
+                return None
+            return self.rfile.read(content_length)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/jobs/run":
+                payload_bytes = self._read_body()
+                if payload_bytes is None:
+                    return
+                try:
+                    body = json.loads(payload_bytes.decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise ValueError("JSON gövdesi bir nesne olmalıdır.")
+                    action = str(body.get("action") or "")
+                    options = body.get("options")
+                    if options is not None and not isinstance(options, dict):
+                        raise ValueError("options bir nesne olmalıdır.")
+                    job = job_manager.start_job(action, options)
+                except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                except JobBusyError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job": job})
                 return
 
-            payload_bytes = self.rfile.read(content_length)
+            if parsed.path == "/api/jobs/cancel":
+                if self._read_body(allow_empty=True) is None:
+                    return
+                result = job_manager.cancel_active_job()
+                self._send_json(HTTPStatus.OK, {"ok": True, **result})
+                return
+
+            if parsed.path != "/api/save-plan":
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Bilinmeyen endpoint."})
+                return
+            payload_bytes = self._read_body()
+            if payload_bytes is None:
+                return
             try:
                 result = save_edited_plan_payload(
                     payload_bytes,
@@ -407,6 +460,7 @@ def serve_plan_preview(
     output_path: Path | None = None,
     port: int = 8765,
     open_browser: bool = True,
+    config_path: Path | None = None,
 ) -> None:
     """Serve the interactive preview over localhost so edits save directly to plan.json & SQLite."""
     from rich.console import Console
@@ -417,6 +471,7 @@ def serve_plan_preview(
         plan_path=plan_path,
         output_path=output_path,
         port=port,
+        config_path=config_path,
     )
     bound_port = int(server.server_address[1])
     url = f"http://127.0.0.1:{bound_port}/"

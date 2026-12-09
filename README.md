@@ -355,7 +355,7 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 * **Free Tier RPM/RPD sınırına takılma:** Görsel analiz birincil modelde günlük 429 kotasına ulaşırsa otomatik `vision.fallback_model` (`gemma-4-31b-it`) devralır; embedding ve doğrulama çağrıları ise HTTP 429 `retryDelay` süresini otomatik bekler. İsterseniz [config.yaml](config.yaml) içinde `vision.request_delay_sec` değerini (ör. `2.0` veya `4.0`) artırabilirsiniz.
 * **`python main.py ...` çalıştırıldığında `ModuleNotFoundError: No module named 'typer'`:** Global Python yerine sanal ortamı aktive edin veya Windows'ta `.\gphotos.cmd` kısayolunu kullanın (`.\gphotos.cmd status`).
 * **Windows CMD'de `'#' is not recognized as an internal or external command` uyarısı:** Windows Komut İstemi (CMD), `#` ile başlayan satırları yorum olarak algılamaz. Komutları `#` açıklamaları olmadan yapıştırın.
-* **Plan önizlemede hedef albümü beğenmediniz veya inceleme karesi kaldı:** `.\gphotos.cmd preview --serve --open` ile yerel önizleme sunucusunu açın; kart seçim kutularıyla (`Shift+Tık` aralık seçimi dahil) toplu albüm taşıyıp **"Planı Doğrudan Kaydet"** butonuna basarak değişiklikleri doğrudan `data/plan.json` ve SQLite'a kaydedin, ardından `.\gphotos.cmd execute --execute` çalıştırın. Statik dosya modunda (`preview --open`) **"Güncel plan.json İndir"** butonunu kullanabilirsiniz.
+* **Plan önizlemede hedef albümü beğenmediniz veya tüm adımları tek ekrandan yönetmek istiyorsunuz:** `.\gphotos.cmd ui` (veya `.\gphotos.cmd preview --serve --open`) ile yerel web kontrol panelini açın. Sağ üstteki **İşlemler** penceresinden `scan`, `analyze`, `plan`, `execute` ve bakım komutlarını doğrudan çalıştırabilir, kart seçim kutularıyla (`Shift+Tık` aralık seçimi dahil) toplu albüm taşıyıp **"Planı Doğrudan Kaydet"** butonuyla değişiklikleri doğrudan `data/plan.json` ve SQLite'a kaydedebilirsiniz. Statik dosya modunda (`preview --open`) **"Güncel plan.json İndir"** butonunu kullanabilirsiniz.
 
 ---
 
@@ -482,7 +482,7 @@ Google-Photos-AI-Organizer/
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **132 birim ve entegrasyon testi** (`pytest`) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **136 birim ve entegrasyon testi** (`pytest`) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
