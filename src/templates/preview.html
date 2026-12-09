@@ -61,8 +61,8 @@ __INLINE_CSS__
     </div>
     <nav class="sidebar-nav" id="sidebar-list"></nav>
     <div class="sidebar-footer" id="plan-meta-footer">
-      <span id="meta-run-id"></span>
-      <span id="meta-mode-note"></span>
+      <span id="meta-run-id" style="display:none;"></span>
+      <span class="live-status-line"><span class="status-dot-green"></span><span id="meta-mode-note"></span></span>
     </div>
   </aside>
 
@@ -186,18 +186,22 @@ __INLINE_CSS__
       <div class="stat-tile">
         <span class="stat-label" id="stat-lbl-total">Toplam Fotoğraf</span>
         <strong class="stat-value" id="stat-val-total">—</strong>
+        <span class="stat-sub" id="stat-sub-albums"></span>
       </div>
       <div class="stat-tile">
-        <span class="stat-label" id="stat-lbl-analyzed">Analiz Edilen</span>
+        <span class="stat-label" id="stat-lbl-pending">Analiz Bekleyen</span>
+        <strong class="stat-value" id="stat-val-pending">—</strong>
+        <span class="stat-sub" id="stat-sub-pending">Adım 2 için hazır</span>
+      </div>
+      <div class="stat-tile">
+        <span class="stat-label" id="stat-lbl-analyzed">Planlanabilir</span>
         <strong class="stat-value" id="stat-val-analyzed">—</strong>
+        <span class="stat-sub" id="stat-sub-analyzed">Adım 3 için hazır</span>
       </div>
       <div class="stat-tile">
         <span class="stat-label" id="stat-lbl-organized">Düzenlenen</span>
         <strong class="stat-value" id="stat-val-organized">—</strong>
-      </div>
-      <div class="stat-tile">
-        <span class="stat-label" id="stat-lbl-albums">Aktif Albüm</span>
-        <strong class="stat-value" id="stat-val-albums">—</strong>
+        <span class="stat-sub" id="stat-sub-organized">Albümlere yerleştirildi</span>
       </div>
     </div>
 
@@ -250,6 +254,13 @@ __INLINE_CSS__
           </div>
         </div>
         <div class="step-controls">
+          <label class="inline-field">
+            <select id="job-plan-provider" class="field-select compact" aria-label="Planlama Motoru">
+              <option value="">Varsayılan</option>
+              <option value="gemini">Gemini AI</option>
+              <option value="local_tfidf">Yerel (Hızlı / Kotasız)</option>
+            </select>
+          </label>
           <label class="check-field">
             <input type="checkbox" id="job-plan-cached" />
             <span id="job-plan-cached-label">Yalnızca önbellek</span>
@@ -279,6 +290,7 @@ __INLINE_CSS__
     <div class="maint-card">
       <div class="maint-title" id="jobs-maint-label">Yardımcı Komutlar</div>
       <div class="maint-actions">
+        <button class="btn btn-soft btn-sm" id="job-run-login" type="button">Google Oturumu Aç</button>
         <button class="btn btn-soft btn-sm" id="job-run-sync" type="button">Albümleri Senkronize Et</button>
         <button class="btn btn-soft btn-sm" id="job-run-audit" type="button">Albüm Denetimi</button>
         <button class="btn btn-soft btn-sm" id="job-run-doctor" type="button">Sistem Kontrolü</button>

@@ -67,7 +67,7 @@ def test_build_allowlisted_cli_args_validation() -> None:
         "--config",
         "config.yaml",
     ]
-    for maint in ("sync-albums", "audit-albums", "doctor", "estimate", "backfill-metadata"):
+    for maint in ("init-login", "sync-albums", "audit-albums", "doctor", "estimate", "backfill-metadata"):
         assert build_allowlisted_cli_args(maint, {}) == [maint, "--config", "config.yaml"]
     assert build_allowlisted_cli_args("geo-enrich", {}) == [
         "geo-enrich",

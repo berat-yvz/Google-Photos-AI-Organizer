@@ -347,11 +347,20 @@ body {
 .sidebar-footer {
   padding: 10px 14px;
   border-top: 1px solid var(--border);
-  font-size: 0.7rem;
+  font-size: 0.74rem;
   color: var(--muted);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+}
+.live-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.status-dot-green {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--green);
+  flex: none;
 }
 
 /* Workspace */
@@ -400,6 +409,9 @@ body {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+}
+.seg-btn.is-empty {
+  opacity: 0.45;
 }
 
 /* View & Filter Popover */
@@ -961,6 +973,10 @@ body {
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
+.stat-sub {
+  font-size: 0.71rem;
+  color: var(--muted);
+}
 
 .maint-card {
   background: var(--surface);
@@ -981,7 +997,7 @@ body {
 }
 .maint-actions {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 .maint-actions .btn {
@@ -1183,4 +1199,5 @@ body {
   .lightbox-sidebar { border-left: none; border-top: 1px solid var(--border); max-height: 36vh; }
   .stepper-grid { grid-template-columns: 1fr; }
   .ops-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .maint-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

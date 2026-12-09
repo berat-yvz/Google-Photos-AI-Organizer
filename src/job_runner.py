@@ -73,6 +73,9 @@ def build_allowlisted_cli_args(
             args.extend(["--limit-actions", str(max(1, min(20000, int(opts["limit_actions"]))))])
         return args + cfg_arg
 
+    if act == "init-login":
+        return ["init-login", *cfg_arg]
+
     if act == "sync-albums":
         return ["sync-albums", *cfg_arg]
 

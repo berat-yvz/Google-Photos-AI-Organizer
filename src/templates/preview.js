@@ -32,7 +32,7 @@ const I18N = {
     undo_toast: "Son işlem geri alındı",
     save_server: "Kaydet",
     saving_server: "Kaydediliyor...",
-    saved_server_toast: "Değişiklikler kaydedildi",
+    saved_server_toast: "Kaydedildi · İşlemler sekmesinden uygulayabilirsiniz",
     save_server_err: "Kaydetme hatası: ",
     export_btn: "Planı İndir",
     exported_toast: "plan.json indirildi",
@@ -63,6 +63,7 @@ const I18N = {
     jobs_execute_confirm: "Hesabıma uygula",
     jobs_execute_run: "Uygula",
     jobs_maint_label: "Yardımcı Komutlar",
+    jobs_login_btn: "Google Oturumu Aç",
     jobs_sync_btn: "Albümleri Senkronize Et",
     jobs_audit_btn: "Albüm Denetimi",
     jobs_doctor_btn: "Sistem Kontrolü",
@@ -77,10 +78,15 @@ const I18N = {
     jobs_started_toast: "Başlatıldı: ",
     jobs_plan_reloading: "Plan hazır, ekran yenileniyor...",
     stat_total: "Toplam Fotoğraf",
-    stat_analyzed: "Analiz Edilen",
+    stat_pending: "Analiz Bekleyen",
+    stat_pending_sub: "Adım 2 için hazır",
+    stat_analyzed: "Planlanabilir",
+    stat_analyzed_sub: "Adım 3 için hazır",
     stat_organized: "Düzenlenen",
-    stat_albums: "Aktif Albüm",
+    stat_organized_sub: "Albümlere yerleştirildi",
+    stat_albums_fmt: "{active} / {owned} aktif albüm",
     action_labels: {
+      "init-login": "Google Oturumu",
       scan: "Kütüphaneyi Tara",
       analyze: "Görsel Analiz",
       plan: "Albüm Planlama",
@@ -206,7 +212,7 @@ const I18N = {
     undo_toast: "Last change undone",
     save_server: "Save",
     saving_server: "Saving...",
-    saved_server_toast: "Changes saved",
+    saved_server_toast: "Saved · Ready to apply from Actions tab",
     save_server_err: "Save failed: ",
     export_btn: "Download Plan",
     exported_toast: "Downloaded plan.json",
@@ -237,6 +243,7 @@ const I18N = {
     jobs_execute_confirm: "Apply to my account",
     jobs_execute_run: "Apply",
     jobs_maint_label: "Utility Commands",
+    jobs_login_btn: "Sign in to Google",
     jobs_sync_btn: "Sync Albums",
     jobs_audit_btn: "Audit Albums",
     jobs_doctor_btn: "System Check",
@@ -251,10 +258,15 @@ const I18N = {
     jobs_started_toast: "Started: ",
     jobs_plan_reloading: "Plan ready, refreshing...",
     stat_total: "Total Photos",
-    stat_analyzed: "Analyzed",
+    stat_pending: "Pending Analysis",
+    stat_pending_sub: "Ready for Step 2",
+    stat_analyzed: "Ready to Plan",
+    stat_analyzed_sub: "Ready for Step 3",
     stat_organized: "Organized",
-    stat_albums: "Active Albums",
+    stat_organized_sub: "Placed in albums",
+    stat_albums_fmt: "{active} / {owned} active albums",
     action_labels: {
+      "init-login": "Google Sign-In",
       scan: "Scan Library",
       analyze: "Analyze Photos",
       plan: "Build Plan",
@@ -499,6 +511,7 @@ let lbIndex = -1;
   document.getElementById("job-execute-confirm-label").textContent = T.jobs_execute_confirm;
   document.getElementById("job-run-execute").textContent = T.jobs_execute_run;
   document.getElementById("jobs-maint-label").textContent = T.jobs_maint_label;
+  document.getElementById("job-run-login").textContent = T.jobs_login_btn;
   document.getElementById("job-run-sync").textContent = T.jobs_sync_btn;
   document.getElementById("job-run-audit").textContent = T.jobs_audit_btn;
   document.getElementById("job-run-doctor").textContent = T.jobs_doctor_btn;
@@ -509,9 +522,12 @@ let lbIndex = -1;
   document.getElementById("jobs-log-title").textContent = T.jobs_log_title;
   document.getElementById("jobs-copy-log").textContent = T.jobs_copy_btn;
   document.getElementById("stat-lbl-total").textContent = T.stat_total;
+  document.getElementById("stat-lbl-pending").textContent = T.stat_pending;
+  document.getElementById("stat-sub-pending").textContent = T.stat_pending_sub;
   document.getElementById("stat-lbl-analyzed").textContent = T.stat_analyzed;
+  document.getElementById("stat-sub-analyzed").textContent = T.stat_analyzed_sub;
   document.getElementById("stat-lbl-organized").textContent = T.stat_organized;
-  document.getElementById("stat-lbl-albums").textContent = T.stat_albums;
+  document.getElementById("stat-sub-organized").textContent = T.stat_organized_sub;
 })();
 
 function showToast(msg) {
@@ -697,6 +713,7 @@ function updateSummaryAndCounts() {
     const base = T.filter_labels[f] || f;
     const c = counts[f] || 0;
     btn.textContent = c > 0 ? `${base} (${c})` : base;
+    btn.classList.toggle("is-empty", f !== "all" && c === 0);
   });
 }
 
@@ -1397,7 +1414,7 @@ if (SERVE_MODE) {
   const execBtn = document.getElementById("job-run-execute");
   const allJobBtns = [
     "job-run-scan", "job-run-analyze", "job-run-plan", "job-run-execute",
-    "job-run-sync", "job-run-audit", "job-run-doctor", "job-run-estimate",
+    "job-run-login", "job-run-sync", "job-run-audit", "job-run-doctor", "job-run-estimate",
     "job-run-backfill", "job-run-geo", "job-run-cleanup"
   ].map(id => document.getElementById(id));
 
@@ -1430,9 +1447,13 @@ if (SERVE_MODE) {
       const st = data.stats || {};
       const by = st.photos_by_status || {};
       document.getElementById("stat-val-total").textContent = Number(st.total_photos ?? 0).toLocaleString(UI_LANG);
+      document.getElementById("stat-sub-albums").textContent = fmt(T.stat_albums_fmt, {
+        active: st.eligible_owned_albums ?? 0,
+        owned: st.owned_albums ?? 0
+      });
+      document.getElementById("stat-val-pending").textContent = Number(by.pending ?? 0).toLocaleString(UI_LANG);
       document.getElementById("stat-val-analyzed").textContent = Number(by.analyzed ?? 0).toLocaleString(UI_LANG);
       document.getElementById("stat-val-organized").textContent = Number(by.organized ?? 0).toLocaleString(UI_LANG);
-      document.getElementById("stat-val-albums").textContent = `${st.eligible_owned_albums ?? 0} / ${st.owned_albums ?? 0}`;
     } catch (_) {
       // ignore transient errors
     }
@@ -1543,11 +1564,13 @@ if (SERVE_MODE) {
   });
   document.getElementById("job-run-analyze").onclick = () => startJob("analyze", {});
   document.getElementById("job-run-plan").onclick = () => startJob("plan", {
+    embedding_provider: document.getElementById("job-plan-provider").value,
     only_cached_embeddings: Boolean(document.getElementById("job-plan-cached").checked)
   });
   document.getElementById("job-run-execute").onclick = () => startJob("execute", {
     confirmed: Boolean(confirmCb.checked)
   });
+  document.getElementById("job-run-login").onclick = () => startJob("init-login", {});
   document.getElementById("job-run-sync").onclick = () => startJob("sync-albums", {});
   document.getElementById("job-run-audit").onclick = () => startJob("audit-albums", {});
   document.getElementById("job-run-doctor").onclick = () => startJob("doctor", {});
