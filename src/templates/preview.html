@@ -11,74 +11,106 @@ __INLINE_CSS__
 <body>
 <header class="topbar">
   <div class="topbar-row">
-    <div class="title-block">
-      <h1 data-i18n="header_title">Google Photos AI Organizer — Plan Önizleme</h1>
-      <div class="sub">
-        <span data-i18n="meta_plan">Plan</span>: <span id="meta-run-id"></span> ·
-        <span data-i18n="meta_created">Oluşturulma</span>: <span id="meta-gen-at"></span> ·
-        <span id="meta-mode-note">Salt-okunur önizleme (Dry-Run)</span>
+    <div class="brand-wrap">
+      <span class="brand-badge" aria-hidden="true">GP</span>
+      <div class="title-block">
+        <h1 data-i18n="header_title">Albüm Planı Önizleme</h1>
+        <div class="sub">
+          <span id="meta-mode-note">Değişiklikleri inceleyip onaylayabilirsiniz</span>
+          <span id="meta-run-id" style="display:none;"></span>
+          <span id="meta-gen-at" style="display:none;"></span>
+        </div>
       </div>
     </div>
     <div class="stats-pills" id="stats-pills"></div>
     <div class="topbar-actions">
-      <button class="btn" id="sidebar-toggle" type="button">Albüm Listesi</button>
+      <button class="btn" id="sidebar-toggle" type="button">Albümler</button>
       <button class="btn" id="undo-btn" type="button" disabled title="Ctrl+Z">Geri Al</button>
       <button class="btn" id="theme-toggle" type="button">Açık Tema</button>
       <button class="btn" id="shortcuts-btn" type="button" title="?">?</button>
-      <button class="btn" id="status-btn" type="button" style="display:none;">Sistem Durumu</button>
-      <button class="btn server-save" id="save-server-btn" type="button" style="display:none;">Planı Doğrudan Kaydet</button>
-      <button class="btn primary" id="export-btn" type="button">Güncel plan.json İndir</button>
+      <button class="btn" id="status-btn" type="button" style="display:none;">Durum</button>
+      <button class="btn server-save" id="save-server-btn" type="button" style="display:none;">Değişiklikleri Kaydet</button>
+      <button class="btn primary" id="export-btn" type="button">Planı İndir</button>
     </div>
   </div>
   <div class="controls">
     <div class="controls-row">
-      <input class="search" id="search-input" type="search" placeholder="Albüm adı, görsel özeti, dosya adı, konum, neden veya media_key ara..." />
-      <select class="ctrl-select" id="sort-select" aria-label="Sıralama">
-        <option value="count_desc">Grup: En Çok Fotoğraf</option>
-        <option value="title_asc">Grup: Albüm Adı (A–Z)</option>
-        <option value="sim_asc">Kartlar: Düşük Benzerlik Önce</option>
-        <option value="sim_desc">Kartlar: Yüksek Benzerlik Önce</option>
-      </select>
-      <select class="ctrl-select" id="density-select" aria-label="Kart Boyutu">
-        <option value="155">Kompakt (155px)</option>
-        <option value="205" selected>Standart (205px)</option>
-        <option value="265">Büyük (265px)</option>
-      </select>
-      <button class="btn" id="collapse-all-btn" type="button">Tümünü Daralt</button>
-      <button class="btn" id="expand-all-btn" type="button">Tümünü Genişlet</button>
-    </div>
-    <div class="controls-row">
-      <div class="filter-group" id="filter-buttons">
+      <div class="filter-tabs" id="filter-buttons">
         <button class="btn active" data-filter="all" type="button">Tümü</button>
-        <button class="btn" data-filter="add_to_existing" type="button">Mevcut Albüm</button>
-        <button class="btn" data-filter="create_and_add" type="button">Yeni Albüm</button>
-        <button class="btn" data-filter="noise_album" type="button">Gürültü</button>
+        <button class="btn" data-filter="add_to_existing" type="button">Mevcut</button>
+        <button class="btn" data-filter="create_and_add" type="button">Yeni</button>
+        <button class="btn" data-filter="noise_album" type="button">Yardımcı</button>
         <button class="btn" data-filter="unassigned_review" type="button">İnceleme</button>
         <button class="btn" data-filter="skip" type="button">Atlanan</button>
       </div>
-      <span class="divider-v"></span>
-      <div class="filter-group" id="archetype-buttons">
-        <button class="btn active" data-archetype="all" type="button">Tüm Arketipler</button>
-        <button class="btn" data-archetype="travel_destination" type="button">Gezi</button>
-        <button class="btn" data-archetype="event_celebration" type="button">Etkinlik</button>
-        <button class="btn" data-archetype="people_pets" type="button">Kişiler</button>
-        <button class="btn" data-archetype="ongoing_theme" type="button">Tema</button>
+      <div class="controls-right">
+        <div class="search-box">
+          <input class="search" id="search-input" type="search" placeholder="Albüm, konu veya konum ara..." />
+          <button class="search-clear" id="search-clear-btn" type="button" title="Temizle">✕</button>
+          <span class="search-kbd">/</span>
+        </div>
+        <div class="more-filters-wrap">
+          <button class="btn" id="more-filters-btn" type="button">Görünüm &amp; Filtreler ▾</button>
+          <div class="more-filters-popover" id="more-filters-popover">
+            <div class="pop-grid">
+              <div class="pop-section">
+                <span class="pop-label" data-i18n="pop_sort">Sıralama</span>
+                <select class="ctrl-select" id="sort-select" aria-label="Sıralama">
+                  <option value="count_desc">En Çok Fotoğraf</option>
+                  <option value="title_asc">Albüm Adı (A–Z)</option>
+                  <option value="sim_asc">Düşük Benzerlik</option>
+                  <option value="sim_desc">Yüksek Benzerlik</option>
+                </select>
+              </div>
+              <div class="pop-section">
+                <span class="pop-label" data-i18n="pop_size">Kart Boyutu</span>
+                <select class="ctrl-select" id="density-select" aria-label="Kart Boyutu">
+                  <option value="155">Kompakt</option>
+                  <option value="205" selected>Standart</option>
+                  <option value="265">Büyük</option>
+                </select>
+              </div>
+            </div>
+            <div class="pop-section">
+              <span class="pop-label" data-i18n="pop_categories">Kategoriler</span>
+              <div class="filter-group" id="archetype-buttons">
+                <button class="btn active" data-archetype="all" type="button">Tümü</button>
+                <button class="btn" data-archetype="travel_destination" type="button">Gezi</button>
+                <button class="btn" data-archetype="event_celebration" type="button">Etkinlik</button>
+                <button class="btn" data-archetype="people_pets" type="button">Kişiler</button>
+                <button class="btn" data-archetype="ongoing_theme" type="button">Tema</button>
+              </div>
+            </div>
+            <div class="pop-section">
+              <span class="pop-label" data-i18n="pop_quick_filters">Hızlı Seçimler</span>
+              <div class="filter-group">
+                <button class="btn" id="toggle-modified" type="button">Düzenlenenler</button>
+                <button class="btn" id="toggle-excluded" type="button">Çıkarılanlar</button>
+                <button class="btn" id="toggle-low-sim" type="button">Sınırda</button>
+                <button class="btn" id="toggle-judge" type="button">Onaylı</button>
+              </div>
+            </div>
+            <div class="pop-grid">
+              <button class="btn" id="collapse-all-btn" type="button">Tümünü Daralt</button>
+              <button class="btn" id="expand-all-btn" type="button">Tümünü Genişlet</button>
+            </div>
+          </div>
+        </div>
+        <button class="btn ghost-danger" id="reset-filters-btn" type="button" style="display:none;">Sıfırla</button>
       </div>
-      <span class="divider-v"></span>
-      <button class="btn" id="toggle-modified" type="button">Sadece Düzenlenenler</button>
-      <button class="btn" id="toggle-excluded" type="button">Sadece Çıkarılanlar</button>
-      <button class="btn" id="toggle-low-sim" type="button">Sınırda / Düşük Benzerlik</button>
-      <button class="btn" id="toggle-judge" type="button">LLM Hakem Onaylı</button>
     </div>
     <div id="status-drawer" class="status-drawer" style="display:none;"></div>
   </div>
 </header>
 
 <div class="layout-shell">
-  <aside class="sidebar" id="album-sidebar" aria-label="Albüm Gezgini">
+  <aside class="sidebar" id="album-sidebar" aria-label="Albümler">
     <div class="sidebar-header">
-      <span id="sidebar-title">Albüm Gezgini</span>
-      <span id="sidebar-group-count" style="color: var(--muted); font-weight: 500;">0 grup</span>
+      <span id="sidebar-title">Albümler</span>
+      <span id="sidebar-group-count" style="color: var(--muted); font-weight: 500;">0</span>
+    </div>
+    <div class="sidebar-search-wrap">
+      <input class="sidebar-search" id="sidebar-search" type="search" placeholder="Albüm ara..." />
     </div>
     <div class="sidebar-list" id="sidebar-list"></div>
   </aside>
@@ -90,7 +122,7 @@ __INLINE_CSS__
   <span id="multi-select-move-slot"></span>
   <button class="btn" id="multi-include-btn" type="button">Dahil Et</button>
   <button class="btn" id="multi-exclude-btn" type="button">Çıkar</button>
-  <button class="btn" id="multi-clear-btn" type="button">Seçimi Temizle</button>
+  <button class="btn" id="multi-clear-btn" type="button">Temizle</button>
 </div>
 
 <div id="lightbox" role="dialog" aria-modal="true">
@@ -98,17 +130,23 @@ __INLINE_CSS__
     <div class="lb-top">
       <div class="lb-nav">
         <button class="btn" id="lb-prev" type="button">← Önceki</button>
-        <span id="lb-counter" style="font-size: 0.82rem; color: var(--muted);">0 / 0</span>
+        <span id="lb-counter" style="font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums;">0 / 0</span>
         <button class="btn" id="lb-next" type="button">Sonraki →</button>
       </div>
       <button class="btn" id="lb-close" type="button">Kapat (ESC)</button>
     </div>
-    <img id="lb-img" alt="Önizleme" />
-    <div class="lb-meta" id="lb-meta"></div>
-    <div class="lb-quick-actions" id="lb-quick-actions"></div>
-    <div style="margin-top: 10px; display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; color: var(--muted);">
-      <span id="lb-shortcuts-hint">Kısayollar: ← / → Gezinme · Boşluk Ekle/Çıkar · ESC Kapat</span>
-      <a id="lb-link" href="#" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Google Fotoğraflar'da Aç ↗</a>
+    <div class="lb-layout">
+      <div class="lb-stage">
+        <img id="lb-img" alt="Önizleme" />
+      </div>
+      <div class="lb-inspector">
+        <div class="lb-meta" id="lb-meta"></div>
+        <div class="lb-quick-actions" id="lb-quick-actions"></div>
+      </div>
+    </div>
+    <div class="lb-footer-bar">
+      <span id="lb-shortcuts-hint">← / → Gezinme · Boşluk Dahil/Çıkar · ESC Kapat</span>
+      <a id="lb-link" href="#" target="_blank" rel="noopener noreferrer" style="color: var(--accent); text-decoration: none; font-weight: 500;">Google Fotoğraflar'da Aç ↗</a>
     </div>
   </div>
 </div>

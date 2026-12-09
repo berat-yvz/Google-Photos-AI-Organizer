@@ -1,13 +1,13 @@
 const I18N = {
   tr: {
     locale: "tr",
-    header_title: "Google Photos AI Organizer — Plan Önizleme",
+    header_title: "Albüm Planı",
     meta_plan: "Plan",
     meta_created: "Oluşturulma",
-    meta_mode_dry: "Salt-okunur önizleme (Dry-Run)",
-    meta_mode_serve: "Yerel önizleme sunucusu (Düzenlemeler doğrudan plan.json'a kaydedilebilir)",
-    sidebar_toggle: "Albüm Listesi",
-    sidebar_title: "Albüm Gezgini",
+    meta_mode_dry: "Önizleme · İndirip uygulayabilirsiniz",
+    meta_mode_serve: "Canlı Önizleme · Değişiklikler doğrudan kaydedilir",
+    sidebar_toggle: "Albümler",
+    sidebar_title: "Albümler",
     group_word: "grup",
     undo: "Geri Al",
     undo_toast: "Son işlem geri alındı",
@@ -33,15 +33,20 @@ const I18N = {
     toggle_excluded: "Sadece Çıkarılanlar",
     toggle_low_sim: "Sınırda / Düşük Benzerlik",
     toggle_judge: "LLM Hakem Onaylı",
+    reset_filters: "Filtreleri Sıfırla",
+    sidebar_search_placeholder: "Albüm ara...",
+    copy_key: "Kopyala",
+    copied_toast: "Media Key panoya kopyalandı",
     status_btn: "Sistem Durumu",
     shortcuts_title: "Klavye Kısayolları",
     shortcuts_items: [
+      "/ : Arama kutusuna odaklan",
       "← / → : Lightbox içinde önceki/sonraki kare",
       "Boşluk (Space) : Lightbox'ta seçili kareyi plana ekle/çıkar",
       "Ctrl+Z : Son düzenlemeyi geri al",
       "Shift+Tık (Seç kutusu) : Aralık seçimi (toplu taşıma)",
       "? : Kısayollar penceresini aç / kapat",
-      "ESC : Açık pencereyi kapat"
+      "ESC : Açık pencereyi kapat veya seçimi temizle"
     ],
     avg_sim_label: "ort.",
     all_archetypes: "Tüm Arketipler",
@@ -131,13 +136,13 @@ const I18N = {
   },
   en: {
     locale: "en",
-    header_title: "Google Photos AI Organizer — Plan Preview",
+    header_title: "Album Plan",
     meta_plan: "Plan",
     meta_created: "Generated",
-    meta_mode_dry: "Read-only preview (Dry-Run)",
-    meta_mode_serve: "Local preview server (Changes can be saved directly to plan.json)",
-    sidebar_toggle: "Album List",
-    sidebar_title: "Album Explorer",
+    meta_mode_dry: "Preview · Review and download",
+    meta_mode_serve: "Live Preview · Save changes directly",
+    sidebar_toggle: "Albums",
+    sidebar_title: "Albums",
     group_word: "groups",
     undo: "Undo",
     undo_toast: "Last action undone",
@@ -163,15 +168,20 @@ const I18N = {
     toggle_excluded: "Excluded Only",
     toggle_low_sim: "Borderline / Low Sim",
     toggle_judge: "Judge Approved",
+    reset_filters: "Reset Filters",
+    sidebar_search_placeholder: "Filter albums...",
+    copy_key: "Copy",
+    copied_toast: "Media Key copied to clipboard",
     status_btn: "System Status",
     shortcuts_title: "Keyboard Shortcuts",
     shortcuts_items: [
+      "/ : Focus search box",
       "← / → : Previous / next photo in Lightbox",
       "Space : Toggle include/exclude in Lightbox",
       "Ctrl+Z : Undo last edit",
       "Shift+Click (Select checkbox) : Range select for bulk move",
       "? : Toggle shortcuts help",
-      "ESC : Close open dialog"
+      "ESC : Close dialog or clear selection"
     ],
     avg_sim_label: "avg.",
     all_archetypes: "All Archetypes",
@@ -292,6 +302,10 @@ document.getElementById("meta-gen-at").textContent = PLAN_META.generated_at;
   document.getElementById("toggle-excluded").textContent = T.toggle_excluded;
   document.getElementById("toggle-low-sim").textContent = T.toggle_low_sim;
   document.getElementById("toggle-judge").textContent = T.toggle_judge;
+  const resetBtn = document.getElementById("reset-filters-btn");
+  if (resetBtn) resetBtn.textContent = T.reset_filters;
+  const sbSearch = document.getElementById("sidebar-search");
+  if (sbSearch) sbSearch.placeholder = T.sidebar_search_placeholder;
   document.getElementById("shortcuts-title").textContent = T.shortcuts_title;
   const scList = document.getElementById("shortcuts-list");
   if (scList) {
@@ -350,6 +364,8 @@ let onlyLowSim = false;
 let onlyJudgeApproved = false;
 let sortMode = "count_desc";
 let searchQuery = "";
+let sidebarQuery = "";
+let activeGroupKey = "";
 let hasUnsavedChanges = false;
 const collapsedGroups = new Set();
 const groupVisibleLimits = new Map();
@@ -602,12 +618,11 @@ function updateStats() {
     }
   }
   const defs = [
-    [T.stats_total, ITEMS.length],
     [T.stats_writable, writableIncluded],
-    [T.stats_excluded, excludedCount],
     [T.stats_review, reviewCount],
-    [T.stats_edited, editedCount]
+    [T.stats_excluded, excludedCount]
   ];
+  if (editedCount > 0) defs.push([T.stats_edited, editedCount]);
   for (const [label, val] of defs) {
     const span = document.createElement("span");
     span.className = "pill";
@@ -654,11 +669,15 @@ function renderSidebar(groups) {
   const list = document.getElementById("sidebar-list");
   const countEl = document.getElementById("sidebar-group-count");
   list.textContent = "";
-  countEl.textContent = `${groups.length} ${T.group_word}`;
-  for (const grp of groups) {
+  const q = sidebarQuery.toLowerCase();
+  const filteredGroups = q
+    ? groups.filter(g => g.title.toLowerCase().includes(q))
+    : groups;
+  countEl.textContent = `${filteredGroups.length} ${T.group_word}`;
+  for (const grp of filteredGroups) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "sidebar-item";
+    btn.className = "sidebar-item" + (activeGroupKey === grp.key ? " active" : "");
     const dot = document.createElement("span");
     dot.className = "dot " + grp.action_type;
     const titleSpan = document.createElement("span");
@@ -670,10 +689,11 @@ function renderSidebar(groups) {
     cnt.textContent = String(grp.items.length);
     btn.append(dot, titleSpan, cnt);
     btn.onclick = () => {
+      activeGroupKey = grp.key;
       if (collapsedGroups.has(grp.key)) {
         collapsedGroups.delete(grp.key);
-        renderGroups();
       }
+      renderGroups();
       const sec = document.querySelector(`section.album-group[data-group-key="${CSS.escape(grp.key)}"]`);
       if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
     };
@@ -681,10 +701,33 @@ function renderSidebar(groups) {
   }
 }
 
+function syncFilterResetButton() {
+  const anyActive =
+    activeFilter !== "all" ||
+    activeArchetype !== "all" ||
+    onlyModified ||
+    onlyExcluded ||
+    onlyLowSim ||
+    onlyJudgeApproved ||
+    Boolean(searchQuery);
+  const resetBtn = document.getElementById("reset-filters-btn");
+  if (resetBtn) resetBtn.style.display = anyActive ? "inline-block" : "none";
+  const clearSearchBtn = document.getElementById("search-clear-btn");
+  if (clearSearchBtn) clearSearchBtn.classList.toggle("visible", Boolean(searchQuery));
+}
+
+function formatCardCaption(it) {
+  let txt = String(it.visual_summary || it.file_name || it.media_key || "").trim();
+  txt = txt.replace(/^Google Fotoğraflar sunucu indeksi\s*\([^)]*\)\s*:\s*/i, "");
+  txt = txt.replace(/^Google Photos server index\s*\([^)]*\)\s*:\s*/i, "");
+  return txt || it.file_name || it.media_key;
+}
+
 function renderGroups() {
   updateStats();
   refreshMultiSelectBar();
   updateUndoButton();
+  syncFilterResetButton();
   const container = document.getElementById("main-container");
   container.textContent = "";
   renderedCardOrder = [];
@@ -739,7 +782,7 @@ function renderGroups() {
   for (const grp of groups) {
     const isCollapsed = collapsedGroups.has(grp.key);
     const sec = document.createElement("section");
-    sec.className = "album-group" + (isCollapsed ? " collapsed" : "");
+    sec.className = `album-group type-${grp.action_type}` + (isCollapsed ? " collapsed" : "");
     sec.dataset.groupKey = grp.key;
 
     const hdr = document.createElement("div");
@@ -925,9 +968,11 @@ function renderGroups() {
           thumbWrap.appendChild(vc);
         }
         if (it.similarity_score !== null && it.similarity_score !== undefined) {
+          const scoreVal = Number(it.similarity_score);
           const sc = document.createElement("span");
-          sc.className = "chip-score";
-          sc.textContent = Number(it.similarity_score).toFixed(3);
+          const scoreTier = scoreVal >= 0.88 ? "score-high" : (scoreVal >= 0.78 ? "score-mid" : "score-low");
+          sc.className = "chip-score " + scoreTier;
+          sc.textContent = scoreVal.toFixed(3);
           thumbWrap.appendChild(sc);
         }
         if (it.location_name) {
@@ -948,10 +993,7 @@ function renderGroups() {
         body.className = "card-body";
         const sum = document.createElement("div");
         sum.className = "card-summary";
-        sum.textContent = it.visual_summary || it.file_name || it.media_key;
-        const rsn = document.createElement("div");
-        rsn.className = "card-reason";
-        rsn.textContent = it.reason || "";
+        sum.textContent = formatCardCaption(it);
 
         const selAlbum = buildAlbumSelect(
           it.target_album_title || "",
@@ -994,7 +1036,7 @@ function renderGroups() {
         a.textContent = T.open_external;
         ftr.appendChild(a);
 
-        body.append(sum, rsn, selAlbum, ftr);
+        body.append(sum, selAlbum, ftr);
         card.append(thumbWrap, body);
         grid.appendChild(card);
       });
@@ -1052,12 +1094,31 @@ function renderLightboxCurrent() {
     [T.lb_media_key, it.media_key]
   ];
   for (const [k, v] of lines) {
-    const p = document.createElement("p");
+    const rowEl = document.createElement("div");
+    rowEl.className = "lb-meta-row";
     const strong = document.createElement("strong");
-    strong.style.color = "var(--text)";
-    strong.textContent = k + ": ";
-    p.append(strong, v);
-    meta.appendChild(p);
+    strong.textContent = k;
+    const valSpan = document.createElement("span");
+    valSpan.textContent = v;
+    if (k === T.lb_media_key && navigator.clipboard) {
+      const wrap = document.createElement("div");
+      wrap.style.display = "flex";
+      wrap.style.alignItems = "center";
+      wrap.style.justifyContent = "space-between";
+      wrap.style.gap = "6px";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn";
+      copyBtn.textContent = T.copy_key;
+      copyBtn.onclick = () => {
+        navigator.clipboard.writeText(it.media_key).then(() => showToast(T.copied_toast));
+      };
+      wrap.append(valSpan, copyBtn);
+      rowEl.append(strong, wrap);
+    } else {
+      rowEl.append(strong, valSpan);
+    }
+    meta.appendChild(rowEl);
   }
 
   const qa = document.getElementById("lb-quick-actions");
@@ -1136,8 +1197,23 @@ document.addEventListener("keydown", (e) => {
       document.getElementById("lightbox").classList.remove("open");
       return;
     }
+    if (!inInput && selectedKeys.size > 0) {
+      selectedKeys.clear();
+      lastSelectedIdx = null;
+      renderGroups();
+      return;
+    }
   }
   if (inInput) return;
+  if (e.key === "/") {
+    e.preventDefault();
+    const sEl = document.getElementById("search-input");
+    if (sEl) {
+      sEl.focus();
+      sEl.select();
+    }
+    return;
+  }
   if (e.key === "?" && scModal) {
     e.preventDefault();
     scModal.classList.toggle("open");
@@ -1189,6 +1265,46 @@ document.getElementById("search-input").addEventListener("input", (e) => {
   searchQuery = e.target.value.trim();
   renderGroups();
 });
+
+const searchClearBtn = document.getElementById("search-clear-btn");
+if (searchClearBtn) {
+  searchClearBtn.onclick = () => {
+    const sEl = document.getElementById("search-input");
+    if (sEl) sEl.value = "";
+    searchQuery = "";
+    renderGroups();
+  };
+}
+
+const sidebarSearchEl = document.getElementById("sidebar-search");
+if (sidebarSearchEl) {
+  sidebarSearchEl.addEventListener("input", (e) => {
+    sidebarQuery = e.target.value.trim();
+    renderSidebar(lastRenderedGroups);
+  });
+}
+
+const resetFiltersBtn = document.getElementById("reset-filters-btn");
+if (resetFiltersBtn) {
+  resetFiltersBtn.onclick = () => {
+    activeFilter = "all";
+    activeArchetype = "all";
+    onlyModified = false;
+    onlyExcluded = false;
+    onlyLowSim = false;
+    onlyJudgeApproved = false;
+    searchQuery = "";
+    const sEl = document.getElementById("search-input");
+    if (sEl) sEl.value = "";
+    document.querySelectorAll("#filter-buttons button").forEach(b => b.classList.toggle("active", b.dataset.filter === "all"));
+    document.querySelectorAll("#archetype-buttons button").forEach(b => b.classList.toggle("active", b.dataset.archetype === "all"));
+    ["toggle-modified", "toggle-excluded", "toggle-low-sim", "toggle-judge"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove("active");
+    });
+    renderGroups();
+  };
+}
 
 document.getElementById("sort-select").addEventListener("change", (e) => {
   sortMode = e.target.value;
@@ -1287,6 +1403,20 @@ if (statusBtn && statusDrawer) {
       showToast(String(err));
     }
   };
+}
+
+const moreFiltersBtn = document.getElementById("more-filters-btn");
+const moreFiltersPop = document.getElementById("more-filters-popover");
+if (moreFiltersBtn && moreFiltersPop) {
+  moreFiltersBtn.onclick = (e) => {
+    e.stopPropagation();
+    moreFiltersPop.classList.toggle("open");
+  };
+  document.addEventListener("click", (e) => {
+    if (moreFiltersPop.classList.contains("open") && !e.target.closest(".more-filters-wrap")) {
+      moreFiltersPop.classList.remove("open");
+    }
+  });
 }
 
 window.addEventListener("scroll", () => {
