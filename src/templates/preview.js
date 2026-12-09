@@ -418,7 +418,7 @@ let lbIndex = -1;
   document.getElementById("sidebar-title").textContent = T.sidebar_title;
   document.getElementById("sidebar-search").placeholder = T.sidebar_search;
   document.getElementById("search-input").placeholder = T.search_placeholder;
-  document.getElementById("meta-run-id").textContent = PLAN_META.plan_run_id || "";
+  document.getElementById("meta-run-id").textContent = "";
   document.getElementById("meta-mode-note").textContent = SERVE_MODE ? T.mode_serve : T.mode_dry;
   document.getElementById("more-filters-btn").textContent = T.view_btn;
   document.getElementById("label-sort").textContent = T.label_sort;
@@ -536,6 +536,8 @@ function pushUndoSnapshot() {
   if (undoStack.length > 40) undoStack.shift();
   hasUnsavedChanges = true;
   document.getElementById("undo-btn").disabled = false;
+  const sb = document.getElementById("save-server-btn");
+  if (sb) sb.disabled = false;
 }
 
 function undoLastAction() {
@@ -1003,10 +1005,10 @@ function renderAll() {
           frame.appendChild(incBtn);
         }
 
-        if (it.location_name || it.is_video) {
+        if (it.is_video) {
           const tag = document.createElement("span");
           tag.className = "card-tag-bottom";
-          tag.textContent = it.is_video ? ("VIDEO" + (it.location_name ? " · " + it.location_name : "")) : it.location_name;
+          tag.textContent = "VIDEO";
           frame.appendChild(tag);
         }
         if (it.user_modified) {
@@ -1024,7 +1026,7 @@ function renderAll() {
         cap.className = "card-caption";
         cap.textContent = cleanCaption(it);
         const moveSel = buildAlbumSelect(
-          it.target_album_title || "",
+          "",
           T.move_card_placeholder,
           (targetTitle) => {
             pushUndoSnapshot();
@@ -1331,6 +1333,7 @@ function buildExportDoc() {
 
 if (SERVE_MODE) {
   const saveBtn = document.getElementById("save-server-btn");
+  saveBtn.disabled = true;
   saveBtn.onclick = async () => {
     saveBtn.disabled = true;
     saveBtn.textContent = T.saving_server;
@@ -1347,7 +1350,7 @@ if (SERVE_MODE) {
     } catch (err) {
       window.alert(T.save_server_err + (err && err.message ? err.message : String(err)));
     } finally {
-      saveBtn.disabled = false;
+      saveBtn.disabled = !hasUnsavedChanges;
       saveBtn.textContent = T.save_server;
     }
   };
@@ -1406,6 +1409,7 @@ if (SERVE_MODE) {
     albumsView.style.display = isJobs ? "none" : "flex";
     jobsView.style.display = isJobs ? "block" : "none";
     document.getElementById("sidebar-toggle").style.display = isJobs ? "none" : "inline-flex";
+    document.getElementById("status-btn").style.display = isJobs ? "none" : "inline-flex";
     document.getElementById("undo-btn").style.display = isJobs ? "none" : "inline-flex";
     document.getElementById("save-server-btn").style.display = isJobs ? "none" : "inline-flex";
     tabAlbumsBtn.classList.toggle("active", !isJobs);

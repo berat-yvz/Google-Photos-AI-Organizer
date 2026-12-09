@@ -709,23 +709,24 @@ body {
   min-width: 0;
 }
 .card-move-select {
-  width: 112px;
+  width: 96px;
   flex: none;
   padding: 3px 6px;
   border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
   font: inherit;
   font-size: 0.72rem;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .photo-card:hover .card-move-select,
 .card-move-select:focus {
-  background: var(--surface-subtle);
-  border-color: var(--border);
+  opacity: 1;
   color: var(--text);
+  border-color: var(--border-strong);
 }
 
 .load-more-bar {
@@ -1079,25 +1080,6 @@ body {
   font-size: 0.78rem;
   color: var(--text-secondary);
   cursor: pointer;
-}
-.maint-details {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 10px 14px;
-  background: var(--surface);
-}
-.maint-details summary {
-  cursor: pointer;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  user-select: none;
-}
-.maint-actions {
-  margin-top: 10px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 .log-panel {
   border-radius: var(--radius-md);

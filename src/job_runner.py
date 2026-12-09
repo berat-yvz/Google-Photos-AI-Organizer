@@ -155,7 +155,9 @@ class BackgroundJobManager:
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONLEGACYWINDOWSSTDIO"] = "0"
         env["NO_COLOR"] = "1"
+        env["TERM"] = "dumb"
 
         with self._lock:
             if self._active_job is not None and self._active_job.status == "running":
