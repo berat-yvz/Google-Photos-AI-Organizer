@@ -77,6 +77,8 @@ const I18N = {
     jobs_log_empty: "Henüz bir işlem çalıştırılmadı. Yukarıdan bir adım seçerek başlayın.",
     jobs_started_toast: "Başlatıldı: ",
     jobs_plan_reloading: "Plan hazır, ekran yenileniyor...",
+    recommended_badge: "Önerilen",
+    unsaved_switch_hint: "Kaydedilmemiş albüm değişiklikleriniz var — uygulamadan önce Kaydet'e basın.",
     stat_total: "Toplam Fotoğraf",
     stat_pending: "Analiz Bekleyen",
     stat_pending_sub: "Adım 2 için hazır",
@@ -257,6 +259,8 @@ const I18N = {
     jobs_log_empty: "No activity yet. Pick a step above to get started.",
     jobs_started_toast: "Started: ",
     jobs_plan_reloading: "Plan ready, refreshing...",
+    recommended_badge: "Next Step",
+    unsaved_switch_hint: "You have unsaved album edits — click Save before applying.",
     stat_total: "Total Photos",
     stat_pending: "Pending Analysis",
     stat_pending_sub: "Ready for Step 2",
@@ -408,18 +412,21 @@ let lastSelectedIdx = null;
 let lbGroupItems = [];
 let lbIndex = -1;
 
-// Theme (Light-first, clean modern default)
+// Theme (Light-first, crisp SVG icons)
+const ICON_MOON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+const ICON_SUN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+
 (function initTheme() {
   const saved = localStorage.getItem("gphotos_theme");
   const isDark = saved === "dark";
   document.body.classList.toggle("theme-dark", isDark);
   const btn = document.getElementById("theme-toggle");
   if (btn) {
-    btn.textContent = isDark ? "☀" : "☾";
+    btn.innerHTML = isDark ? ICON_SUN : ICON_MOON;
     btn.onclick = () => {
       const darkNow = document.body.classList.toggle("theme-dark");
       localStorage.setItem("gphotos_theme", darkNow ? "dark" : "light");
-      btn.textContent = darkNow ? "☀" : "☾";
+      btn.innerHTML = darkNow ? ICON_SUN : ICON_MOON;
     };
   }
 })();
@@ -1106,6 +1113,10 @@ function renderLightboxCurrent() {
   document.getElementById("lb-counter").textContent = `${lbIndex + 1} / ${lbGroupItems.length}`;
   document.getElementById("lb-prev").disabled = lbIndex <= 0;
   document.getElementById("lb-next").disabled = lbIndex >= lbGroupItems.length - 1;
+  const stPrev = document.getElementById("lb-stage-prev");
+  const stNext = document.getElementById("lb-stage-next");
+  if (stPrev) stPrev.disabled = lbIndex <= 0;
+  if (stNext) stNext.disabled = lbIndex >= lbGroupItems.length - 1;
   document.getElementById("lb-link").href = it.google_photos_url || "#";
 
   const actBox = document.getElementById("lb-quick-actions");
@@ -1161,6 +1172,8 @@ function renderLightboxCurrent() {
 
 document.getElementById("lb-prev").onclick = () => { if (lbIndex > 0) { lbIndex--; renderLightboxCurrent(); } };
 document.getElementById("lb-next").onclick = () => { if (lbIndex < lbGroupItems.length - 1) { lbIndex++; renderLightboxCurrent(); } };
+document.getElementById("lb-stage-prev").onclick = () => { if (lbIndex > 0) { lbIndex--; renderLightboxCurrent(); } };
+document.getElementById("lb-stage-next").onclick = () => { if (lbIndex < lbGroupItems.length - 1) { lbIndex++; renderLightboxCurrent(); } };
 document.getElementById("lb-close").onclick = () => document.getElementById("lightbox").classList.remove("open");
 document.getElementById("lightbox").onclick = (e) => { if (e.target.id === "lightbox") e.target.classList.remove("open"); };
 
@@ -1434,10 +1447,35 @@ if (SERVE_MODE) {
     jobsBtn.classList.toggle("active", isJobs);
     jobsBtn.setAttribute("aria-selected", String(isJobs));
     if (isJobs) {
+      if (hasUnsavedChanges) showToast(T.unsaved_switch_hint);
       refreshJobs();
       refreshOpsStats();
     }
   };
+
+  function applyRecommendedStep(totalPhotos, pendingCount, analyzedCount) {
+    let rec = "scan";
+    if (totalPhotos === 0) rec = "scan";
+    else if (pendingCount > 0) rec = "analyze";
+    else if (analyzedCount > 0 && ITEMS.length === 0) rec = "plan";
+    else if (ITEMS.some(it => isWritableType(it.action_type) && it.included)) rec = "execute";
+    else if (analyzedCount > 0) rec = "plan";
+
+    document.querySelectorAll(".step-card[data-step-action]").forEach((card) => {
+      const isRec = card.dataset.stepAction === rec;
+      card.classList.toggle("is-recommended", isRec);
+      const existing = card.querySelector(".rec-badge");
+      if (isRec && !existing) {
+        const badge = document.createElement("span");
+        badge.className = "rec-badge";
+        badge.textContent = T.recommended_badge;
+        const top = card.querySelector(".step-top");
+        if (top) top.appendChild(badge);
+      } else if (!isRec && existing) {
+        existing.remove();
+      }
+    });
+  }
 
   async function refreshOpsStats() {
     try {
@@ -1446,14 +1484,19 @@ if (SERVE_MODE) {
       if (!resp.ok || !data.ok) return;
       const st = data.stats || {};
       const by = st.photos_by_status || {};
-      document.getElementById("stat-val-total").textContent = Number(st.total_photos ?? 0).toLocaleString(UI_LANG);
+      const total = Number(st.total_photos ?? 0);
+      const pending = Number(by.pending ?? 0);
+      const analyzed = Number(by.analyzed ?? 0);
+      const organized = Number(by.organized ?? 0);
+      document.getElementById("stat-val-total").textContent = total.toLocaleString(UI_LANG);
       document.getElementById("stat-sub-albums").textContent = fmt(T.stat_albums_fmt, {
         active: st.eligible_owned_albums ?? 0,
         owned: st.owned_albums ?? 0
       });
-      document.getElementById("stat-val-pending").textContent = Number(by.pending ?? 0).toLocaleString(UI_LANG);
-      document.getElementById("stat-val-analyzed").textContent = Number(by.analyzed ?? 0).toLocaleString(UI_LANG);
-      document.getElementById("stat-val-organized").textContent = Number(by.organized ?? 0).toLocaleString(UI_LANG);
+      document.getElementById("stat-val-pending").textContent = pending.toLocaleString(UI_LANG);
+      document.getElementById("stat-val-analyzed").textContent = analyzed.toLocaleString(UI_LANG);
+      document.getElementById("stat-val-organized").textContent = organized.toLocaleString(UI_LANG);
+      applyRecommendedStep(total, pending, analyzed);
     } catch (_) {
       // ignore transient errors
     }
@@ -1472,6 +1515,8 @@ if (SERVE_MODE) {
     syncExecBtn(running);
     cancelBtn.style.display = running ? "inline-flex" : "none";
     liveDot.style.display = running ? "inline-block" : "none";
+    const progBar = document.getElementById("jobs-progress-bar");
+    if (progBar) progBar.style.display = running ? "block" : "none";
 
     document.querySelectorAll(".step-card[data-step-action]").forEach((card) => {
       card.classList.toggle("is-running", running && active.action === card.dataset.stepAction);
@@ -1486,8 +1531,15 @@ if (SERVE_MODE) {
       cancelled: T.jobs_cancelled
     };
     const actTitle = job ? ((T.action_labels && T.action_labels[job.action]) || job.action) : "";
+    let elapsedStr = "";
+    if (running && job && job.started_at) {
+      const secs = Math.max(0, Math.floor((Date.now() - Date.parse(job.started_at)) / 1000));
+      const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+      const ss = String(secs % 60).padStart(2, "0");
+      elapsedStr = ` · ${mm}:${ss}`;
+    }
     statusPill.className = "status-badge" + (job ? " " + st : "");
-    statusPill.textContent = job ? `${actTitle} · ${labels[st] || st}` : T.jobs_ready;
+    statusPill.textContent = job ? `${actTitle} · ${labels[st] || st}${elapsedStr}` : T.jobs_ready;
 
     logMeta.textContent = job ? `${actTitle}${job.exit_code !== null && job.exit_code !== undefined ? " · çıkış " + job.exit_code : ""}` : "";
     const lines = job && Array.isArray(job.logs) ? job.logs : [];
