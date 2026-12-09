@@ -32,6 +32,7 @@ from src.models import (
     AlbumEnrichmentBatchResponse,
     ContactSheetResponse,
     GridCellAnalysis,
+    TaxonomyBackfillResponse,
 )
 from src.safety import strip_date_tokens, validate_thematic_album_title
 
@@ -133,6 +134,19 @@ For each album row:
 1. Extract common visual themes (`visual_themes`).
 2. Write a brief 4-8 word visual summary for each sample (`sample_summaries`).
 3. Produce a concise, natural English `enriched_summary` describing what belongs in this album WITHOUT any dates or years."""
+
+_TAXONOMY_BACKFILL_INSTRUCTION = """Sen bir Google Fotoğraflar Taksonomi Sınıflandırıcısısın.
+Sana fotoğraf görsel özetleri, temaları, etiketleri ve konum bilgileri verilecek.
+Her `media_key` için görsele bakmadan metinden yalnızca şu 3 alanı doldur:
+- `primary_domain`: `travel | nature | campus_work | social_family | celebration | food_cafe | pet_wildlife | hobby_tech | architecture_art | home_daily | portrait_selfie | utility_noise | other`
+- `social_context`: `none | selfie | solo_portrait | couple | friends_group | family_gathering | ceremony_crowd | pet`
+- `activity_label`: Tarih/yıl/ay içermeyen 2-4 kelimelik somut etkinlik/konu."""
+
+_TAXONOMY_BACKFILL_INSTRUCTION_EN = """You are a Google Photos Taxonomy Classifier.
+Given each photo's visual summary, theme, tags, and location, populate ONLY these 3 fields per `media_key` without dates/years:
+- `primary_domain`: `travel | nature | campus_work | social_family | celebration | food_cafe | pet_wildlife | hobby_tech | architecture_art | home_daily | portrait_selfie | utility_noise | other`
+- `social_context`: `none | selfie | solo_portrait | couple | friends_group | family_gathering | ceremony_crowd | pet`
+- `activity_label`: 2-4 word concrete activity or subject without any dates."""
 
 
 class MissingApiKeyError(RuntimeError):
@@ -346,9 +360,7 @@ def _is_retryable_api_error(exc: BaseException) -> bool:
         "invalid argument",
         "not_found",
     )
-    if any(m in msg for m in non_retryable_markers):
-        return False
-    return True
+    return not any(m in msg for m in non_retryable_markers)
 
 
 def extract_retry_delay_seconds(exc: BaseException) -> float | None:
@@ -454,7 +466,7 @@ class GeminiVisionService:
         contents: list[Any],
         system_instruction: str,
         response_schema: type[Any],
-        resolution_level: str,
+        resolution_level: str | None = "LOW",
     ) -> Any:
         @retry(
             retry=retry_if_exception(_is_retryable_api_error),
@@ -464,13 +476,15 @@ class GeminiVisionService:
         )
         def _invoke(use_schema_config: bool) -> Any:
             if use_schema_config:
-                cfg = types.GenerateContentConfig(
-                    temperature=0.0,
-                    system_instruction=system_instruction,
-                    response_mime_type="application/json",
-                    response_schema=response_schema,
-                    media_resolution=_media_resolution_enum(resolution_level),
-                )
+                cfg_kwargs: dict[str, Any] = {
+                    "temperature": 0.0,
+                    "system_instruction": system_instruction,
+                    "response_mime_type": "application/json",
+                    "response_schema": response_schema,
+                }
+                if resolution_level:
+                    cfg_kwargs["media_resolution"] = _media_resolution_enum(resolution_level)
+                cfg = types.GenerateContentConfig(**cfg_kwargs)
                 req_contents = contents
             else:
                 schema_hint = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
@@ -638,6 +652,41 @@ class GeminiVisionService:
             raise RuntimeError("Gemini returned empty grid_evaluations for single photo")
         return parsed.grid_evaluations[0]
 
+    def backfill_taxonomy_batch(
+        self,
+        briefs: list[dict[str, Any]],
+    ) -> TaxonomyBackfillResponse:
+        """Backfill structured taxonomy fields from existing text metadata using text_model."""
+        is_en = (self.config.vision.language or "tr").strip().lower() == "en"
+        sys_inst = _TAXONOMY_BACKFILL_INSTRUCTION_EN if is_en else _TAXONOMY_BACKFILL_INSTRUCTION
+        prompt = (
+            f"Classify each photo entry below and return `items` mapped by `media_key`:\n"
+            f"{json.dumps(briefs, ensure_ascii=False, indent=2)}"
+            if is_en
+            else f"Aşağıdaki her fotoğraf kaydı için `media_key` ile eşleşen `items` listesini döndür:\n"
+            f"{json.dumps(briefs, ensure_ascii=False, indent=2)}"
+        )
+        text_primary = (self.config.vision.text_model or "").strip() or self.config.vision.model
+        text_fallback = self.config.vision.model
+        try:
+            return self._invoke_model_structured(
+                model_name=text_primary,
+                contents=[prompt],
+                system_instruction=sys_inst,
+                response_schema=TaxonomyBackfillResponse,
+                resolution_level=None,
+            )
+        except Exception as exc:
+            if text_fallback and text_fallback != text_primary and _is_quota_or_rate_error(exc):
+                return self._invoke_model_structured(
+                    model_name=text_fallback,
+                    contents=[prompt],
+                    system_instruction=sys_inst,
+                    response_schema=TaxonomyBackfillResponse,
+                    resolution_level=None,
+                )
+            raise
+
 
 def _analysis_to_record(
     media_key: str,
@@ -769,12 +818,14 @@ def run_analyze(
     batch_size: int | None = None,
     mode: str | None = None,
     skip_in_albums: bool | None = None,
+    skip_videos: bool | None = None,
     enrich_albums: bool | None = None,
     genai_client: Any | None = None,
 ) -> dict[str, int]:
     """Run Phase 2 Gemini Vision analysis over pending representative photos."""
     config.ensure_directories()
     effective_skip_in_albums = config.vision.skip_in_albums if skip_in_albums is None else skip_in_albums
+    effective_skip_videos = config.vision.skip_videos if skip_videos is None else skip_videos
     effective_enrich = config.vision.enrich_existing_albums if enrich_albums is None else enrich_albums
     effective_mode = (mode or config.vision.mode).strip().lower()
     if effective_mode not in {"contact_sheet", "multi_image"}:
@@ -813,7 +864,8 @@ def run_analyze(
 
         # Step 1: Propagate any followers whose burst rep was already analyzed in an earlier run
         stats_summary["burst_inherited"] += db.propagate_burst_analyses(
-            skip_in_albums=effective_skip_in_albums
+            skip_in_albums=effective_skip_in_albums,
+            skip_videos=effective_skip_videos,
         )
 
         # Step 2: Enrich existing owned album descriptions via sample thumbnails
@@ -829,6 +881,7 @@ def run_analyze(
         # Step 3: Load pending representative photos
         pending_rows = db.get_pending_photos_for_analysis(
             skip_in_albums=effective_skip_in_albums,
+            skip_videos=effective_skip_videos,
             only_representatives=True,
             limit=limit,
         )
@@ -1014,7 +1067,8 @@ def run_analyze(
 
         # Step 6: Propagate newly analyzed burst representatives to followers
         inherited_after = db.propagate_burst_analyses(
-            skip_in_albums=effective_skip_in_albums
+            skip_in_albums=effective_skip_in_albums,
+            skip_videos=effective_skip_videos,
         )
         stats_summary["burst_inherited"] += inherited_after
 
@@ -1032,3 +1086,85 @@ def run_analyze(
     table.add_row("Toplam Gürültü / Yardımcı Öğe", str(stats_summary["noise_detected"]))
     console.print(table)
     return stats_summary
+
+
+def run_backfill_taxonomy(
+    config: AppConfig,
+    *,
+    limit: int | None = None,
+    batch_size: int = 40,
+    invalidate_embeddings: bool = True,
+    skip_videos: bool | None = None,
+    genai_client: Any | None = None,
+) -> dict[str, int]:
+    """Backfill primary_domain, social_context, and activity_label from text using text_model (0 Vision quota)."""
+    config.ensure_directories()
+    effective_skip_videos = config.vision.skip_videos if skip_videos is None else skip_videos
+    eff_batch = max(1, min(60, int(batch_size)))
+    db_path = config.resolve_path(config.paths.db_path)
+
+    with Database(db_path) as db:
+        rows = db.get_analyses_needing_taxonomy_backfill(
+            limit=limit,
+            skip_videos=effective_skip_videos,
+        )
+        if not rows:
+            console.print("[green]Taksonomi backfill gerektiren kayıt bulunamadı.[/green]")
+            return {"candidates": 0, "updated": 0}
+
+        service = GeminiVisionService(config, genai_client=genai_client)
+        updated_total = 0
+
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            console=console,
+        ) as progress:
+            task_id = progress.add_task("Taksonomi backfill (text_model)...", total=len(rows))
+            for idx in range(0, len(rows), eff_batch):
+                chunk = rows[idx : idx + eff_batch]
+                briefs: list[dict[str, Any]] = []
+                for r in chunk:
+                    try:
+                        tags = json.loads(r["tags_json"] or "[]")
+                    except Exception:
+                        tags = []
+                    briefs.append(
+                        {
+                            "media_key": str(r["media_key"]),
+                            "visual_summary": strip_date_tokens(str(r["visual_summary"] or "")),
+                            "theme": strip_date_tokens(str(r["theme"] or "")),
+                            "tags": [strip_date_tokens(str(t)) for t in tags if strip_date_tokens(str(t))][:6],
+                            "suggested_album": strip_date_tokens(str(r["suggested_album"] or "")),
+                            "location": strip_date_tokens(str(r["geo_city"] or r["location_name"] or "")),
+                        }
+                    )
+                resp = service.backfill_taxonomy_batch(briefs)
+                valid_keys = {str(r["media_key"]) for r in chunk}
+                records: list[dict[str, str]] = []
+                for item in resp.items:
+                    if item.media_key not in valid_keys:
+                        continue
+                    records.append(
+                        {
+                            "media_key": item.media_key,
+                            "primary_domain": str(item.primary_domain or "other"),
+                            "social_context": str(item.social_context or "none"),
+                            "activity_label": strip_date_tokens(item.activity_label or "").strip(),
+                        }
+                    )
+                updated_total += db.update_taxonomy_backfill_batch(
+                    records,
+                    invalidate_embeddings=invalidate_embeddings,
+                )
+                progress.advance(task_id, advance=len(chunk))
+
+    table = Table(title="Taksonomi Backfill Özeti")
+    table.add_column("Metrik", style="cyan")
+    table.add_column("Değer", style="bold green", justify="right")
+    table.add_row("İncelenen Eski Analiz", str(len(rows)))
+    table.add_row("Güncellenen Kayıt", str(updated_total))
+    console.print(table)
+    return {"candidates": len(rows), "updated": updated_total}

@@ -23,6 +23,7 @@ class ScanConfig(BaseModel):
     library_source: Literal["library", "archive", "both"] = "library"
     page_size: int = Field(default=500, ge=10, le=1000)
     skip_in_albums: bool = True
+    skip_videos: bool = True
     album_sample_count: int = Field(default=5, ge=1, le=20)
     burst_hamming_threshold: int = Field(default=5, ge=0, le=64)
     burst_max_gap_seconds: int = Field(default=180, ge=0, le=86400)
@@ -62,8 +63,11 @@ class VisionConfig(BaseModel):
     model: str = "gemini-3.5-flash-lite"
     fallback_model: str | None = "gemma-4-31b-it"
     text_model: str | None = "gemma-4-31b-it"
+    embedding_provider: Literal["gemini", "ollama", "local_tfidf"] = "gemini"
     embedding_model: str = "gemini-embedding-001"
     embedding_output_dim: int | None = Field(default=None, ge=128, le=3072)
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_embedding_model: str = "bge-m3"
     mode: Literal["contact_sheet", "multi_image"] = "contact_sheet"
     grid_rows: int = Field(default=3, ge=1, le=6)
     grid_cols: int = Field(default=3, ge=1, le=6)
@@ -71,6 +75,7 @@ class VisionConfig(BaseModel):
     single_image_resolution: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
     low_confidence_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
     skip_in_albums: bool = True
+    skip_videos: bool = True
     enable_filename_prefilter: bool = True
     enable_screen_aspect_prefilter: bool = True
     screen_aspect_ui_flatness_threshold: float = Field(default=0.22, ge=0.05, le=0.95)

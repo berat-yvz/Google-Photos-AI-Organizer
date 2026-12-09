@@ -10,9 +10,10 @@ import re
 import shutil
 import subprocess
 import time
-from contextlib import asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
 from patchright.async_api import BrowserContext, Page, async_playwright
 from rich.console import Console
@@ -311,14 +312,14 @@ async def open_browser_session(
                 try:
                     browser = await pw.chromium.connect_over_cdp(target_cdp)
                     attached_cdp = True
-                except Exception:
+                except Exception as exc:
                     if not launch_cdp_chrome:
                         raise
                     chrome_exe = _find_chrome_executable()
                     if not chrome_exe:
                         raise RuntimeError(
                             "Google Chrome kurulumu bulunamadı; --cdp olmadan normal modda deneyin."
-                        )
+                        ) from exc
                     port = target_cdp.rsplit(":", 1)[-1].split("/")[0]
                     spawned_proc = subprocess.Popen(
                         [
@@ -340,7 +341,7 @@ async def open_browser_session(
                         except Exception:
                             continue
                     if not attached_cdp or browser is None:
-                        raise RuntimeError(f"CDP Chrome bağlantısı kurulamadı: {target_cdp}")
+                        raise RuntimeError(f"CDP Chrome bağlantısı kurulamadı: {target_cdp}") from exc
 
                 if not browser.contexts:
                     raise RuntimeError("CDP tarayıcısında açık oturum (context) bulunamadı.")
@@ -424,10 +425,8 @@ async def run_init_login(
             await page.goto(PHOTOS_HOME_URL, wait_until="domcontentloaded")
             await asyncio.sleep(2.0)
 
-        try:
+        with suppress(Exception):
             await page.wait_for_selector('script[data-id="_gd"]', state="attached", timeout=10_000)
-        except Exception:
-            pass
 
         gdata = await rpc.extract_wiz_global_data(force_refresh=True)
         console.print(
@@ -656,6 +655,7 @@ async def run_scan(
     *,
     limit: int = 200,
     skip_in_albums: bool | None = None,
+    skip_videos: bool | None = None,
     sync_albums: bool = True,
     resume: bool = False,
     reset_cursor: bool = False,
@@ -665,6 +665,7 @@ async def run_scan(
     """Index existing albums + scan up to `limit` target photos and cache resized thumbnails + dHash."""
     config.ensure_directories()
     effective_skip_in_albums = config.scan.skip_in_albums if skip_in_albums is None else skip_in_albums
+    effective_skip_videos = config.scan.skip_videos if skip_videos is None else skip_videos
     thumbs_dir = config.resolve_path(config.paths.thumbnails_dir)
     cursor_key = f"library_scan_cursor:{config.scan.library_source}"
 
@@ -709,6 +710,7 @@ async def run_scan(
 
             queued_items: list[RpcLibraryItem] = []
             skipped_in_album_items: list[RpcLibraryItem] = []
+            skipped_video_items: list[RpcLibraryItem] = []
             inspected_count = 0
             skipped_non_owned = 0
             skipped_already_processed = 0
@@ -749,6 +751,9 @@ async def run_scan(
                     if in_album and effective_skip_in_albums:
                         skipped_in_album_items.append(item)
                         continue
+                    if effective_skip_videos and item.video_duration is not None:
+                        skipped_video_items.append(item)
+                        continue
 
                     queued_items.append(item)
                     if len(queued_items) >= limit:
@@ -777,6 +782,18 @@ async def run_scan(
                     skipped_in_album_items,
                     albumed_dedup_keys=albumed_dedup_keys,
                     status_override_map=override_map,
+                )
+
+            if skipped_video_items:
+                vid_override_map = {
+                    item.media_key: "skipped_video"
+                    for item in skipped_video_items
+                    if item.media_key not in protected_keys
+                }
+                db.upsert_photos_batch(
+                    skipped_video_items,
+                    albumed_dedup_keys=albumed_dedup_keys,
+                    status_override_map=vid_override_map,
                 )
 
             if queued_items:
@@ -896,6 +913,7 @@ async def run_scan(
                     max_clusters=config.scan.people_sync_max_clusters,
                     max_pages=config.scan.people_sync_max_pages,
                 )
+            db.backfill_photo_metadata()
             db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
     burst_dups = sum(1 for _, is_rep in burst_assignments.values() if not is_rep)
@@ -906,6 +924,7 @@ async def run_scan(
         "album_samples_cached": samples_cached,
         "inspected": inspected_count,
         "skipped_in_album": len(skipped_in_album_items),
+        "skipped_video": len(skipped_video_items),
         "skipped_non_owned": skipped_non_owned,
         "skipped_already_processed": skipped_already_processed,
         "queued": len(queued_items),
@@ -928,6 +947,7 @@ async def run_scan(
     table.add_row("İncelenen Kütüphane Öğesi", str(summary["inspected"]))
     table.add_row("Önceden İşlenmiş (Atlanan)", str(summary["skipped_already_processed"]))
     table.add_row("Albümde Olduğu İçin Atlanan", str(summary["skipped_in_album"]))
+    table.add_row("Video Olduğu İçin Atlanan", str(summary["skipped_video"]))
     table.add_row("Başkasına Ait (Atlanan)", str(summary["skipped_non_owned"]))
     table.add_row("Analiz Kuyruğuna Alınan (pending)", str(summary["queued"]))
     table.add_row(

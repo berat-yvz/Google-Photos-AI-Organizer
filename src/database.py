@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
 import json
 import math
 import sqlite3
+from bisect import bisect_left
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from src.geo_intelligence import (
     OfflineGeoResolver,
@@ -26,7 +27,7 @@ from src.models import (
 )
 from src.safety import is_existing_album_eligible, is_noise_album_title
 
-_PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized", "skipped")
+_PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized", "skipped", "skipped_video")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS albums (
@@ -40,6 +41,8 @@ CREATE TABLE IF NOT EXISTS albums (
     source TEXT NOT NULL DEFAULT 'existing',
     description_enriched TEXT,
     centroid_blob BLOB,
+    embedding_model TEXT,
+    embedding_dim INTEGER,
     start_ts_ms INTEGER,
     end_ts_ms INTEGER,
     modified_ts_ms INTEGER,
@@ -87,6 +90,7 @@ CREATE TABLE IF NOT EXISTS photos (
     res_width INTEGER,
     res_height INTEGER,
     is_video INTEGER NOT NULL DEFAULT 0,
+    video_duration_ms INTEGER,
     is_favorite INTEGER NOT NULL DEFAULT 0,
     is_live_photo INTEGER NOT NULL DEFAULT 0,
     source_hint TEXT,
@@ -119,6 +123,8 @@ CREATE TABLE IF NOT EXISTS vision_analyses (
     noise_type TEXT NOT NULL DEFAULT 'none',
     confidence REAL NOT NULL,
     embedding_blob BLOB,
+    embedding_model TEXT,
+    embedding_dim INTEGER,
     model_used TEXT,
     analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -194,6 +200,10 @@ class Database:
             self.conn.execute("ALTER TABLE albums ADD COLUMN end_ts_ms INTEGER")
         if "modified_ts_ms" not in album_cols:
             self.conn.execute("ALTER TABLE albums ADD COLUMN modified_ts_ms INTEGER")
+        if "embedding_model" not in album_cols:
+            self.conn.execute("ALTER TABLE albums ADD COLUMN embedding_model TEXT")
+        if "embedding_dim" not in album_cols:
+            self.conn.execute("ALTER TABLE albums ADD COLUMN embedding_dim INTEGER")
 
         album_photo_cols = {
             row["name"]
@@ -240,6 +250,8 @@ class Database:
             self.conn.execute("ALTER TABLE photos ADD COLUMN sharpness_score REAL")
         if "server_noise_hint" not in photo_cols:
             self.conn.execute("ALTER TABLE photos ADD COLUMN server_noise_hint TEXT")
+        if "video_duration_ms" not in photo_cols:
+            self.conn.execute("ALTER TABLE photos ADD COLUMN video_duration_ms INTEGER")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at_ms);"
         )
@@ -291,6 +303,10 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE vision_analyses ADD COLUMN activity_label TEXT NOT NULL DEFAULT ''"
             )
+        if "embedding_model" not in vision_cols:
+            self.conn.execute("ALTER TABLE vision_analyses ADD COLUMN embedding_model TEXT")
+        if "embedding_dim" not in vision_cols:
+            self.conn.execute("ALTER TABLE vision_analyses ADD COLUMN embedding_dim INTEGER")
 
     def close(self) -> None:
         self.conn.close()
@@ -646,6 +662,7 @@ class Database:
                     item.res_width,
                     item.res_height,
                     1 if item.video_duration is not None else 0,
+                    item.video_duration,
                     1 if item.is_favorite else 0,
                     1 if item.is_live_photo else 0,
                     1 if item.is_archived else 0,
@@ -663,11 +680,11 @@ class Database:
                 INSERT INTO photos (
                     media_key, dedup_key, url, thumbnail_url, description,
                     location_name, taken_at_ms, timezone_offset_ms, uploaded_at_ms,
-                    geo_lat, geo_lon, res_width, res_height, is_video,
+                    geo_lat, geo_lon, res_width, res_height, is_video, video_duration_ms,
                     is_favorite, is_live_photo,
                     is_archived, is_owned, in_existing_album, status, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(media_key) DO UPDATE SET
                     dedup_key = excluded.dedup_key,
                     thumbnail_url = excluded.thumbnail_url,
@@ -681,6 +698,7 @@ class Database:
                     res_width = COALESCE(excluded.res_width, photos.res_width),
                     res_height = COALESCE(excluded.res_height, photos.res_height),
                     is_video = excluded.is_video,
+                    video_duration_ms = COALESCE(excluded.video_duration_ms, photos.video_duration_ms),
                     is_favorite = excluded.is_favorite,
                     is_live_photo = excluded.is_live_photo,
                     is_archived = excluded.is_archived,
@@ -730,6 +748,7 @@ class Database:
                     info.file_name,
                     info.description_full,
                     info.timestamp,
+                    fn_ts,
                     info.timezone_offset,
                     info.creation_timestamp,
                     fn_ts,
@@ -743,7 +762,7 @@ class Database:
                 UPDATE photos
                 SET file_name = COALESCE(?, file_name),
                     description = COALESCE(NULLIF(?, ''), description),
-                    taken_at_ms = COALESCE(taken_at_ms, ?),
+                    taken_at_ms = COALESCE(taken_at_ms, ?, ?),
                     timezone_offset_ms = COALESCE(timezone_offset_ms, ?),
                     uploaded_at_ms = COALESCE(uploaded_at_ms, ?),
                     filename_parsed_ts_ms = COALESCE(?, filename_parsed_ts_ms),
@@ -754,6 +773,74 @@ class Database:
                 rows,
             )
         return len(rows)
+
+    def backfill_photo_metadata(self) -> dict[str, int]:
+        """Backfill filename_parsed_ts_ms, missing taken_at_ms, and source_hint locally offline."""
+        cur = self.conn.execute(
+            """
+            SELECT media_key, file_name, taken_at_ms, filename_parsed_ts_ms,
+                   source_hint, is_live_photo, server_noise_hint
+            FROM photos
+            WHERE (file_name IS NOT NULL AND file_name != '' AND (filename_parsed_ts_ms IS NULL OR taken_at_ms IS NULL OR source_hint IS NULL))
+               OR (source_hint IS NULL AND (is_live_photo = 1 OR server_noise_hint IS NOT NULL))
+            """
+        )
+        rows = cur.fetchall()
+        updates: list[tuple[int | None, int | None, str | None, str]] = []
+        fn_ts_filled = 0
+        taken_at_recovered = 0
+        src_hint_filled = 0
+
+        for r in rows:
+            fname = r["file_name"]
+            old_fn_ts = r["filename_parsed_ts_ms"]
+            parsed_fn_ts = old_fn_ts if old_fn_ts is not None else parse_date_from_filename(fname)
+            if old_fn_ts is None and parsed_fn_ts is not None:
+                fn_ts_filled += 1
+
+            old_taken = r["taken_at_ms"]
+            new_taken = old_taken if old_taken is not None else parsed_fn_ts
+            if old_taken is None and new_taken is not None:
+                taken_at_recovered += 1
+
+            old_src = r["source_hint"]
+            new_src = old_src
+            if not old_src:
+                cand_src = classify_media_source(
+                    fname,
+                    is_live_photo=bool(r["is_live_photo"]),
+                    server_noise_hint=r["server_noise_hint"],
+                )
+                if cand_src:
+                    new_src = cand_src
+                    src_hint_filled += 1
+
+            if (
+                parsed_fn_ts != old_fn_ts
+                or new_taken != old_taken
+                or new_src != old_src
+            ):
+                updates.append((parsed_fn_ts, new_taken, new_src, str(r["media_key"])))
+
+        if updates:
+            with self.conn:
+                self.conn.executemany(
+                    """
+                    UPDATE photos
+                    SET filename_parsed_ts_ms = COALESCE(filename_parsed_ts_ms, ?),
+                        taken_at_ms = COALESCE(taken_at_ms, ?),
+                        source_hint = COALESCE(source_hint, ?),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE media_key = ?
+                    """,
+                    updates,
+                )
+        return {
+            "inspected": len(rows),
+            "filename_ts_filled": fn_ts_filled,
+            "taken_at_recovered": taken_at_recovered,
+            "source_hint_filled": src_hint_filled,
+        }
 
     def update_photo_thumb_and_hash(
         self,
@@ -955,12 +1042,15 @@ class Database:
         self,
         *,
         skip_in_albums: bool = True,
+        skip_videos: bool = True,
         only_representatives: bool = True,
         limit: int | None = None,
     ) -> list[sqlite3.Row]:
         clauses = ["status = 'pending'", "thumb_path IS NOT NULL", "thumb_path != ''"]
         if skip_in_albums:
             clauses.append("in_existing_album = 0")
+        if skip_videos:
+            clauses.append("is_video = 0")
         if only_representatives:
             clauses.append("is_burst_rep = 1")
         where_sql = " AND ".join(clauses)
@@ -970,7 +1060,7 @@ class Database:
             SELECT media_key, dedup_key, thumb_path, file_name, description, location_name,
                    taken_at_ms, timezone_offset_ms, res_width, res_height, geo_lat,
                    geo_city, geo_country_code, geo_country_name, distance_from_home_km, mobility_state,
-                   server_noise_hint, is_video, is_favorite, is_live_photo,
+                   server_noise_hint, is_video, video_duration_ms, is_favorite, is_live_photo,
                    source_hint, sharpness_score, burst_group_id, is_burst_rep, in_existing_album
             FROM photos
             WHERE {where_sql}
@@ -1344,6 +1434,8 @@ class Database:
                     noise_type = excluded.noise_type,
                     confidence = excluded.confidence,
                     embedding_blob = NULL,
+                    embedding_model = NULL,
+                    embedding_dim = NULL,
                     model_used = excluded.model_used,
                     analyzed_at = CURRENT_TIMESTAMP
                 """,
@@ -1361,9 +1453,15 @@ class Database:
             )
         return len(records)
 
-    def propagate_burst_analyses(self, *, skip_in_albums: bool = True) -> int:
+    def propagate_burst_analyses(
+        self,
+        *,
+        skip_in_albums: bool = True,
+        skip_videos: bool = True,
+    ) -> int:
         """Copy analysis from analyzed burst representatives to pending burst followers."""
         album_filter = "AND p.in_existing_album = 0" if skip_in_albums else ""
+        video_filter = "AND p.is_video = 0" if skip_videos else ""
         cur = self.conn.execute(
             f"""
             SELECT p.media_key AS follower_key,
@@ -1379,6 +1477,8 @@ class Database:
                    va.noise_type,
                    va.confidence,
                    va.embedding_blob,
+                   va.embedding_model,
+                   va.embedding_dim,
                    va.model_used
             FROM photos p
             JOIN photos rep
@@ -1390,6 +1490,7 @@ class Database:
               AND p.is_burst_rep = 0
               AND p.burst_group_id IS NOT NULL
               {album_filter}
+              {video_filter}
             """
         )
         rows = cur.fetchall()
@@ -1410,6 +1511,8 @@ class Database:
                 r["noise_type"],
                 r["confidence"],
                 r["embedding_blob"],
+                r["embedding_model"],
+                r["embedding_dim"],
                 f"burst_inherit:{r['model_used']}",
             )
             for r in rows
@@ -1421,10 +1524,11 @@ class Database:
                 INSERT OR REPLACE INTO vision_analyses (
                     media_key, visual_summary, primary_domain, social_context, activity_label,
                     theme, tags_json, suggested_album,
-                    matched_existing_album, is_noise, noise_type, confidence, embedding_blob, model_used,
+                    matched_existing_album, is_noise, noise_type, confidence,
+                    embedding_blob, embedding_model, embedding_dim, model_used,
                     analyzed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
                 insert_rows,
             )
@@ -1697,9 +1801,11 @@ class Database:
         self,
         *,
         skip_in_albums: bool = True,
+        skip_videos: bool = True,
     ) -> list[sqlite3.Row]:
         """Return analyzed/planned photos joined with vision_analyses for Phase 3 clustering."""
         album_filter = "AND p.in_existing_album = 0" if skip_in_albums else ""
+        video_filter = "AND p.is_video = 0" if skip_videos else ""
         cur = self.conn.execute(
             f"""
             SELECT p.media_key,
@@ -1726,11 +1832,14 @@ class Database:
                    va.is_noise,
                    va.noise_type,
                    va.confidence,
-                   va.embedding_blob
+                   va.embedding_blob,
+                   va.embedding_model,
+                   va.embedding_dim
             FROM photos p
             JOIN vision_analyses va ON va.media_key = p.media_key
             WHERE p.status IN ('analyzed', 'planned')
               {album_filter}
+              {video_filter}
             ORDER BY p.discovered_at ASC, p.media_key ASC
             """
         )
@@ -1752,7 +1861,8 @@ class Database:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         cur = self.conn.execute(
             f"""
-            SELECT album_media_key, title, item_count, is_shared, description_enriched, centroid_blob
+            SELECT album_media_key, title, item_count, is_shared,
+                   description_enriched, centroid_blob, embedding_model, embedding_dim
             FROM albums
             {where_sql}
             ORDER BY item_count DESC, title ASC
@@ -1775,24 +1885,155 @@ class Database:
         )
         return cur.fetchall()
 
-    def update_photo_embeddings_batch(self, items: list[tuple[bytes, str]]) -> int:
-        """Persist serialized float32 embeddings into vision_analyses."""
+    def update_photo_embeddings_batch(
+        self,
+        items: list[tuple[bytes, str]],
+        *,
+        embedding_model: str | None = None,
+        embedding_dim: int | None = None,
+    ) -> int:
+        """Persist serialized float32 embeddings and provenance into vision_analyses."""
         if not items:
             return 0
+        rows = [
+            (
+                blob,
+                embedding_model,
+                embedding_dim if embedding_dim is not None else (len(blob) // 4),
+                mkey,
+            )
+            for blob, mkey in items
+        ]
         with self.conn:
             self.conn.executemany(
-                "UPDATE vision_analyses SET embedding_blob = ? WHERE media_key = ?",
-                items,
+                """
+                UPDATE vision_analyses
+                SET embedding_blob = ?,
+                    embedding_model = COALESCE(?, embedding_model),
+                    embedding_dim = ?
+                WHERE media_key = ?
+                """,
+                rows,
             )
         return len(items)
 
-    def update_album_centroid(self, album_media_key: str, centroid_blob: bytes) -> None:
-        """Persist serialized float32 multi-sample centroid into albums."""
+    def update_album_centroid(
+        self,
+        album_media_key: str,
+        centroid_blob: bytes,
+        *,
+        embedding_model: str | None = None,
+        embedding_dim: int | None = None,
+    ) -> None:
+        """Persist serialized float32 multi-sample centroid and provenance into albums."""
+        eff_dim = embedding_dim if embedding_dim is not None else (len(centroid_blob) // 4)
         with self.conn:
             self.conn.execute(
-                "UPDATE albums SET centroid_blob = ? WHERE album_media_key = ?",
-                (centroid_blob, album_media_key),
+                """
+                UPDATE albums
+                SET centroid_blob = ?,
+                    embedding_model = COALESCE(?, embedding_model),
+                    embedding_dim = ?
+                WHERE album_media_key = ?
+                """,
+                (centroid_blob, embedding_model, eff_dim, album_media_key),
             )
+
+    def get_analyses_needing_taxonomy_backfill(
+        self,
+        *,
+        limit: int | None = None,
+        skip_videos: bool = True,
+    ) -> list[sqlite3.Row]:
+        """Return non-noise vision_analyses rows still missing structured taxonomy fields."""
+        video_filter = "AND p.is_video = 0" if skip_videos else ""
+        limit_sql = f"LIMIT {int(limit)}" if limit is not None else ""
+        cur = self.conn.execute(
+            f"""
+            SELECT va.media_key,
+                   va.visual_summary,
+                   va.theme,
+                   va.tags_json,
+                   va.suggested_album,
+                   p.location_name,
+                   p.geo_city
+            FROM vision_analyses va
+            JOIN photos p ON p.media_key = va.media_key
+            WHERE va.is_noise = 0
+              AND va.primary_domain = 'other'
+              AND (va.activity_label IS NULL OR va.activity_label = '')
+              {video_filter}
+            ORDER BY va.analyzed_at ASC, va.media_key ASC
+            {limit_sql}
+            """
+        )
+        return cur.fetchall()
+
+    def update_taxonomy_backfill_batch(
+        self,
+        records: list[dict[str, str]],
+        *,
+        invalidate_embeddings: bool = True,
+    ) -> int:
+        """Update primary_domain, social_context, and activity_label from text backfill."""
+        if not records:
+            return 0
+        rows = [
+            (
+                r["primary_domain"],
+                r["social_context"],
+                r["activity_label"],
+                r["media_key"],
+            )
+            for r in records
+        ]
+        sql = (
+            """
+            UPDATE vision_analyses
+            SET primary_domain = ?,
+                social_context = ?,
+                activity_label = ?,
+                embedding_blob = NULL,
+                embedding_model = NULL,
+                embedding_dim = NULL
+            WHERE media_key = ?
+            """
+            if invalidate_embeddings
+            else """
+            UPDATE vision_analyses
+            SET primary_domain = ?,
+                social_context = ?,
+                activity_label = ?
+            WHERE media_key = ?
+            """
+        )
+        with self.conn:
+            self.conn.executemany(sql, rows)
+        return len(rows)
+
+    def get_cleanable_thumbnail_paths(self) -> list[tuple[str, str]]:
+        """Return (media_key, thumb_path) for completed/skipped items whose thumbnails can be pruned."""
+        cur = self.conn.execute(
+            """
+            SELECT media_key, thumb_path
+            FROM photos
+            WHERE status IN ('organized', 'skipped', 'skipped_video')
+              AND thumb_path IS NOT NULL
+              AND thumb_path != ''
+            """
+        )
+        return [(str(r["media_key"]), str(r["thumb_path"])) for r in cur.fetchall()]
+
+    def clear_thumb_paths_for_keys(self, media_keys: list[str]) -> int:
+        """Clear thumb_path in SQLite after cached thumbnails are pruned by cleanup."""
+        if not media_keys:
+            return 0
+        with self.conn:
+            self.conn.executemany(
+                "UPDATE photos SET thumb_path = NULL WHERE media_key = ?",
+                [(k,) for k in media_keys],
+            )
+        return len(media_keys)
 
     def replace_plan_actions(
         self,

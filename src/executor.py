@@ -7,7 +7,7 @@ import logging
 import random
 from collections import Counter
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +34,7 @@ _WRITABLE_ACTION_TYPES = frozenset({"add_to_existing", "create_and_add", "noise_
 
 def _configure_execution_file_logger(logs_dir: Path) -> logging.FileHandler:
     logs_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     log_path = logs_dir / f"execute_{ts}.log"
     handler = logging.FileHandler(log_path, encoding="utf-8")
     handler.setLevel(logging.INFO)

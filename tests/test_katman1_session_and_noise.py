@@ -6,19 +6,16 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 from PIL import Image, ImageDraw
 
-from src.cluster_planner import apply_session_smoothing, haversine_meters, pack_vector, run_plan
+from src.cluster_planner import apply_session_smoothing, haversine_meters, run_plan
 from src.config import AppConfig
 from src.contact_sheet import compute_laplacian_sharpness
 from src.database import Database
 from src.models import (
-    AlbumEnrichmentBatchResponse,
     ContactSheetResponse,
     GridCellAnalysis,
     PlanActionItem,
-    RpcAlbum,
     RpcLibraryItem,
 )
 from src.vision_analyzer import run_analyze
@@ -146,6 +143,7 @@ def test_laplacian_blur_prefilter_in_run_analyze(tmp_path: Path) -> None:
     cfg.vision.enrich_existing_albums = False
     cfg.vision.enable_blur_prefilter = True
     cfg.vision.blur_laplacian_threshold = 28.0
+    cfg.vision.skip_videos = False
 
     # Sharp image with crisp high-contrast grid
     sharp_path = Path(cfg.paths.thumbnails_dir) / "sharp.jpg"

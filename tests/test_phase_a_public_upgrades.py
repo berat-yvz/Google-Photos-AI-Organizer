@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,8 +18,6 @@ from src.contact_sheet import compute_ui_flatness_ratio
 from src.database import Database
 from src.gphotos_rpc import parse_albums_page, parse_search_page
 from src.models import (
-    BorderlineJudgeResponse,
-    BorderlineMatchDecision,
     ContactSheetResponse,
     GridCellAnalysis,
     RpcAlbum,

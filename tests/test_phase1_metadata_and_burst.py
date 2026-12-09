@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
 from src.config import AppConfig
-from src.contact_sheet import assign_burst_groups, compute_dhash_hex
+from src.contact_sheet import assign_burst_groups
 from src.database import Database
 from src.gphotos_rpc import parse_album_entry, parse_album_items_page, parse_bulk_media_info
 from src.metadata_utils import (
@@ -185,7 +185,7 @@ def test_parse_album_items_and_bulk_media_info_extended_timestamps(tmp_path: Pat
 
 def test_metadata_utils_filename_date_and_source_classification():
     def _utc_ms(y: int, m: int, d: int, hh: int = 0, mm: int = 0, ss: int = 0) -> int:
-        return int(datetime(y, m, d, hh, mm, ss, tzinfo=timezone.utc).timestamp() * 1000)
+        return int(datetime(y, m, d, hh, mm, ss, tzinfo=UTC).timestamp() * 1000)
 
     assert parse_date_from_filename("IMG-20250514-WA0012.jpg") == _utc_ms(2025, 5, 14)
     assert parse_date_from_filename("PXL_20250514_143022123.jpg") == _utc_ms(2025, 5, 14, 14, 30, 22)

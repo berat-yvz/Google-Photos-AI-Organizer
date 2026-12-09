@@ -252,14 +252,19 @@ albums:
 | :--- | :--- | :--- |
 | `init-login` | Görünür Chrome penceresinde Google Fotoğraflar oturumunu açar ve `WIZ_global_data` tokenlarını doğrular. | `--cdp`, `--cdp-url`, `--config` |
 | `sync-albums` | Kütüphaneyi taramadan yalnızca mevcut albümleri delta kontrollü senkronize eder, başlık değişimlerini ve tematik uygunluğu günceller. | `--force-full`, `--config` |
-| `audit-albums` | Yerel DB'deki albümleri çevrimdışı denetler; dondurulmuş albümleri, gürültü hedeflerini ve örtüşen albüm gruplarını raporlar. | `--config` |
-| `scan` | Faz 1: Albümleri delta senkronize eder, kütüphaneyi tarar, `EzkLib` sunucu gürültü ipuçlarını çeker, `=w512-h512-no` thumbnail + konum tamamlama + zaman/kalite odaklı dHash burst + çevrimdışı konum zekâsı çalıştırır. | `--limit / -n` (vars. 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `audit-albums` | Yerel DB'deki albümleri çevrimdışı denetler; dondurulmuş albümleri, gürültü hedeflerini ve örtüşen albüm gruplarını raporlar (`--apply` ile yedekleyip yazar). | `--apply`, `--config` |
+| `scan` | Faz 1: Albümleri delta senkronize eder, kütüphaneyi tarar, `EzkLib` sunucu gürültü ipuçlarını çeker, videoları varsayılan olarak atlar (`skip_videos: true`), `=w512-h512-no` thumbnail + konum tamamlama + zaman/kalite odaklı dHash burst + çevrimdışı konum zekâsı çalıştırır. | `--limit / -n` (vars. 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--skip-album-sync`, `--force-full-album-sync` |
 | `geo-enrich` | Faz 1b: Çevrimdışı GeoNames + `cKDTree` ile ev/gezi (`home_base`, `domestic_trip`, `international_trip`) sınıflandırması ve eksik GPS'li gezi karelerine şehir parantezleme uygular. | `--no-download`, `--config` |
 | `sync-people` | Faz 1c: Google Fotoğraflar Kişiler/Evcil Hayvanlar küme ilişkilerini salt-okunur indeksler (anonim `PERSON_XX` / `PET_XX`). | `--max-clusters`, `--max-pages`, `--config` |
-| `analyze` | Faz 2: Yerel ön filtreler + albüm profilleme + kronolojik contact-sheet ve tekil doğrulamayla görselleri analiz eder. | `--limit / -n`, `--batch-size` (vars. 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
-| `plan` | Faz 3: ABTT+CSLS, Gemma 4 doğrulama, PhotoTOC olay segmentasyonu, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 albüm arketipi, cohesion guard ve oturum düzeltmesiyle `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--only-cached-embeddings`, `--output / -o` |
-| `preview` | Mevcut `plan.json` dosyasından çevrimdışı interaktif HTML önizlemeyi (`plan_preview.html`) üretir veya tarayıcıda açar. | `--plan`, `--output / -o`, `--open`, `--config` |
+| `analyze` | Faz 2: Yerel ön filtreler + albüm profilleme + kronolojik contact-sheet ve tekil doğrulamayla görselleri analiz eder. | `--limit / -n`, `--batch-size` (vars. 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--enrich-albums / --no-enrich-albums` |
+| `plan` | Faz 3: ABTT+CSLS, Gemma 4 doğrulama, PhotoTOC olay segmentasyonu, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 albüm arketipi, cohesion guard ve oturum düzeltmesiyle `plan.json` + `plan_preview.html` üretir (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--embedding-provider` (`gemini` / `ollama` / `local_tfidf`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--only-cached-embeddings`, `--output / -o` |
+| `preview` | Mevcut `plan.json` dosyasından interaktif HTML önizlemeyi (`plan_preview.html`) üretir veya `--serve` ile düzenlemeleri doğrudan diske ve DB'ye kaydeden yerel sunucuyu başlatır. | `--plan`, `--output / -o`, `--open`, `--serve`, `--port` (vars. 8765), `--config` |
 | `execute` | Faz 4: `plan.json` işlemlerini önizler veya `--execute` verildiğinde Google Fotoğraflar'da uygular. | `--plan`, `--execute`, `--limit-actions`, `--config` |
+| `run` | Uçtan uca güvenli dry-run orkestratörü: sırasıyla `scan -> analyze -> plan -> preview` çalıştırır (`execute` çağırmaz). | `--limit / -n`, `--resume / --no-resume`, `--cluster-algo`, `--embedding-provider`, `--auto-cached-fallback`, `--open`, `--config` |
+| `backfill-metadata` | Eski DB kayıtlarında dosya adından `taken_at_ms` ve `source_hint` alanlarını çevrimdışı kurtarır. | `--config` |
+| `backfill-taxonomy` | Eski `vision_analyses` kayıtlarının `primary_domain`, `social_context` ve `activity_label` alanlarını metin modeliyle doldurur (0 Vision kotası). | `--limit / -n`, `--batch-size`, `--config` |
+| `cleanup` | Geçici `contact_sheets/` görsellerini ve isteğe bağlı tamamlanmış/atlanmış thumbnail önbelleğini temizler (varsayılan: dry-run). | `--execute`, `--include-thumbs`, `--no-contact-sheets`, `--config` |
+| `doctor` | Yapılandırma, `.env`, Chrome profili, SQLite `PRAGMA quick_check` bütünlüğü ve bekleyen kuyruk sağlığını denetler. | `--config` |
 | `status` | Albüm indeksi, tarama imleci durumu, pipeline metrikleri ve son plan geçmişini özetler. | `--config` |
 
 ---
@@ -271,6 +276,8 @@ albums:
 | Ayar | Varsayılan | Ne İşe Yarar? |
 | :--- | :--- | :--- |
 | `vision.language` | `"tr"` | Üretilen albüm adları ve yardımcı albüm isimlerinin dili (`"tr"` veya `"en"`). |
+| `vision.skip_videos` / `scan.skip_videos` | `true` | Videoları albümlemeden ve token tüketiminden hariç tutar (`--no-skip-videos` ile geçersiz kılınabilir). |
+| `vision.embedding_provider` | `"gemini"` | Semantik vektör sağlayıcısı: `"gemini"`, yerel `"ollama"` (`bge-m3`) veya sıfır kotalı çevrimdışı `"local_tfidf"`. |
 | `vision.noise_policy` | `"separate_albums"` | Ekran görüntüsü/fiş/bulanık karelerin ayrı yardımcı albümlere alınıp alınmayacağı (`"separate_albums"` veya `"skip"`). |
 | `clustering.algorithm` | `"agglomerative"` | Yeni albüm kümeleme yöntemi (`"agglomerative"`, `"hdbscan"` veya `"finch"`). |
 | `clustering.min_album_size` | `35` | Genel yeni albüm açmak için gereken minimum fotoğraf sayısı (gezi/etkinlik arketipleri için `12`, kişi/evcil hayvan için `15`). |
@@ -283,7 +290,7 @@ albums:
 * **`browser`**:
   - `profile_dir`, `channel: "chrome"`, `headless: false`, `cdp_url`, `rpc_timeout_ms: 60000`, `thumbnail_concurrency: 8`, `thumbnail_size_param: "w512-h512-no"`.
 * **`scan`**:
-  - `library_source: "library"` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `burst_max_gap_seconds: 180`.
+  - `library_source: "library"` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `skip_videos: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `burst_max_gap_seconds: 180`.
   - `enable_server_noise_index: true`, `server_noise_max_pages: 6`.
   - `enable_temporal_geo_propagation: true`, `geo_propagation_max_gap_minutes: 60`, `geo_propagation_max_distance_meters: 2000.0`.
   - `enable_geo_intelligence: true`, `auto_download_geonames: true`, `home_base_radius_km: 50.0`, `day_trip_max_km: 120.0`, `trip_geo_bracket_max_hours: 12.0`, `home_base_coords: null`.
@@ -293,8 +300,8 @@ albums:
   - `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`.
   - `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
 * **`vision`**:
-  - `language: "tr"` (`"tr"` | `"en"`).
-  - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`.
+  - `language: "tr"` (`"tr"` | `"en"`), `skip_videos: true`.
+  - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_provider: "gemini"` (`"gemini"` | `"ollama"` | `"local_tfidf"`), `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`, `ollama_base_url: "http://127.0.0.1:11434"`, `ollama_embedding_model: "bge-m3"`.
   - `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`.
   - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`.
   - `enrich_existing_albums: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
@@ -345,7 +352,7 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 * **Free Tier RPM/RPD sınırına takılma:** Görsel analiz birincil modelde günlük 429 kotasına ulaşırsa otomatik `vision.fallback_model` (`gemma-4-31b-it`) devralır; embedding ve doğrulama çağrıları ise HTTP 429 `retryDelay` süresini otomatik bekler. İsterseniz [config.yaml](config.yaml) içinde `vision.request_delay_sec` değerini (ör. `2.0` veya `4.0`) artırabilirsiniz.
 * **`python main.py ...` çalıştırıldığında `ModuleNotFoundError: No module named 'typer'`:** Global Python yerine sanal ortamı aktive edin veya Windows'ta `.\gphotos.cmd` kısayolunu kullanın (`.\gphotos.cmd status`).
 * **Windows CMD'de `'#' is not recognized as an internal or external command` uyarısı:** Windows Komut İstemi (CMD), `#` ile başlayan satırları yorum olarak algılamaz. Komutları `#` açıklamaları olmadan yapıştırın.
-* **Plan önizlemede hedef albümü beğenmediniz veya inceleme karesi kaldı:** `.\gphotos.cmd preview --open` ile açılan arayüzden kartların hedef albümünü değiştirin, yeni albüm adını düzenleyin, istemediklerinizin işaretini kaldırıp **"Güncel plan.json İndir"** butonuna basın ve indirilen dosyayı `data/plan.json` üzerine kaydederek `.\gphotos.cmd execute --execute` çalıştırın.
+* **Plan önizlemede hedef albümü beğenmediniz veya inceleme karesi kaldı:** `.\gphotos.cmd preview --serve --open` ile yerel önizleme sunucusunu açın; kart seçim kutularıyla (`Shift+Tık` aralık seçimi dahil) toplu albüm taşıyıp **"Planı Doğrudan Kaydet"** butonuna basarak değişiklikleri doğrudan `data/plan.json` ve SQLite'a kaydedin, ardından `.\gphotos.cmd execute --execute` çalıştırın. Statik dosya modunda (`preview --open`) **"Güncel plan.json İndir"** butonunu kullanabilirsiniz.
 
 ---
 
@@ -407,10 +414,10 @@ Google-Photos-AI-Organizer/
 ├── main.py                      # Typer + Rich CLI giriş noktası
 ├── gphotos.cmd                  # Windows için .venv kısayol çalıştırıcısı
 ├── config.yaml                  # Model, dil, ön filtre, ABTT/CSLS, HDBSCAN ve oturum ayarları
-├── pyproject.toml               # Pytest yapılandırması (asyncio fixture loop scope)
+├── pyproject.toml               # Pytest + Ruff linter yapılandırması
 ├── LICENSE                      # MIT Lisansı
-├── .github/workflows/ci.yml     # Python 3.11 & 3.13 çevrimdışı GitHub Actions CI
-├── requirements.txt             # Bağımlılıklar (patchright, google-genai, scikit-learn, pillow, numpy, scipy)
+├── .github/workflows/ci.yml     # Python 3.11 & 3.13 çevrimdışı Ruff + Pytest CI
+├── requirements.txt             # Bağımlılıklar (patchright, google-genai, scikit-learn, ruff vb.)
 ├── .env.example                 # GEMINI_API_KEY şablonu (gerçek anahtar .env içinde tutulur)
 ├── .gitignore                   # .venv/, data/, .env ve geçici dosyaları hariç tutar
 ├── src/
@@ -424,13 +431,20 @@ Google-Photos-AI-Organizer/
 │   ├── metadata_utils.py        # Çok dilli başlık/tarih ve dosya adı yardımcıları
 │   ├── geo_intelligence.py      # Çevrimdışı GeoNames + cKDTree ev üssü / gezi çözümleyici
 │   ├── event_segmenter.py       # PhotoTOC olay/gezi segmentasyonu ve albüm arketip yardımcıları
-│   ├── auth_and_scraper.py      # Faz 1: Kalıcı Chrome/CDP oturumu, delta senkron, scan --resume
-│   ├── vision_analyzer.py       # Faz 2: Yerel ön filtreler, albüm profilleme, VLM + fallback yönlendirici
-│   ├── cluster_planner.py       # Faz 3: ABTT+CSLS, Gemma 4 doğrulama, HDBSCAN/Agglomerative/FINCH, cohesion guard
-│   ├── preview_report.py        # Faz 3b: Çevrimdışı interaktif HTML önizleme (plan_preview.html)
-│   ├── album_auditor.py         # Çevrimdışı albüm denetimi ve config.yaml birleştirme önerisi
+│   ├── embeddings.py            # ABTT (randomized_svd), CSLS ve Gemini/Ollama/local_tfidf sağlayıcıları
+│   ├── clustering.py            # Vektörize multi-view graf, FINCH, HDBSCAN (precomputed), cohesion guard ve smoothing
+│   ├── auth_and_scraper.py      # Faz 1: Kalıcı Chrome/CDP oturumu, delta senkron, video eleme ve scan --resume
+│   ├── vision_analyzer.py       # Faz 2: Yerel ön filtreler, albüm profilleme, VLM + fallback + backfill-taxonomy
+│   ├── cluster_planner.py       # Faz 3: Dry-run albüm eşleştirme, kümeleme, LLM hakem/isimlendirme ve plan üretici
+│   ├── preview_report.py        # Faz 3b: İnteraktif HTML önizleme üretici + loopback /api/save-plan sunucusu
+│   ├── templates/               # Modüler HTML/CSS/JS önizleme şablonları (tr/en I18N, Shift+Click toplu seçim)
+│   │   ├── preview.html
+│   │   ├── preview.css
+│   │   └── preview.js
+│   ├── album_auditor.py         # Çevrimdışı albüm denetimi ve config.yaml --apply birleştirici
+│   ├── maintenance.py           # Çevrimdışı doctor, cleanup ve backfill-metadata bakımı
 │   └── executor.py              # Faz 4: --execute kilitli, allowlist korumalı, checkpoint destekli yürütücü
-├── tests/                       # Çevrimdışı pytest test paketi (122 test, 21 dosya)
+├── tests/                       # Çevrimdışı pytest test paketi (128 test, 22 dosya)
 └── data/                        # Yerel çalışma verileri (.gitignore'da)
     ├── organizer.db             # SQLite WAL durum veritabanı
     ├── plan.json                # Faz 3'te üretilen dry-run aksiyon planı
@@ -447,10 +461,10 @@ Google-Photos-AI-Organizer/
 
 `data/organizer.db` veritabanı `PRAGMA journal_mode=WAL;` ile çalışır ve otomatik şema güncellemeleriyle yönetilen 6 tablo içerir:
 
-* **`albums`**: Kişisel ve paylaşılan albümler (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Başlık değiştiğinde `centroid_blob` sıfırlanır.
+* **`albums`**: Kişisel ve paylaşılan albümler (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `embedding_model`, `embedding_dim`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Başlık değiştiğinde `centroid_blob` sıfırlanır.
 * **`album_photos`**: Tüm albümlerdeki öğelerin `dedup_key` indeksi ve aktif tematik albümler için seçilen en fazla 5 örnek (`is_sample`, `sample_thumb_path`).
-* **`photos`**: Taranan kütüphane öğeleri (`media_key` ve `dedup_key` ayrı sütunlarda; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `geo_lat`, `geo_lon`, `res_width`, `res_height`, `in_existing_album`, `server_noise_hint`, `status`). Yeniden taramalarda `analyzed` / `planned` / `organized` durumları korunur.
-* **`vision_analyses`**: Faz 2 görsel analiz çıktıları (`visual_summary`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `model_used`).
+* **`photos`**: Taranan kütüphane öğeleri (`media_key` ve `dedup_key` ayrı sütunlarda; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `filename_parsed_ts_ms`, `video_duration_ms`, `geo_lat`, `geo_lon`, `res_width`, `res_height`, `in_existing_album`, `server_noise_hint`, `status`). Yeniden taramalarda `analyzed` / `planned` / `organized` durumları korunur; videolar `skipped_video` işaretlenir.
+* **`vision_analyses`**: Faz 2 görsel analiz çıktıları (`visual_summary`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `primary_domain`, `social_context`, `activity_label`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `embedding_model`, `embedding_dim`, `model_used`).
 * **`plan_actions`**: Faz 3'te üretilen ve Faz 4'te adım adım `completed` / `failed` olarak işaretlenen işlem ve geçmiş kayıtları (`plan_run_id`, `executed_at`).
 * **`scan_state`**: Son tarama/senkronizasyon zamanı ve kaldığı yerden devam eden `library_scan_cursor:<source>` imleci.
 
@@ -464,7 +478,7 @@ Google-Photos-AI-Organizer/
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **122 birim ve entegrasyon testi** (`pytest`) Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **128 birim ve entegrasyon testi** (`pytest`) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

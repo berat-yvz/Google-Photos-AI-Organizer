@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import time
 import uuid
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,20 +17,61 @@ from google.genai import types
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components
-from sklearn.cluster import HDBSCAN, AgglomerativeClustering
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
+from src.clustering import (
+    _cluster_unmatched_vectors as _cluster_unmatched_vectors,
+)
+from src.clustering import (
+    _has_trip_cannot_link_conflict as _has_trip_cannot_link_conflict,
+)
+from src.clustering import (
+    _split_clusters_on_cannot_link as _split_clusters_on_cannot_link,
+)
+from src.clustering import (
+    apply_cohesion_guard as apply_cohesion_guard,
+)
+from src.clustering import (
+    apply_session_smoothing as apply_session_smoothing,
+)
+from src.clustering import (
+    build_multiview_similarity_matrix as build_multiview_similarity_matrix,
+)
+from src.clustering import (
+    finch_cluster as finch_cluster,
+)
+from src.clustering import (
+    haversine_meters as haversine_meters,
+)
 from src.config import AppConfig
 from src.database import Database
+from src.embeddings import (
+    _l2_normalize_rows as _l2_normalize_rows,
+)
+from src.embeddings import (
+    apply_abtt as apply_abtt,
+)
+from src.embeddings import (
+    compute_csls as compute_csls,
+)
+from src.embeddings import (
+    embed_texts_ollama,
+    fit_transform_local_tfidf,
+    resolve_effective_embedding_spec,
+)
+from src.embeddings import (
+    normalize_vector as normalize_vector,
+)
+from src.embeddings import (
+    pack_vector as pack_vector,
+)
+from src.embeddings import (
+    unpack_vector as unpack_vector,
+)
 from src.event_segmenter import (
     infer_cluster_archetype,
     segment_photo_moments,
     segment_trip_episodes,
 )
-from src.geo_intelligence import haversine_km
-from src.metadata_utils import compute_people_jaccard
 from src.models import (
     BorderlineJudgeResponse,
     ClusterNamingResponse,
@@ -123,192 +163,6 @@ RULES:
 1. Return `approved: true` ONLY when the photo's primary subject or context strongly and directly aligns with the candidate album.
 2. Return `approved: false` for weak/incidental matches (e.g., similar background colors, generic grab-bag albums, or unrelated objects).
 3. Write a concise English `reason` for every pair."""
-
-
-def normalize_vector(vec: np.ndarray) -> np.ndarray:
-    """Return L2-normalized float32 vector."""
-    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
-    norm = float(np.linalg.norm(arr))
-    if norm <= 1e-12:
-        return arr
-    return (arr / norm).astype(np.float32)
-
-
-def pack_vector(vec: np.ndarray) -> bytes:
-    """Serialize float32 vector to raw bytes for SQLite BLOB storage."""
-    return np.asarray(vec, dtype=np.float32).tobytes()
-
-
-def unpack_vector(blob: bytes) -> np.ndarray:
-    """Deserialize float32 vector from SQLite BLOB."""
-    return np.frombuffer(blob, dtype=np.float32).copy()
-
-
-def _l2_normalize_rows(matrix: np.ndarray) -> np.ndarray:
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    return (matrix / np.maximum(norms, 1e-12)).astype(np.float32)
-
-
-def apply_abtt(
-    photo_matrix: np.ndarray,
-    album_matrix: np.ndarray | None = None,
-    *,
-    n_components: int = 1,
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Apply All-but-the-Top (mean-centering + top-PC removal) over stacked vectors."""
-    p_mat = np.asarray(photo_matrix, dtype=np.float32)
-    a_mat = np.asarray(album_matrix, dtype=np.float32) if album_matrix is not None else None
-
-    if p_mat.ndim != 2 or p_mat.shape[0] == 0:
-        return p_mat, a_mat
-
-    has_albums = a_mat is not None and a_mat.ndim == 2 and a_mat.shape[0] > 0
-    all_vecs = np.vstack([p_mat, a_mat]) if has_albums else p_mat
-
-    mu = all_vecs.mean(axis=0, keepdims=True)
-    p_centered = p_mat - mu
-    a_centered = (a_mat - mu) if has_albums and a_mat is not None else a_mat
-
-    if n_components > 0 and min(all_vecs.shape) > 1:
-        max_remove = min(int(n_components), min(all_vecs.shape) - 1)
-        if max_remove > 0:
-            _, _, vt = np.linalg.svd(all_vecs - mu, full_matrices=False)
-            u_top = vt[:max_remove]
-            p_centered = p_centered - (p_centered @ u_top.T) @ u_top
-            if has_albums and a_centered is not None:
-                a_centered = a_centered - (a_centered @ u_top.T) @ u_top
-
-    p_out = _l2_normalize_rows(p_centered)
-    a_out = _l2_normalize_rows(a_centered) if has_albums and a_centered is not None else a_centered
-    return p_out, a_out
-
-
-def compute_csls(
-    sim_matrix: np.ndarray,
-    *,
-    k_albums: int = 5,
-    k_photos: int = 10,
-) -> np.ndarray:
-    """Compute Cross-Domain Similarity Local Scaling: 2*cos(p, a) - r_A(p) - r_P(a)."""
-    sims = np.asarray(sim_matrix, dtype=np.float32)
-    if sims.ndim != 2 or sims.shape[0] == 0 or sims.shape[1] == 0:
-        return sims
-    ka = max(1, min(int(k_albums), sims.shape[1]))
-    kp = max(1, min(int(k_photos), sims.shape[0]))
-    r_a = np.sort(sims, axis=1)[:, -ka:].mean(axis=1, keepdims=True)
-    r_p = np.sort(sims, axis=0)[-kp:, :].mean(axis=0, keepdims=True)
-    return (2.0 * sims - r_a - r_p).astype(np.float32)
-
-
-def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Compute great-circle distance in meters between two WGS84 coordinates."""
-    radius = 6_371_000.0
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lon2 - lon1)
-    a = (
-        math.sin(d_phi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
-    )
-    return 2.0 * radius * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
-
-
-def apply_session_smoothing(
-    actions: list[PlanActionItem],
-    photo_rows_by_key: dict[str, Any],
-    *,
-    max_gap_minutes: int = 45,
-    max_distance_meters: float = 500.0,
-    min_session_size: int = 3,
-    majority_ratio: float = 0.70,
-    rejected_album_by_media: dict[str, set[str]] | None = None,
-) -> tuple[list[PlanActionItem], set[str]]:
-    """
-    Smooth `unassigned_review` strays into their shooting session's dominant thematic album
-    when photos captured within the same temporal/spatial window overwhelmingly agree.
-    """
-    rejected_map = rejected_album_by_media or {}
-    eligible_types = {"add_to_existing", "create_and_add", "unassigned_review"}
-    timeline: list[tuple[int, str, float | None, float | None, int]] = []
-
-    for idx, act in enumerate(actions):
-        if act.action_type not in eligible_types:
-            continue
-        row = photo_rows_by_key.get(act.media_key)
-        if row is None or row["taken_at_ms"] is None:
-            continue
-        ts = int(row["taken_at_ms"])
-        lat = float(row["geo_lat"]) if row["geo_lat"] is not None else None
-        lon = float(row["geo_lon"]) if row["geo_lon"] is not None else None
-        timeline.append((ts, act.media_key, lat, lon, idx))
-
-    if len(timeline) < min_session_size:
-        return actions, set()
-
-    timeline.sort(key=lambda item: (item[0], item[1]))
-    max_gap_ms = max(1, int(max_gap_minutes)) * 60_000
-
-    sessions: list[list[tuple[int, str, float | None, float | None, int]]] = [[timeline[0]]]
-    for entry in timeline[1:]:
-        prev = sessions[-1][-1]
-        time_gap = entry[0] - prev[0]
-        split = time_gap > max_gap_ms
-        if (
-            not split
-            and prev[2] is not None
-            and prev[3] is not None
-            and entry[2] is not None
-            and entry[3] is not None
-        ):
-            if haversine_meters(prev[2], prev[3], entry[2], entry[3]) > max_distance_meters:
-                split = True
-        if split:
-            sessions.append([entry])
-        else:
-            sessions[-1].append(entry)
-
-    updated = list(actions)
-    smoothed_keys: set[str] = set()
-
-    for session in sessions:
-        if len(session) < min_session_size:
-            continue
-
-        target_counts: Counter[tuple[str, str | None, str]] = Counter()
-        for _, _, _, _, act_idx in session:
-            act = updated[act_idx]
-            if act.action_type in {"add_to_existing", "create_and_add"} and act.target_album_title:
-                target_counts[(act.action_type, act.target_album_key, act.target_album_title)] += 1
-
-        if not target_counts:
-            continue
-
-        (dom_type, dom_key, dom_title), dom_count = target_counts.most_common(1)[0]
-        if dom_count < 2 or (dom_count / len(session)) < majority_ratio:
-            continue
-
-        span_min = max(1, round((session[-1][0] - session[0][0]) / 60_000))
-        for _, mkey, _, _, act_idx in session:
-            act = updated[act_idx]
-            if act.action_type != "unassigned_review":
-                continue
-            if dom_key is not None and dom_key in rejected_map.get(mkey, ()):
-                continue
-            updated[act_idx] = act.model_copy(
-                update={
-                    "action_type": dom_type,
-                    "target_album_key": dom_key,
-                    "target_album_title": dom_title,
-                    "reason": (
-                        f"Mikro-oturum tutarlılığı ({dom_count}/{len(session)} kare, "
-                        f"{span_min} dk pencere)"
-                    ),
-                }
-            )
-            smoothed_keys.add(mkey)
-
-    return updated, smoothed_keys
 
 
 def _build_photo_semantic_text(row: Any, *, people_labels: list[str] | None = None) -> str:
@@ -738,373 +592,23 @@ def _build_cluster_brief(
     return brief
 
 
-def finch_cluster(
-    vectors: np.ndarray,
+def _is_cached_embedding_compatible(
+    vec: np.ndarray,
     *,
-    sim_matrix: np.ndarray | None = None,
-    min_cohesion: float = 0.25,
-    max_levels: int = 8,
-) -> np.ndarray:
-    """
-    Parameter-free FINCH (First Integer Neighbor Clustering Hierarchy) over unit vectors
-    or a precomputed similarity matrix, respecting cannot-link entries (sim <= -0.99)
-    and stopping before merging clusters below `min_cohesion`.
-    """
-    n = len(vectors)
-    if n <= 1:
-        return np.zeros(n, dtype=int)
-
-    base_sim = (
-        np.asarray(sim_matrix, dtype=np.float32)
-        if sim_matrix is not None
-        else np.clip(vectors @ vectors.T, -1.0, 1.0).astype(np.float32)
-    )
-    cannot_link = base_sim <= -0.99
-    labels = np.arange(n, dtype=int)
-
-    for _ in range(max_levels):
-        unique_ids = np.unique(labels)
-        k = len(unique_ids)
-        if k <= 1:
-            break
-
-        # Build cluster-level similarity matrix
-        if k == n:
-            c_sim = base_sim.copy()
-        else:
-            centroids = np.stack(
-                [normalize_vector(np.mean(vectors[labels == cid], axis=0)) for cid in unique_ids]
-            )
-            c_sim = np.clip(centroids @ centroids.T, -1.0, 1.0).astype(np.float32)
-            # Propagate cannot-link constraints across clusters
-            if np.any(cannot_link):
-                for a_idx, cid_a in enumerate(unique_ids):
-                    mask_a = labels == cid_a
-                    for b_idx in range(a_idx + 1, k):
-                        mask_b = labels == unique_ids[b_idx]
-                        if np.any(cannot_link[np.ix_(mask_a, mask_b)]):
-                            c_sim[a_idx, b_idx] = -1.0
-                            c_sim[b_idx, a_idx] = -1.0
-
-        np.fill_diagonal(c_sim, -np.inf)
-        nn = np.argmax(c_sim, axis=1)
-        nn_sims = c_sim[np.arange(k), nn]
-
-        rows_idx: list[int] = []
-        cols_idx: list[int] = []
-        for i in range(k):
-            j = int(nn[i])
-            if float(nn_sims[i]) >= min_cohesion:
-                rows_idx.extend((i, j))
-                cols_idx.extend((j, i))
-
-        # Shared 1st-neighbor links
-        by_nn: dict[int, list[int]] = {}
-        for i in range(k):
-            if float(nn_sims[i]) >= min_cohesion:
-                by_nn.setdefault(int(nn[i]), []).append(i)
-        for group in by_nn.values():
-            if len(group) < 2:
-                continue
-            anchor = group[0]
-            for other in group[1:]:
-                if float(c_sim[anchor, other]) >= min_cohesion:
-                    rows_idx.extend((anchor, other))
-                    cols_idx.extend((other, anchor))
-
-        if not rows_idx:
-            break
-
-        adj = csr_matrix(
-            (np.ones(len(rows_idx), dtype=np.int8), (rows_idx, cols_idx)),
-            shape=(k, k),
-        )
-        n_comp, comp_labels = connected_components(adj, directed=False)
-        if n_comp >= k:
-            break
-
-        # Map old cluster ids -> new merged cluster ids
-        remap = {int(cid): int(comp_labels[idx]) for idx, cid in enumerate(unique_ids)}
-        labels = np.array([remap[int(lbl)] for lbl in labels], dtype=int)
-
-    return labels
-
-
-def build_multiview_similarity_matrix(
-    vectors: np.ndarray,
-    rows: list[Any],
-    *,
-    moment_id_by_media: dict[str, str],
-    trip_id_by_media: dict[str, str],
-    people_sets_by_media: dict[str, set[str]],
-    moment_boost: float = 0.08,
-    trip_boost: float = 0.12,
-    people_boost: float = 0.10,
-    enable_cannot_link_trips: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Build a constrained multi-view similarity matrix combining ABTT/cosine semantic
-    similarity with PhotoTOC moments, trip episodes, people co-occurrence Jaccard,
-    and hard cannot-link separation across distinct away-from-home cities.
-    """
-    n = len(rows)
-    sim = np.clip(vectors @ vectors.T, -1.0, 1.0).astype(np.float32)
-    cannot_link = np.zeros((n, n), dtype=bool)
-    if n <= 1:
-        np.fill_diagonal(sim, 1.0)
-        return sim, cannot_link
-
-    mkeys = [str(_row_get(r, "media_key") or "") for r in rows]
-    moments = [moment_id_by_media.get(mk, "") for mk in mkeys]
-    trips = [trip_id_by_media.get(mk, "") for mk in mkeys]
-    p_sets = [people_sets_by_media.get(mk, set()) for mk in mkeys]
-    mstates = [str(_row_get(r, "mobility_state") or "") for r in rows]
-    cities = [str(_row_get(r, "geo_city") or "").strip().casefold() for r in rows]
-    countries = [str(_row_get(r, "geo_country_code") or "").strip().casefold() for r in rows]
-    lats = [_row_get(r, "geo_lat") for r in rows]
-    lons = [_row_get(r, "geo_lon") for r in rows]
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            is_trip_i = mstates[i] in {"domestic_trip", "international_trip"}
-            is_trip_j = mstates[j] in {"domestic_trip", "international_trip"}
-            if (
-                enable_cannot_link_trips
-                and is_trip_i
-                and is_trip_j
-                and cities[i]
-                and cities[j]
-                and cities[i] != cities[j]
-            ):
-                diff_country = bool(countries[i] and countries[j] and countries[i] != countries[j])
-                far_apart = False
-                if (
-                    not diff_country
-                    and lats[i] is not None
-                    and lons[i] is not None
-                    and lats[j] is not None
-                    and lons[j] is not None
-                ):
-                    far_apart = (
-                        haversine_km(float(lats[i]), float(lons[i]), float(lats[j]), float(lons[j]))
-                        > 150.0
-                    )
-                if diff_country or far_apart:
-                    cannot_link[i, j] = True
-                    cannot_link[j, i] = True
-                    sim[i, j] = -1.0
-                    sim[j, i] = -1.0
-                    continue
-
-            boost = 0.0
-            if moments[i] and moments[i] == moments[j]:
-                boost += moment_boost
-            if trips[i] and trips[i] == trips[j]:
-                boost += trip_boost
-            if p_sets[i] and p_sets[j]:
-                boost += people_boost * compute_people_jaccard(p_sets[i], p_sets[j])
-
-            if boost > 0.0:
-                val = min(1.0, float(sim[i, j]) + boost)
-                sim[i, j] = val
-                sim[j, i] = val
-
-    np.fill_diagonal(sim, 1.0)
-    return sim, cannot_link
-
-
-def _split_clusters_on_cannot_link(
-    labels: np.ndarray,
-    rows: list[Any],
-    cannot_link: np.ndarray | None,
-) -> np.ndarray:
-    """Ensure no cluster mixes items separated by a hard cannot-link constraint."""
-    if cannot_link is None or not np.any(cannot_link):
-        return labels
-    out = np.asarray(labels, dtype=int).copy()
-    next_lbl = int(np.max(out)) + 1 if len(out) else 0
-    for lbl in np.unique(out):
-        idxs = np.where(out == lbl)[0]
-        if len(idxs) <= 1:
-            continue
-        sub_cl = cannot_link[np.ix_(idxs, idxs)]
-        if not np.any(sub_cl):
-            continue
-        by_city: dict[str, list[int]] = {}
-        for idx in idxs:
-            city = str(_row_get(rows[int(idx)], "geo_city") or "").strip().casefold() or "_unknown"
-            by_city.setdefault(city, []).append(int(idx))
-        if len(by_city) > 1:
-            for c_pos, group_idxs in enumerate(by_city.values()):
-                if c_pos == 0:
-                    continue
-                for g_idx in group_idxs:
-                    out[g_idx] = next_lbl
-                next_lbl += 1
-    return out
-
-
-def _has_trip_cannot_link_conflict(
-    rows_a: list[Any],
-    rows_b: list[Any],
-    *,
-    enabled: bool = True,
+    stored_model: str | None,
+    stored_dim: int | None,
+    eff_provider: str,
+    eff_model: str,
 ) -> bool:
-    """Return True if two groups contain away-from-home trip photos from distant cities."""
-    if not enabled or not rows_a or not rows_b:
+    """Validate whether a SQLite-cached embedding matches the active provider/model and its stored dim."""
+    actual_dim = int(vec.shape[0])
+    if actual_dim <= 0:
         return False
-
-    trip_states = {"domestic_trip", "international_trip"}
-
-    def _extract_trip_pts(rows: list[Any]) -> list[tuple[str, str, float | None, float | None]]:
-        pts: list[tuple[str, str, float | None, float | None]] = []
-        for r in rows:
-            mstate = str(_row_get(r, "mobility_state") or "")
-            city = str(_row_get(r, "geo_city") or "").strip().casefold()
-            if mstate not in trip_states or not city:
-                continue
-            cc = str(_row_get(r, "geo_country_code") or "").strip().casefold()
-            lat = _row_get(r, "geo_lat")
-            lon = _row_get(r, "geo_lon")
-            pts.append(
-                (
-                    city,
-                    cc,
-                    float(lat) if lat is not None else None,
-                    float(lon) if lon is not None else None,
-                )
-            )
-        return pts
-
-    pts_a = _extract_trip_pts(rows_a)
-    if not pts_a:
+    if stored_dim is not None and int(stored_dim) != actual_dim:
         return False
-    pts_b = _extract_trip_pts(rows_b)
-    if not pts_b:
-        return False
-
-    for c_a, cc_a, lat_a, lon_a in pts_a:
-        for c_b, cc_b, lat_b, lon_b in pts_b:
-            if c_a == c_b:
-                continue
-            if cc_a and cc_b and cc_a != cc_b:
-                return True
-            if (
-                lat_a is not None
-                and lon_a is not None
-                and lat_b is not None
-                and lon_b is not None
-                and haversine_km(lat_a, lon_a, lat_b, lon_b) > 150.0
-            ):
-                return True
-    return False
-
-
-def _cluster_unmatched_vectors(
-    unmatched_mat: np.ndarray,
-    *,
-    algorithm: str = "agglomerative",
-    distance_threshold: float = 0.14,
-    hdbscan_min_cluster_size: int = 5,
-    hdbscan_min_samples: int = 3,
-    sim_matrix: np.ndarray | None = None,
-    rows: list[Any] | None = None,
-    cannot_link: np.ndarray | None = None,
-) -> np.ndarray:
-    """Cluster unmatched photo embeddings using AgglomerativeClustering, HDBSCAN, or FINCH."""
-    n_samples = len(unmatched_mat)
-    if n_samples <= 1:
-        return np.zeros(n_samples, dtype=int)
-
-    algo = (algorithm or "agglomerative").strip().lower()
-    if algo == "finch":
-        min_coh = max(0.15, 1.0 - float(distance_threshold))
-        labels = finch_cluster(unmatched_mat, sim_matrix=sim_matrix, min_cohesion=min_coh)
-        return _split_clusters_on_cannot_link(labels, rows or [], cannot_link)
-
-    if algo == "hdbscan" and n_samples >= max(hdbscan_min_cluster_size, 4):
-        eff_min_samples = max(1, min(hdbscan_min_samples, hdbscan_min_cluster_size))
-        clusterer = HDBSCAN(
-            min_cluster_size=hdbscan_min_cluster_size,
-            min_samples=eff_min_samples,
-            metric="euclidean",
-            allow_single_cluster=True,
-            copy=True,
-        )
-        raw_labels = clusterer.fit_predict(unmatched_mat)
-        # Convert HDBSCAN noise (-1) into isolated singleton labels so noise is never merged together
-        next_label = int(np.max(raw_labels)) + 1 if np.any(raw_labels >= 0) else 0
-        out = raw_labels.copy()
-        for idx, lbl in enumerate(raw_labels):
-            if int(lbl) < 0:
-                out[idx] = next_label
-                next_label += 1
-        return _split_clusters_on_cannot_link(out, rows or [], cannot_link)
-
-    if sim_matrix is not None:
-        dist = np.clip(1.0 - np.asarray(sim_matrix, dtype=np.float64), 0.0, 2.0)
-        np.fill_diagonal(dist, 0.0)
-        clustering = AgglomerativeClustering(
-            n_clusters=None,
-            metric="precomputed",
-            linkage="average",
-            distance_threshold=max(0.01, float(distance_threshold)),
-        )
-        labels = clustering.fit_predict(dist)
-        return _split_clusters_on_cannot_link(labels, rows or [], cannot_link)
-
-    clustering = AgglomerativeClustering(
-        n_clusters=None,
-        metric="cosine",
-        linkage="average",
-        distance_threshold=max(0.01, float(distance_threshold)),
-    )
-    return clustering.fit_predict(unmatched_mat)
-
-
-def apply_cohesion_guard(
-    members: list[Any],
-    vectors_by_key: dict[str, np.ndarray],
-    *,
-    min_album_size: int,
-    min_cohesion: float,
-    min_member_sim: float,
-) -> tuple[list[Any], list[Any], float]:
-    """
-    Prune low-similarity outlier members from a candidate umbrella cluster and verify
-    that the remaining cluster satisfies `min_cohesion` and `min_album_size`.
-
-    Returns:
-        (kept_members, rejected_members, cohesion_score)
-        If the cluster fails cohesion or size after pruning, kept_members is [].
-    """
-    if not members:
-        return [], [], 0.0
-
-    mat = np.stack([vectors_by_key[r["media_key"]] for r in members])
-    centroid = normalize_vector(np.mean(mat, axis=0))
-    sims = mat @ centroid
-
-    kept: list[Any] = []
-    outliers: list[Any] = []
-    for row, sim in zip(members, sims, strict=True):
-        if float(sim) >= min_member_sim:
-            kept.append(row)
-        else:
-            outliers.append(row)
-
-    if len(kept) < min_album_size:
-        return [], list(members), float(np.mean(sims))
-
-    kept_mat = np.stack([vectors_by_key[r["media_key"]] for r in kept])
-    kept_centroid = normalize_vector(np.mean(kept_mat, axis=0))
-    kept_sims = kept_mat @ kept_centroid
-    cohesion = float(np.mean(kept_sims))
-
-    if cohesion < min_cohesion:
-        return [], list(members), cohesion
-
-    return kept, outliers, cohesion
+    if stored_model is None:
+        return eff_provider == "gemini"
+    return str(stored_model) == eff_model
 
 
 def run_plan(
@@ -1113,6 +617,8 @@ def run_plan(
     min_album_size: int | None = None,
     merge_min_similarity: float | None = None,
     skip_in_albums: bool | None = None,
+    skip_videos: bool | None = None,
+    embedding_provider: str | None = None,
     enable_abtt_csls: bool | None = None,
     enable_borderline_judge: bool | None = None,
     enable_session_smoothing: bool | None = None,
@@ -1146,6 +652,12 @@ def run_plan(
     effective_skip_in_albums = (
         config.vision.skip_in_albums if skip_in_albums is None else skip_in_albums
     )
+    effective_skip_videos = (
+        config.vision.skip_videos if skip_videos is None else skip_videos
+    )
+    eff_provider, eff_emb_model, _ = resolve_effective_embedding_spec(
+        config, embedding_provider=embedding_provider
+    )
     effective_abtt = (
         config.clustering.enable_abtt_csls if enable_abtt_csls is None else enable_abtt_csls
     )
@@ -1168,7 +680,7 @@ def run_plan(
 
     db_path = config.resolve_path(config.paths.db_path)
     plan_run_id = f"plan_{uuid.uuid4().hex[:10]}"
-    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     with Database(db_path) as db:
         db.recompute_album_eligibility(
@@ -1182,7 +694,8 @@ def run_plan(
             narrow_event_min_items=config.albums.narrow_event_min_items,
         )
         analyzed_rows = db.get_analyzed_photos_for_planning(
-            skip_in_albums=effective_skip_in_albums
+            skip_in_albums=effective_skip_in_albums,
+            skip_videos=effective_skip_videos,
         )
         target_album_rows = db.get_target_albums_for_planning(
             include_shared=config.albums.allow_shared_album_writes,
@@ -1211,6 +724,16 @@ def run_plan(
                 service = GeminiPlannerService(config, genai_client=genai_client)
             return service
 
+        def _embed_batch(texts: list[str], *, batch_size: int) -> list[np.ndarray]:
+            if eff_provider == "ollama":
+                return embed_texts_ollama(
+                    texts,
+                    base_url=config.vision.ollama_base_url,
+                    model=config.vision.ollama_embedding_model,
+                    batch_size=batch_size,
+                )
+            return _get_service().embed_texts(texts, batch_size=batch_size)
+
         # --- Prepare multi-sample centroids for owned existing albums ---
         is_en = (config.vision.language or "tr").strip().lower() == "en"
         canonical_map_lower = {
@@ -1222,6 +745,7 @@ def run_plan(
         album_title_by_key: dict[str, str] = {}
         album_summary_by_key: dict[str, str] = {}
         album_key_by_title_lower: dict[str, str] = {}
+        album_texts_by_key: dict[str, list[str]] = {}
         albums_needing_embed: list[tuple[str, list[str]]] = []
 
         for alb in target_album_rows:
@@ -1238,10 +762,21 @@ def run_plan(
                 except Exception:
                     summary_text = str(raw_desc).strip() or title
             album_summary_by_key[akey] = strip_date_tokens(summary_text) or summary_text
-            if alb["centroid_blob"]:
-                album_centroids[akey] = normalize_vector(unpack_vector(alb["centroid_blob"]))
-            else:
-                texts = _parse_album_enrichment_texts(title, alb["description_enriched"])
+            texts = _parse_album_enrichment_texts(title, alb["description_enriched"])
+            album_texts_by_key[akey] = texts
+            if eff_provider != "local_tfidf" and alb["centroid_blob"]:
+                vec = normalize_vector(unpack_vector(alb["centroid_blob"]))
+                if _is_cached_embedding_compatible(
+                    vec,
+                    stored_model=_row_get(alb, "embedding_model"),
+                    stored_dim=_row_get(alb, "embedding_dim"),
+                    eff_provider=eff_provider,
+                    eff_model=eff_emb_model,
+                ):
+                    album_centroids[akey] = vec
+                else:
+                    albums_needing_embed.append((akey, texts))
+            elif eff_provider != "local_tfidf":
                 albums_needing_embed.append((akey, texts))
 
         def _resolve_canonical_album_key(akey: str) -> str:
@@ -1298,11 +833,16 @@ def run_plan(
                             flat_texts.extend(texts)
                             slices.append((akey, start, len(flat_texts)))
 
-                        flat_vecs = _get_service().embed_texts(flat_texts, batch_size=embed_batch_limit)
+                        flat_vecs = _embed_batch(flat_texts, batch_size=embed_batch_limit)
                         for akey, start, end in slices:
                             centroid = normalize_vector(np.mean(np.stack(flat_vecs[start:end]), axis=0))
                             album_centroids[akey] = centroid
-                            db.update_album_centroid(akey, pack_vector(centroid))
+                            db.update_album_centroid(
+                                akey,
+                                pack_vector(centroid),
+                                embedding_model=eff_emb_model,
+                                embedding_dim=int(centroid.shape[0]),
+                            )
                             progress.advance(task_id)
 
         # --- Stage 1: Partition noise vs non-noise photos ---
@@ -1378,80 +918,172 @@ def run_plan(
             ]
             sem_text = _build_photo_semantic_text(row, people_labels=p_labels)
             semantic_text_by_key[row["media_key"]] = sem_text
-            if row["embedding_blob"]:
+            if eff_provider != "local_tfidf" and row["embedding_blob"]:
                 vec = normalize_vector(unpack_vector(row["embedding_blob"]))
-                photo_vectors[row["media_key"]] = vec
-                known_vec_by_text.setdefault(sem_text, vec)
+                if _is_cached_embedding_compatible(
+                    vec,
+                    stored_model=_row_get(row, "embedding_model"),
+                    stored_dim=_row_get(row, "embedding_dim"),
+                    eff_provider=eff_provider,
+                    eff_model=eff_emb_model,
+                ):
+                    photo_vectors[row["media_key"]] = vec
+                    known_vec_by_text.setdefault(sem_text, vec)
 
-        reused_blob_updates: list[tuple[bytes, str]] = []
-        photos_needing_embed: list[tuple[str, str]] = []
-        for row in non_noise_rows:
-            mkey = row["media_key"]
-            if mkey in photo_vectors:
-                continue
-            sem_text = semantic_text_by_key[mkey]
-            cached_vec = known_vec_by_text.get(sem_text)
-            if cached_vec is not None:
-                photo_vectors[mkey] = cached_vec
-                reused_blob_updates.append((pack_vector(cached_vec), mkey))
-            else:
-                photos_needing_embed.append((mkey, sem_text))
+        if eff_provider == "local_tfidf":
+            corpus_texts: list[str] = []
+            album_slice_map: list[tuple[str, int, int]] = []
+            for akey, texts in album_texts_by_key.items():
+                if not texts:
+                    continue
+                start = len(corpus_texts)
+                corpus_texts.extend(texts)
+                album_slice_map.append((akey, start, len(corpus_texts)))
+            photo_keys_by_text: dict[str, list[str]] = {}
+            for row in non_noise_rows:
+                mkey = row["media_key"]
+                photo_keys_by_text.setdefault(semantic_text_by_key[mkey], []).append(mkey)
+            photo_text_order = list(photo_keys_by_text.keys())
+            photo_start = len(corpus_texts)
+            corpus_texts.extend(photo_text_order)
+            if corpus_texts:
+                local_vecs = fit_transform_local_tfidf(corpus_texts)
+                for akey, start, end in album_slice_map:
+                    album_centroids[akey] = normalize_vector(
+                        np.mean(np.stack(local_vecs[start:end]), axis=0)
+                    )
+                for offset, sem_txt in enumerate(photo_text_order):
+                    pvec = local_vecs[photo_start + offset]
+                    for mkey in photo_keys_by_text[sem_txt]:
+                        photo_vectors[mkey] = pvec
+        else:
+            reused_blob_updates: list[tuple[bytes, str]] = []
+            photos_needing_embed: list[tuple[str, str]] = []
+            for row in non_noise_rows:
+                mkey = row["media_key"]
+                if mkey in photo_vectors:
+                    continue
+                sem_text = semantic_text_by_key[mkey]
+                cached_vec = known_vec_by_text.get(sem_text)
+                if cached_vec is not None:
+                    photo_vectors[mkey] = cached_vec
+                    reused_blob_updates.append((pack_vector(cached_vec), mkey))
+                else:
+                    photos_needing_embed.append((mkey, sem_text))
 
-        if reused_blob_updates:
-            db.update_photo_embeddings_batch(reused_blob_updates)
-
-        if photos_needing_embed:
-            if only_cached_embeddings:
-                deferred_count = len(photos_needing_embed)
-                non_noise_rows = [row for row in non_noise_rows if row["media_key"] in photo_vectors]
-                console.print(
-                    f"[yellow]--only-cached-embeddings etkin: Vektörü olmayan {deferred_count} normal fotoğraf ertelendi; "
-                    f"önbellekteki {len(non_noise_rows)} normal + {len(actions)} gürültü fotoğrafı planlanıyor.[/yellow]"
+            if reused_blob_updates:
+                first_reused_dim = int(unpack_vector(reused_blob_updates[0][0]).shape[0])
+                db.update_photo_embeddings_batch(
+                    reused_blob_updates,
+                    embedding_model=eff_emb_model,
+                    embedding_dim=first_reused_dim,
                 )
-                if not non_noise_rows and not actions:
+
+            if photos_needing_embed:
+                if only_cached_embeddings:
+                    deferred_count = len(photos_needing_embed)
+                    non_noise_rows = [row for row in non_noise_rows if row["media_key"] in photo_vectors]
                     console.print(
-                        "[yellow]--only-cached-embeddings: Planlanacak hazır vektörlü veya gürültü fotoğrafı bulunamadı; mevcut plan korunuyor.[/yellow]"
+                        f"[yellow]--only-cached-embeddings etkin: Vektörü olmayan {deferred_count} normal fotoğraf ertelendi; "
+                        f"önbellekteki {len(non_noise_rows)} normal + {len(actions)} gürültü fotoğrafı planlanıyor.[/yellow]"
                     )
-                    return PlanDocument(
-                        plan_run_id=plan_run_id,
-                        generated_at=generated_at,
-                        total_photos=0,
-                        actions=[],
-                        unassigned_review=[],
-                    )
-            else:
-                keys_by_text: dict[str, list[str]] = {}
-                for mkey, sem_text in photos_needing_embed:
-                    keys_by_text.setdefault(sem_text, []).append(mkey)
-                unique_embed_items = list(keys_by_text.items())
-                embed_batch_limit = 40
-                with Progress(
-                    SpinnerColumn(),
-                    TextColumn("[progress.description]{task.description}"),
-                    BarColumn(),
-                    TextColumn("{task.completed}/{task.total}"),
-                    console=console,
-                ) as progress:
-                    task_id = progress.add_task(
-                        "Fotoğraf embedding vektörleri hesaplanıyor...",
-                        total=len(photos_needing_embed),
-                    )
-                    for idx in range(0, len(unique_embed_items), embed_batch_limit):
-                        chunk = unique_embed_items[idx : idx + embed_batch_limit]
-                        vecs = _get_service().embed_texts(
-                            [txt for txt, _ in chunk],
-                            batch_size=embed_batch_limit,
+                    if not non_noise_rows and not actions:
+                        console.print(
+                            "[yellow]--only-cached-embeddings: Planlanacak hazır vektörlü veya gürültü fotoğrafı bulunamadı; mevcut plan korunuyor.[/yellow]"
                         )
-                        blob_updates: list[tuple[bytes, str]] = []
-                        chunk_photo_count = 0
-                        for (_txt, mkeys), vec in zip(chunk, vecs, strict=True):
-                            packed = pack_vector(vec)
-                            for mkey in mkeys:
-                                photo_vectors[mkey] = vec
-                                blob_updates.append((packed, mkey))
-                                chunk_photo_count += 1
-                        db.update_photo_embeddings_batch(blob_updates)
-                        progress.advance(task_id, advance=chunk_photo_count)
+                        return PlanDocument(
+                            plan_run_id=plan_run_id,
+                            generated_at=generated_at,
+                            total_photos=0,
+                            actions=[],
+                            unassigned_review=[],
+                        )
+                else:
+                    keys_by_text: dict[str, list[str]] = {}
+                    for mkey, sem_text in photos_needing_embed:
+                        keys_by_text.setdefault(sem_text, []).append(mkey)
+                    unique_embed_items = list(keys_by_text.items())
+                    embed_batch_limit = 40
+                    with Progress(
+                        SpinnerColumn(),
+                        TextColumn("[progress.description]{task.description}"),
+                        BarColumn(),
+                        TextColumn("{task.completed}/{task.total}"),
+                        console=console,
+                    ) as progress:
+                        task_id = progress.add_task(
+                            "Fotoğraf embedding vektörleri hesaplanıyor...",
+                            total=len(photos_needing_embed),
+                        )
+                        for idx in range(0, len(unique_embed_items), embed_batch_limit):
+                            chunk = unique_embed_items[idx : idx + embed_batch_limit]
+                            vecs = _embed_batch(
+                                [txt for txt, _ in chunk],
+                                batch_size=embed_batch_limit,
+                            )
+                            blob_updates: list[tuple[bytes, str]] = []
+                            chunk_photo_count = 0
+                            chunk_dim = int(vecs[0].shape[0]) if vecs else None
+                            for (_txt, mkeys), vec in zip(chunk, vecs, strict=True):
+                                packed = pack_vector(vec)
+                                for mkey in mkeys:
+                                    photo_vectors[mkey] = vec
+                                    blob_updates.append((packed, mkey))
+                                    chunk_photo_count += 1
+                            db.update_photo_embeddings_batch(
+                                blob_updates,
+                                embedding_model=eff_emb_model,
+                                embedding_dim=chunk_dim,
+                            )
+                            progress.advance(task_id, advance=chunk_photo_count)
+
+            # Reconcile mixed dimensions across cached albums/photos if legacy dims differ
+            all_dims = [int(v.shape[0]) for v in album_centroids.values()] + [
+                int(v.shape[0]) for v in photo_vectors.values()
+            ]
+            if len(set(all_dims)) > 1:
+                dominant_dim = Counter(all_dims).most_common(1)[0][0]
+                stale_albums = [
+                    (akey, album_texts_by_key[akey])
+                    for akey, vec in list(album_centroids.items())
+                    if int(vec.shape[0]) != dominant_dim
+                ]
+                for akey, _ in stale_albums:
+                    album_centroids.pop(akey, None)
+                stale_photo_rows = [
+                    row for row in non_noise_rows
+                    if row["media_key"] in photo_vectors
+                    and int(photo_vectors[row["media_key"]].shape[0]) != dominant_dim
+                ]
+                for row in stale_photo_rows:
+                    photo_vectors.pop(row["media_key"], None)
+                if only_cached_embeddings:
+                    non_noise_rows = [r for r in non_noise_rows if r["media_key"] in photo_vectors]
+                else:
+                    if stale_albums:
+                        for akey, texts in stale_albums:
+                            vecs = _embed_batch(texts, batch_size=40)
+                            centroid = normalize_vector(np.mean(np.stack(vecs), axis=0))
+                            album_centroids[akey] = centroid
+                            db.update_album_centroid(
+                                akey,
+                                pack_vector(centroid),
+                                embedding_model=eff_emb_model,
+                                embedding_dim=int(centroid.shape[0]),
+                            )
+                    if stale_photo_rows:
+                        re_texts = [semantic_text_by_key[r["media_key"]] for r in stale_photo_rows]
+                        re_vecs = _embed_batch(re_texts, batch_size=40)
+                        re_updates: list[tuple[bytes, str]] = []
+                        for row, vec in zip(stale_photo_rows, re_vecs, strict=True):
+                            mkey = row["media_key"]
+                            photo_vectors[mkey] = vec
+                            re_updates.append((pack_vector(vec), mkey))
+                        db.update_photo_embeddings_batch(
+                            re_updates,
+                            embedding_model=eff_emb_model,
+                            embedding_dim=int(re_vecs[0].shape[0]),
+                        )
 
         # --- Stage 2: Priority matching to existing owned albums (ABTT + CSLS + LLM Judge) ---
         unmatched_rows: list[Any] = []
@@ -2080,7 +1712,9 @@ def run_plan(
             if output_path is not None
             else config.resolve_path(config.paths.plan_preview_path)
         )
-        generate_plan_preview_html(doc, db, preview_path)
+        generate_plan_preview_html(
+            doc, db, preview_path, language=config.vision.language
+        )
 
     planner_meta = {
         "abtt_active": abtt_active,

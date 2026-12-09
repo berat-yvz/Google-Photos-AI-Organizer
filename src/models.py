@@ -25,6 +25,7 @@ ActionType = Literal[
 PhotoStatus = Literal[
     "pending",
     "skipped_in_album",
+    "skipped_video",
     "analyzed",
     "planned",
     "organized",
@@ -275,3 +276,21 @@ class BorderlineJudgeResponse(BaseModel):
     """Structured batch verdict for borderline existing-album matches."""
 
     decisions: list[BorderlineMatchDecision] = Field(default_factory=list)
+
+
+class TaxonomyBackfillItem(BaseModel):
+    """Structured taxonomy classification backfilled from existing text metadata."""
+
+    media_key: str
+    primary_domain: PrimaryDomain = "other"
+    social_context: SocialContext = "none"
+    activity_label: str = Field(
+        default="",
+        description="Concise 2-4 word concrete activity or subject without dates",
+    )
+
+
+class TaxonomyBackfillResponse(BaseModel):
+    """Batch structured taxonomy backfill response."""
+
+    items: list[TaxonomyBackfillItem] = Field(default_factory=list)

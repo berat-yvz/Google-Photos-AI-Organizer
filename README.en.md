@@ -259,14 +259,19 @@ albums:
 | :--- | :--- | :--- |
 | `init-login` | Opens visible Chrome once to sign in and verify `WIZ_global_data` session tokens. | `--cdp`, `--cdp-url`, `--config` |
 | `sync-albums` | Incrementally syncs album list, renames, deletions, and thematic eligibility without scanning photos. | `--force-full`, `--config` |
-| `audit-albums` | Audits local SQLite albums offline; lists frozen reasons, noise albums, and overlapping sprawl groups. | `--config` |
-| `scan` | Phase 1: Delta-syncs albums, scans library via RPC, fetches `EzkLib` server noise hints, caches `=w512-h512-no` thumbnails, runs temporal geo-propagation, quality/time-aware dHash burst grouping, and offline geo enrichment. | `--limit / -n` (default 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-album-sync`, `--force-full-album-sync` |
+| `audit-albums` | Audits local SQLite albums offline; lists frozen reasons, noise albums, and overlapping sprawl groups (`--apply` creates a `.bak` backup and merges hints). | `--apply`, `--config` |
+| `scan` | Phase 1: Delta-syncs albums, scans library via RPC, excludes videos by default (`skip_videos: true`), fetches `EzkLib` server noise hints, caches `=w512-h512-no` thumbnails, runs temporal geo-propagation, dHash burst grouping, and offline geo enrichment. | `--limit / -n` (default 200), `--resume`, `--reset-cursor`, `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--skip-album-sync`, `--force-full-album-sync` |
 | `geo-enrich` | Phase 1b: Runs offline GeoNames + `cKDTree` home-base/trip classification (`home_base`, `domestic_trip`, `international_trip`) and bracketed city propagation for GPS-less frames. | `--no-download`, `--config` |
 | `sync-people` | Phase 1c: Read-only indexing of Google Photos People & Pets clusters with anonymized aliases (`PERSON_XX` / `PET_XX`). | `--max-clusters`, `--max-pages`, `--config` |
-| `analyze` | Phase 2: Runs local pre-filters, profiles active albums, and classifies chronological contact sheets + low-confidence single re-verification. | `--limit / -n`, `--batch-size` (default 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--enrich-albums / --no-enrich-albums` |
-| `plan` | Phase 3: Runs ABTT+CSLS, Gemma 4 Judge, PhotoTOC event segmentation, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 album archetypes, cohesion guard, and session smoothing to generate `plan.json` + `plan_preview.html` (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--only-cached-embeddings`, `--output / -o` |
-| `preview` | Builds or opens the offline Interactive HTML Preview (`plan_preview.html`) from `plan.json`. | `--plan`, `--output / -o`, `--open`, `--config` |
+| `analyze` | Phase 2: Runs local pre-filters, profiles active albums, and classifies chronological contact sheets + low-confidence single re-verification. | `--limit / -n`, `--batch-size` (default 9), `--mode` (`contact_sheet` / `multi_image`), `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--enrich-albums / --no-enrich-albums` |
+| `plan` | Phase 3: Runs ABTT+CSLS, Gemma 4 Judge, PhotoTOC event segmentation, `Agglomerative`/`HDBSCAN`/`FINCH`, 4 album archetypes, cohesion guard, and session smoothing to generate `plan.json` + `plan_preview.html` (Dry-Run). | `--min-album-size`, `--merge-min-similarity`, `--cluster-algo` (`agglomerative` / `hdbscan` / `finch`), `--embedding-provider` (`gemini` / `ollama` / `local_tfidf`), `--abtt / --no-abtt`, `--judge / --no-judge`, `--session-smoothing / --no-session-smoothing`, `--skip-in-albums / --no-skip-in-albums`, `--skip-videos / --no-skip-videos`, `--only-cached-embeddings`, `--output / -o` |
+| `preview` | Builds the interactive HTML Preview (`plan_preview.html`) from `plan.json`, or starts a local server (`--serve`) to save edits directly back to disk & SQLite. | `--plan`, `--output / -o`, `--open`, `--serve`, `--port` (default 8765), `--config` |
 | `execute` | Phase 4: Shows dry-run action counts or applies approved `plan.json` writes when `--execute` is passed. | `--plan`, `--execute`, `--limit-actions`, `--config` |
+| `run` | Safe end-to-end dry-run orchestrator: executes `scan -> analyze -> plan -> preview` sequentially (never calls `execute`). | `--limit / -n`, `--resume / --no-resume`, `--cluster-algo`, `--embedding-provider`, `--auto-cached-fallback`, `--open`, `--config` |
+| `backfill-metadata` | Recovers missing `taken_at_ms` from filenames and backfills `source_hint` offline in SQLite. | `--config` |
+| `backfill-taxonomy` | Populates `primary_domain`, `social_context`, and `activity_label` on legacy `vision_analyses` rows via text model (0 Vision quota). | `--limit / -n`, `--batch-size`, `--config` |
+| `cleanup` | Prunes temporary `contact_sheets/` JPEGs and optionally cleans thumbnails for organized/skipped items (dry-run by default). | `--execute`, `--include-thumbs`, `--no-contact-sheets`, `--config` |
+| `doctor` | Checks config, `.env`, Chrome profile, SQLite `PRAGMA quick_check` integrity, and pending queue backlog offline. | `--config` |
 | `status` | Displays album index counts, scan cursor state, pipeline progress, and recent execution history. | `--config` |
 
 ---
@@ -278,6 +283,8 @@ Default settings in [config.yaml](config.yaml) work out of the box. The options 
 | Setting | Default | Purpose |
 | :--- | :--- | :--- |
 | `vision.language` | `"tr"` | Language for generated album names, utility/noise albums, and LLM prompts (`"en"` or `"tr"`). |
+| `vision.skip_videos` / `scan.skip_videos` | `true` | Excludes videos from albumization and token usage (`--no-skip-videos` overrides per run). |
+| `vision.embedding_provider` | `"gemini"` | Embedding backend: `"gemini"`, local `"ollama"` (`bge-m3`), or zero-quota `"local_tfidf"`. |
 | `vision.noise_policy` | `"separate_albums"` | Whether screenshots/receipts/blurry shots go into dedicated utility albums (`"separate_albums"`) or are skipped (`"skip"`). |
 | `clustering.algorithm` | `"agglomerative"` | Clustering algorithm for new album proposals (`"agglomerative"`, `"hdbscan"`, or `"finch"`). |
 | `clustering.min_album_size` | `35` | Minimum photos required for a general new album (archetype overrides: `12` for trips/events, `15` for people/pets). |
@@ -288,9 +295,9 @@ Default settings in [config.yaml](config.yaml) work out of the box. The options 
 <summary>View full config.yaml reference</summary>
 
 * **`browser`**: `profile_dir`, `channel: "chrome"`, `headless: false`, `cdp_url`, `rpc_timeout_ms: 60000`, `thumbnail_concurrency: 8`, `thumbnail_size_param: "w512-h512-no"`.
-* **`scan`**: `library_source` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `burst_max_gap_seconds: 180`, `enable_server_noise_index: true`, `server_noise_max_pages: 6`, `enable_temporal_geo_propagation: true`, `geo_propagation_max_gap_minutes: 60`, `geo_propagation_max_distance_meters: 2000.0`, `enable_geo_intelligence: true`, `auto_download_geonames: true`, `home_base_radius_km: 50.0`, `day_trip_max_km: 120.0`, `trip_geo_bracket_max_hours: 12.0`, `home_base_coords: null`, `enable_people_sync: false`, `people_sync_max_clusters: 40`, `people_sync_max_pages: 5`.
+* **`scan`**: `library_source` (`"library"` | `"archive"` | `"both"`), `page_size: 500`, `skip_in_albums: true`, `skip_videos: true`, `album_sample_count: 5`, `burst_hamming_threshold: 5`, `burst_max_gap_seconds: 180`, `enable_server_noise_index: true`, `server_noise_max_pages: 6`, `enable_temporal_geo_propagation: true`, `geo_propagation_max_gap_minutes: 60`, `geo_propagation_max_distance_meters: 2000.0`, `enable_geo_intelligence: true`, `auto_download_geonames: true`, `home_base_radius_km: 50.0`, `day_trip_max_km: 120.0`, `trip_geo_bracket_max_hours: 12.0`, `home_base_coords: null`, `enable_people_sync: false`, `people_sync_max_clusters: 40`, `people_sync_max_pages: 5`.
 * **`albums`**: `allow_shared_album_writes: false`, `exclude_dated_existing_albums: true`, `exclude_catchall_existing_albums: true`, `allowlist_existing_albums: []`, `blocklist_existing_albums: []`, `exclude_narrow_event_albums: true`, `narrow_event_max_span_days: 4.0`, `narrow_event_min_age_days: 30.0`, `narrow_event_min_items: 10`, `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
-* **`vision`**: `language: "tr"` (`"tr"` | `"en"`), `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`, `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`, `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`, `enrich_existing_albums: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
+* **`vision`**: `language: "tr"` (`"tr"` | `"en"`), `skip_videos: true`, `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_provider: "gemini"` (`"gemini"` | `"ollama"` | `"local_tfidf"`), `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`, `ollama_base_url: "http://127.0.0.1:11434"`, `ollama_embedding_model: "bge-m3"`, `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`, `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`, `enrich_existing_albums: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
 * **`clustering`**: `algorithm: "agglomerative"` (`"agglomerative"` | `"hdbscan"` | `"finch"`), `hdbscan_min_cluster_size: 5`, `hdbscan_min_samples: 3`, `min_album_size: 35`, `enable_archetype_sizing: true`, `min_trip_album_size: 12`, `min_event_album_size: 12`, `min_people_album_size: 15`, `enable_multiview_graph: true`, `multiview_moment_boost: 0.08`, `multiview_trip_boost: 0.12`, `multiview_people_boost: 0.10`, `enable_cannot_link_trips: true`, `existing_album_min_similarity: 0.89`, `merge_min_similarity: 0.86`, `enable_cohesion_guard: true`, `min_cluster_cohesion_abtt: 0.32`, `min_cluster_cohesion_raw: 0.78`, `min_member_centroid_sim_abtt: 0.18`, `min_member_centroid_sim_raw: 0.72`, `enable_abtt_csls: true`, `abtt_top_components: 1`, `abtt_min_samples: 12`, `csls_k_albums: 5`, `csls_k_photos: 10`, `csls_auto_match_threshold: 0.16`, `csls_vision_confirm_threshold: 0.06`, `csls_borderline_threshold: 0.04`, `abtt_cluster_min_similarity: 0.25`, `enable_borderline_judge: true`, `borderline_judge_batch_size: 25`, `enable_session_smoothing: true`, `session_max_gap_minutes: 45`, `session_max_distance_meters: 500.0`, `session_min_size: 3`, `session_majority_ratio: 0.70`.
 * **`privacy`**: `send_person_names_to_llm: false`, `pet_cluster_names: []`.
 * **`paths`**: `db_path`, `thumbnails_dir`, `album_samples_dir`, `contact_sheets_dir`, `plan_path`, `plan_preview_path`, `logs_dir`.
@@ -384,30 +391,37 @@ Google-Photos-AI-Organizer/
 ├── main.py                      # Typer + Rich CLI entrypoint
 ├── gphotos.cmd                  # Windows .venv launcher helper
 ├── config.yaml                  # Language, model, pre-filter, ABTT/CSLS, HDBSCAN, and cohesion settings
-├── pyproject.toml               # Pytest configuration (asyncio fixture loop scope)
+├── pyproject.toml               # Pytest + Ruff configuration
 ├── LICENSE                      # MIT License
-├── .github/workflows/ci.yml     # GitHub Actions offline CI workflow (Python 3.11 & 3.13)
-├── requirements.txt             # Dependencies (patchright, google-genai, scikit-learn, pillow, numpy, scipy)
+├── .github/workflows/ci.yml     # GitHub Actions offline CI workflow (Ruff + Pytest on Python 3.11 & 3.13)
+├── requirements.txt             # Dependencies (patchright, google-genai, scikit-learn, ruff, etc.)
 ├── .env.example                 # GEMINI_API_KEY template (store your real key in .env)
 ├── .gitignore                   # Excludes .venv/, data/, .env, and caches
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                # Pydantic config.yaml loader & validator
 │   ├── database.py              # SQLite WAL repository, schema migrations, geo propagation, checkpoints
-│   ├── models.py                # Typed RPC, Structured Output, and PlanDocument schemas
+│   ├── models.py                # Typed RPC, Structured Output (Vision, Judge, Taxonomy), and PlanDocument schemas
 │   ├── safety.py                # Strict RPC allowlist, date/single-event ban, and album eligibility guard
 │   ├── gphotos_rpc.py           # In-page batchexecute RPC client (including EzkLib search) + bisection
 │   ├── contact_sheet.py         # =w512-h512-no URLs, dHash bursts, Laplacian sharpness, UI flatness, grids
 │   ├── metadata_utils.py        # Multilingual title/date and filename helpers
 │   ├── geo_intelligence.py      # Offline GeoNames + cKDTree home-base / trip resolver
 │   ├── event_segmenter.py       # PhotoTOC event/trip segmentation and album archetype helpers
-│   ├── auth_and_scraper.py      # Phase 1: Persistent Chrome/CDP session, modified_ts_ms delta sync, scan
-│   ├── vision_analyzer.py       # Phase 2: Local pre-filters, album profiling, VLM + fallback router
+│   ├── embeddings.py            # ABTT (randomized_svd), CSLS, and Gemini/Ollama/local_tfidf providers
+│   ├── clustering.py            # Vectorized multi-view graph, FINCH, HDBSCAN (precomputed), cohesion guard & smoothing
+│   ├── auth_and_scraper.py      # Phase 1: Persistent Chrome/CDP session, modified_ts_ms delta sync, video skip, scan
+│   ├── vision_analyzer.py       # Phase 2: Local pre-filters, album profiling, VLM + fallback + backfill-taxonomy
 │   ├── cluster_planner.py       # Phase 3: ABTT+CSLS, Gemma 4 judge, HDBSCAN/Agglomerative/FINCH, cohesion guard
-│   ├── preview_report.py        # Phase 3b: Offline interactive HTML Preview generator
-│   ├── album_auditor.py         # Offline existing-album auditor & sprawl consolidation YAML generator
+│   ├── preview_report.py        # Phase 3b: Offline interactive HTML Preview + loopback /api/save-plan server
+│   ├── templates/               # Modular HTML/CSS/JS preview templates (tr/en I18N, Shift+Click multi-select)
+│   │   ├── preview.html
+│   │   ├── preview.css
+│   │   └── preview.js
+│   ├── album_auditor.py         # Offline existing-album auditor & config.yaml --apply merger
+│   ├── maintenance.py           # Offline doctor, cleanup, and backfill-metadata helpers
 │   └── executor.py              # Phase 4: --execute-locked, safety-guarded, checkpointed RPC executor
-├── tests/                       # Offline pytest test suite (122 unit and integration tests across 21 files)
+├── tests/                       # Offline pytest test suite (128 unit and integration tests across 22 files)
 └── data/                        # Local runtime artifacts (gitignored)
     ├── organizer.db
     ├── plan.json
@@ -421,10 +435,10 @@ Google-Photos-AI-Organizer/
 
 `data/organizer.db` runs in `PRAGMA journal_mode=WAL;` with 6 automatically migrated tables:
 
-* **`albums`**: Owned and shared albums (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Renaming resets `centroid_blob`.
+* **`albums`**: Owned and shared albums (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `embedding_model`, `embedding_dim`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Renaming resets `centroid_blob`.
 * **`album_photos`**: `dedup_key` index across all albums plus up to 5 sampled thumbnails (`is_sample`, `sample_thumb_path`) for active thematic albums.
-* **`photos`**: Scanned library items (`media_key` and `dedup_key` stored separately; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `geo_lat`, `geo_lon`, `res_width`, `res_height`, `in_existing_album`, `server_noise_hint`, `status`). Preserves `analyzed` / `planned` / `organized` across rescans.
-* **`vision_analyses`**: Phase 2 outputs (`visual_summary`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `model_used`).
+* **`photos`**: Scanned library items (`media_key` and `dedup_key` stored separately; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `filename_parsed_ts_ms`, `video_duration_ms`, `geo_lat`, `geo_lon`, `res_width`, `res_height`, `in_existing_album`, `server_noise_hint`, `status`). Preserves `analyzed` / `planned` / `organized` across rescans; videos default to `skipped_video`.
+* **`vision_analyses`**: Phase 2 outputs (`visual_summary`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `primary_domain`, `social_context`, `activity_label`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `embedding_model`, `embedding_dim`, `model_used`).
 * **`plan_actions`**: Phase 3 planned actions and Phase 4 per-item execution checkpoints (`plan_run_id`, `execution_status`, `executed_at`).
 * **`scan_state`**: Sync timestamps and resumable `library_scan_cursor:<source>` cursors.
 
@@ -436,7 +450,7 @@ Google-Photos-AI-Organizer/
 
 ### Offline Test Suite & CI
 
-All **122 unit and integration tests** (`pytest`) run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
+All **128 unit and integration tests** (`pytest`) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Python 3.11 & 3.13:
 
 ```bash
 pytest -v

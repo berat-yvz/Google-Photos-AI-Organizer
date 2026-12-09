@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import shutil
 import unicodedata
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -13,9 +15,9 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from src.cluster_planner import apply_abtt
 from src.config import AppConfig
 from src.database import Database
+from src.embeddings import apply_abtt
 from src.safety import explain_existing_album_eligibility, is_noise_album_title
 
 console = Console()
@@ -320,8 +322,59 @@ def audit_existing_albums(
     }
 
 
-def run_audit_albums(config: AppConfig) -> dict[str, Any]:
-    """Run offline album audit and render a Rich summary + YAML consolidation hints."""
+def apply_audit_suggestions_to_config(
+    report: dict[str, Any],
+    *,
+    config_path: Path,
+) -> tuple[Path | None, int, int]:
+    """Merge suggested blocklist and canonical album mappings into config.yaml with a .bak backup."""
+    suggested_bl = list(report.get("suggested_blocklist") or [])
+    suggested_canon = dict(report.get("suggested_canonical_map") or {})
+    if not suggested_bl and not suggested_canon:
+        return None, 0, 0
+
+    target = Path(config_path)
+    backup_path: Path | None = None
+    if target.exists():
+        backup_path = Path(f"{target}.bak")
+        shutil.copy2(target, backup_path)
+        raw_cfg = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    else:
+        raw_cfg = {}
+
+    albums_sec = raw_cfg.setdefault("albums", {})
+    if not isinstance(albums_sec, dict):
+        albums_sec = {}
+        raw_cfg["albums"] = albums_sec
+
+    existing_bl = [str(x) for x in (albums_sec.get("blocklist_existing_albums") or []) if str(x)]
+    merged_bl = list(dict.fromkeys([*existing_bl, *suggested_bl]))
+    added_bl_count = len(merged_bl) - len(existing_bl)
+    albums_sec["blocklist_existing_albums"] = merged_bl
+
+    existing_canon = {
+        str(k): str(v)
+        for k, v in (albums_sec.get("canonical_album_map") or {}).items()
+    }
+    before_canon = len(existing_canon)
+    existing_canon.update(suggested_canon)
+    added_canon_count = len(existing_canon) - before_canon
+    albums_sec["canonical_album_map"] = existing_canon
+
+    target.write_text(
+        yaml.safe_dump(raw_cfg, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return backup_path, added_bl_count, added_canon_count
+
+
+def run_audit_albums(
+    config: AppConfig,
+    *,
+    apply_to_config: bool = False,
+    config_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run offline album audit, render Rich summary + hints, and optionally merge suggestions into config.yaml."""
     config.ensure_directories()
     report = audit_existing_albums(config)
 
@@ -374,6 +427,17 @@ def run_audit_albums(config: AppConfig) -> dict[str, Any]:
                 border_style="cyan",
             )
         )
+        if apply_to_config:
+            target_cfg = config_path or Path("config.yaml")
+            bak, added_bl, added_canon = apply_audit_suggestions_to_config(
+                report, config_path=target_cfg
+            )
+            console.print(
+                f"[bold green]Öneriler '{target_cfg}' dosyasına uygulandı[/bold green] "
+                f"(+{added_bl} blocklist, +{added_canon} canonical_album_map"
+                + (f" · yedek: {bak}" if bak else "")
+                + ")."
+            )
     else:
         console.print("[green]Örtüşen veya parçalanmış albüm grubu bulunamadı.[/green]")
 

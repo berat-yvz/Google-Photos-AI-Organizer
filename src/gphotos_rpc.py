@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import urllib.parse
@@ -425,12 +426,10 @@ class GPhotosRpcClient:
             )
 
         if hasattr(self.page, "wait_for_selector"):
-            try:
+            with contextlib.suppress(Exception):
                 await self.page.wait_for_selector(
                     'script[data-id="_gd"]', state="attached", timeout=10_000
                 )
-            except Exception:
-                pass
 
         extract_js = """() => {
                 let g = window.WIZ_global_data;

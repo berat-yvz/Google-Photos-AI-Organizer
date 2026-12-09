@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import webbrowser
 from pathlib import Path
-from typing import Optional
 
 import typer
 from rich.console import Console
@@ -19,9 +18,15 @@ from src.config import load_config
 from src.database import Database
 from src.executor import run_execute
 from src.geo_intelligence import OfflineGeoResolver
-from src.preview_report import build_preview_from_plan_file
+from src.maintenance import run_backfill_metadata, run_cleanup, run_doctor
+from src.preview_report import build_preview_from_plan_file, serve_plan_preview
 from src.safety import SafetyViolationError
-from src.vision_analyzer import DailyQuotaExhaustedError, MissingApiKeyError, run_analyze
+from src.vision_analyzer import (
+    DailyQuotaExhaustedError,
+    MissingApiKeyError,
+    run_analyze,
+    run_backfill_taxonomy,
+)
 
 app = typer.Typer(
     name="gphotos-organizer",
@@ -38,7 +43,7 @@ def init_login(
         "--cdp",
         help="Otomasyon bayrağı olmadan masaüstü Chrome'a CDP üzerinden bağlan.",
     ),
-    cdp_url: Optional[str] = typer.Option(
+    cdp_url: str | None = typer.Option(
         None,
         "--cdp-url",
         help="Açık bir Chrome remote-debugging adresine bağlan (ör. http://127.0.0.1:9222).",
@@ -50,13 +55,35 @@ def init_login(
     asyncio.run(run_init_login(config, cdp_mode=cdp, cdp_url=cdp_url))
 
 
+def _print_missing_api_key_panel(exc: Exception, env_target: Path) -> None:
+    console.print(
+        Panel.fit(
+            f"[bold red]{exc}[/bold red]\n\n"
+            "1. Google AI Studio üzerinden ücretsiz veya faturalı bir anahtar alın:\n"
+            "   [cyan]https://aistudio.google.com/apikey[/cyan]\n\n"
+            "2. Anahtarı ekrana yazdırmadan PowerShell üzerinden `.env` dosyasına eklemek için:\n"
+            "[green]$sec = Read-Host 'GEMINI_API_KEY (gizli)' -AsSecureString; "
+            "$key = [Runtime.InteropServices.Marshal]::PtrToStringAuto("
+            "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)); "
+            f"Add-Content -Path '{env_target}' -Value \"GEMINI_API_KEY=$key\"[/green]",
+            title="Gemini API Anahtarı Gerekli",
+            border_style="yellow",
+        )
+    )
+
+
 @app.command("scan")
 def scan(
     limit: int = typer.Option(200, "--limit", "-n", min=1, help="Kuyruğa alınacak hedef fotoğraf sayısı."),
-    skip_in_albums: Optional[bool] = typer.Option(
+    skip_in_albums: bool | None = typer.Option(
         None,
         "--skip-in-albums/--no-skip-in-albums",
         help="Halihazırda herhangi bir albümde bulunan fotoğrafları atla (varsayılan: config.yaml -> true).",
+    ),
+    skip_videos: bool | None = typer.Option(
+        None,
+        "--skip-videos/--no-skip-videos",
+        help="Videoları albümleme ve görsel analiz kuyruğundan hariç tut (varsayılan: config.yaml -> true).",
     ),
     skip_album_sync: bool = typer.Option(
         False,
@@ -87,6 +114,7 @@ def scan(
             config,
             limit=limit,
             skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
             sync_albums=not skip_album_sync,
             resume=resume,
             reset_cursor=reset_cursor,
@@ -111,14 +139,14 @@ def sync_albums_cmd(
 
 @app.command("sync-people")
 def sync_people_cmd(
-    max_clusters: Optional[int] = typer.Option(
+    max_clusters: int | None = typer.Option(
         None,
         "--max-clusters",
         min=1,
         max=200,
         help="Senkronize edilecek maksimum kişi/evcil hayvan kümesi sayısı.",
     ),
-    max_pages: Optional[int] = typer.Option(
+    max_pages: int | None = typer.Option(
         None,
         "--max-pages",
         min=1,
@@ -134,11 +162,16 @@ def sync_people_cmd(
 
 @app.command("audit-albums")
 def audit_albums_cmd(
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Önerilen blocklist ve canonical_album_map birleştirmelerini (.bak yedeği alarak) config.yaml dosyasına uygular.",
+    ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
     """Yerel veritabanındaki mevcut albümleri denetler, dondurma nedenlerini ve örtüşen albümleri listeler."""
     config = load_config(config_path)
-    run_audit_albums(config)
+    run_audit_albums(config, apply_to_config=apply, config_path=config_path)
 
 
 @app.command("geo-enrich")
@@ -190,7 +223,7 @@ def geo_enrich_cmd(
 
 @app.command("analyze")
 def analyze(
-    limit: Optional[int] = typer.Option(
+    limit: int | None = typer.Option(
         None,
         "--limit",
         "-n",
@@ -198,13 +231,18 @@ def analyze(
         help="Analiz edilecek maksimum temsilci fotoğraf sayısı (varsayılan: tüm bekleyenler).",
     ),
     batch_size: int = typer.Option(9, "--batch-size", min=1, max=16, help="Contact-sheet başına görsel sayısı."),
-    mode: Optional[str] = typer.Option(None, "--mode", help="Analiz modu: contact_sheet veya multi_image."),
-    skip_in_albums: Optional[bool] = typer.Option(
+    mode: str | None = typer.Option(None, "--mode", help="Analiz modu: contact_sheet veya multi_image."),
+    skip_in_albums: bool | None = typer.Option(
         None,
         "--skip-in-albums/--no-skip-in-albums",
         help="Albümde olan fotoğrafları analiz dışı bırak (varsayılan: config.yaml -> true).",
     ),
-    enrich_albums: Optional[bool] = typer.Option(
+    skip_videos: bool | None = typer.Option(
+        None,
+        "--skip-videos/--no-skip-videos",
+        help="Videoları görsel analiz dışı bırak (varsayılan: config.yaml -> true).",
+    ),
+    enrich_albums: bool | None = typer.Option(
         None,
         "--enrich-albums/--no-enrich-albums",
         help="Mevcut albümlerin örnek görsellerinden profil açıklaması üret.",
@@ -221,59 +259,57 @@ def analyze(
             batch_size=batch_size,
             mode=mode,
             skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
             enrich_albums=enrich_albums,
         )
     except MissingApiKeyError as exc:
-        console.print(
-            Panel.fit(
-                f"[bold red]{exc}[/bold red]\n\n"
-                "1. Google AI Studio üzerinden ücretsiz veya faturalı bir anahtar alın:\n"
-                "   [cyan]https://aistudio.google.com/apikey[/cyan]\n\n"
-                "2. Anahtarı ekrana yazdırmadan PowerShell üzerinden `.env` dosyasına eklemek için:\n"
-                "[green]$sec = Read-Host 'GEMINI_API_KEY (gizli)' -AsSecureString; "
-                "$key = [Runtime.InteropServices.Marshal]::PtrToStringAuto("
-                "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)); "
-                f"Add-Content -Path '{env_target}' -Value \"GEMINI_API_KEY=$key\"[/green]",
-                title="Gemini API Anahtarı Gerekli",
-                border_style="yellow",
-            )
-        )
+        _print_missing_api_key_panel(exc, env_target)
         raise typer.Exit(code=1) from None
 
 
 @app.command("plan")
 def plan(
-    min_album_size: Optional[int] = typer.Option(
+    min_album_size: int | None = typer.Option(
         None, "--min-album-size", min=1, help="Yeni çatı albümler için minimum fotoğraf sayısı."
     ),
-    merge_min_similarity: Optional[float] = typer.Option(
+    merge_min_similarity: float | None = typer.Option(
         None,
         "--merge-min-similarity",
         min=0.0,
         max=1.0,
         help="Mikro kümelerin birleştirilebilmesi için minimum kosinüs benzerliği.",
     ),
-    skip_in_albums: Optional[bool] = typer.Option(
+    skip_in_albums: bool | None = typer.Option(
         None,
         "--skip-in-albums/--no-skip-in-albums",
         help="Albümde olan fotoğrafları planlama dışı bırak (varsayılan: config.yaml -> true).",
     ),
-    enable_abtt_csls: Optional[bool] = typer.Option(
+    skip_videos: bool | None = typer.Option(
+        None,
+        "--skip-videos/--no-skip-videos",
+        help="Videoları planlama dışı bırak (varsayılan: config.yaml -> true).",
+    ),
+    embedding_provider: str | None = typer.Option(
+        None,
+        "--embedding-provider",
+        help="Embedding sağlayıcısı: gemini, ollama veya local_tfidf (varsayılan: config.yaml).",
+    ),
+    enable_abtt_csls: bool | None = typer.Option(
         None,
         "--abtt/--no-abtt",
         help="ABTT ve CSLS benzerlik düzeltmesini aç/kapat (varsayılan: config.yaml).",
     ),
-    enable_borderline_judge: Optional[bool] = typer.Option(
+    enable_borderline_judge: bool | None = typer.Option(
         None,
         "--judge/--no-judge",
         help="Sınırda kalan mevcut albüm eşleşmeleri için LLM doğrulamasını aç/kapat.",
     ),
-    enable_session_smoothing: Optional[bool] = typer.Option(
+    enable_session_smoothing: bool | None = typer.Option(
         None,
         "--session-smoothing/--no-session-smoothing",
         help="Aynı çekim oturumundaki (zaman/GPS) kararsız kareleri baskın albüme ekle.",
     ),
-    cluster_algorithm: Optional[str] = typer.Option(
+    cluster_algorithm: str | None = typer.Option(
         None,
         "--cluster-algo",
         help="Kümeleme algoritması: agglomerative, hdbscan veya finch (varsayılan: config.yaml).",
@@ -283,7 +319,7 @@ def plan(
         "--only-cached-embeddings",
         help="Yeni embedding API çağrısı yapma; yalnızca önbellekte vektörü olan ve gürültü fotoğraflarını planla.",
     ),
-    output: Optional[Path] = typer.Option(
+    output: Path | None = typer.Option(
         None, "--output", "-o", help="Çıktı plan.json dosya yolu."
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
@@ -297,6 +333,8 @@ def plan(
             min_album_size=min_album_size,
             merge_min_similarity=merge_min_similarity,
             skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
+            embedding_provider=embedding_provider,
             enable_abtt_csls=enable_abtt_csls,
             enable_borderline_judge=enable_borderline_judge,
             enable_session_smoothing=enable_session_smoothing,
@@ -317,37 +355,48 @@ def plan(
         )
         raise typer.Exit(code=1) from None
     except MissingApiKeyError as exc:
-        console.print(
-            Panel.fit(
-                f"[bold red]{exc}[/bold red]\n\n"
-                "1. Google AI Studio üzerinden ücretsiz bir anahtar alın:\n"
-                "   [cyan]https://aistudio.google.com/apikey[/cyan]\n\n"
-                "2. Anahtarı ekrana yazdırmadan PowerShell üzerinden `.env` dosyasına eklemek için:\n"
-                "[green]$sec = Read-Host 'GEMINI_API_KEY (gizli)' -AsSecureString; "
-                "$key = [Runtime.InteropServices.Marshal]::PtrToStringAuto("
-                "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)); "
-                f"Add-Content -Path '{env_target}' -Value \"GEMINI_API_KEY=$key\"[/green]",
-                title="Gemini API Anahtarı Gerekli",
-                border_style="yellow",
-            )
-        )
+        _print_missing_api_key_panel(exc, env_target)
+        raise typer.Exit(code=1) from None
+    except ValueError as exc:
+        console.print(f"[bold red]Hata:[/bold red] {exc}")
         raise typer.Exit(code=1) from None
 
 
 @app.command("preview")
 def preview_cmd(
-    plan_file: Optional[Path] = typer.Option(None, "--plan", help="Önizlenecek plan.json yolu."),
-    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Çıktı HTML dosya yolu."),
+    plan_file: Path | None = typer.Option(None, "--plan", help="Önizlenecek plan.json yolu."),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Çıktı HTML dosya yolu."),
     open_browser: bool = typer.Option(
         False,
         "--open",
         help="Oluşturulan HTML önizlemeyi varsayılan tarayıcıda aç.",
     ),
+    serve: bool = typer.Option(
+        False,
+        "--serve",
+        help="Düzenlemeleri doğrudan plan.json ve SQLite'a kaydeden yerel önizleme sunucusunu başlat.",
+    ),
+    port: int = typer.Option(
+        8765,
+        "--port",
+        min=0,
+        max=65535,
+        help="--serve modu için yerel HTTP portu (varsayılan: 8765).",
+    ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Mevcut plan.json dosyası için çevrimdışı interaktif HTML önizleme üretir."""
+    """Mevcut plan.json dosyası için interaktif HTML önizleme üretir veya yerel edit sunucusu açar."""
     config = load_config(config_path)
     try:
+        if serve:
+            serve_plan_preview(
+                config,
+                plan_path=plan_file,
+                output_path=output,
+                port=port,
+                open_browser=open_browser,
+            )
+            return
         out_path = build_preview_from_plan_file(
             config,
             plan_path=plan_file,
@@ -363,13 +412,13 @@ def preview_cmd(
 
 @app.command("execute")
 def execute(
-    plan_file: Optional[Path] = typer.Option(None, "--plan", help="Onaylanmış plan.json yolu."),
+    plan_file: Path | None = typer.Option(None, "--plan", help="Onaylanmış plan.json yolu."),
     execute_flag: bool = typer.Option(
         False,
         "--execute",
         help="Onaylı planı Google Fotoğraflar'a uygular (verilmezse dry-run önizleme gösterir).",
     ),
-    limit_actions: Optional[int] = typer.Option(
+    limit_actions: int | None = typer.Option(
         None, "--limit-actions", min=1, help="Tek seferde uygulanacak maksimum yazma aksiyonu."
     ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
@@ -465,6 +514,161 @@ def status(
                 str(row["last_executed_at"] or "-"),
             )
         console.print(hist_table)
+
+
+@app.command("backfill-metadata")
+def backfill_metadata_cmd(
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Dosya adından tarih (taken_at_ms) ve kaynak ipucunu (source_hint) çevrimdışı olarak DB'de tamamlar."""
+    config = load_config(config_path)
+    run_backfill_metadata(config)
+
+
+@app.command("backfill-taxonomy")
+def backfill_taxonomy_cmd(
+    limit: int | None = typer.Option(
+        None, "--limit", "-n", min=1, help="Taksonomisi güncellenecek maksimum kayıt sayısı."
+    ),
+    batch_size: int = typer.Option(40, "--batch-size", min=1, max=100, help="İstek başına kayıt sayısı."),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Eski vision_analyses kayıtlarının primary_domain/social_context/activity_label alanlarını metin modeliyle doldurur (0 Vision kotası)."""
+    config = load_config(config_path)
+    env_target = Path.cwd() / ".env"
+    try:
+        run_backfill_taxonomy(config, limit=limit, batch_size=batch_size)
+    except MissingApiKeyError as exc:
+        _print_missing_api_key_panel(exc, env_target)
+        raise typer.Exit(code=1) from None
+    except DailyQuotaExhaustedError as exc:
+        console.print(f"[bold red]Günlük kota doldu:[/bold red] {exc}")
+        raise typer.Exit(code=1) from None
+
+
+@app.command("cleanup")
+def cleanup_cmd(
+    execute_flag: bool = typer.Option(
+        False, "--execute", help="Önizleme yerine dosyaları gerçekten diskten siler."
+    ),
+    include_thumbs: bool = typer.Option(
+        False,
+        "--include-thumbs",
+        help="Organize edilmiş/atlanmış öğelerin yerel thumbnail dosyalarını da temizle (thumb_path sıfırlanır).",
+    ),
+    no_contact_sheets: bool = typer.Option(
+        False,
+        "--no-contact-sheets",
+        help="Geçici contact_sheets/ görsellerini silme.",
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Geçici contact-sheet görsellerini ve isteğe bağlı olarak tamamlanmış thumbnail önbelleğini temizler (varsayılan: dry-run)."""
+    config = load_config(config_path)
+    run_cleanup(
+        config,
+        delete_contact_sheets=not no_contact_sheets,
+        delete_completed_thumbs=include_thumbs,
+        execute=execute_flag,
+    )
+
+
+@app.command("doctor")
+def doctor_cmd(
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Yapılandırma, API anahtarı, Chrome profili, SQLite bütünlüğü ve bekleyen kuyrukların sağlığını kontrol eder."""
+    config = load_config(config_path)
+    run_doctor(config, config_path=config_path)
+
+
+@app.command("run")
+def run_pipeline_cmd(
+    limit: int = typer.Option(200, "--limit", "-n", min=1, help="Tarama adımında kuyruğa alınacak fotoğraf sayısı."),
+    resume: bool = typer.Option(True, "--resume/--no-resume", help="Taramada kaldığı imleçten devam et."),
+    skip_in_albums: bool | None = typer.Option(
+        None, "--skip-in-albums/--no-skip-in-albums", help="Albümdeki öğeleri atla."
+    ),
+    skip_videos: bool | None = typer.Option(
+        None, "--skip-videos/--no-skip-videos", help="Videoları atla (varsayılan: config.yaml -> true)."
+    ),
+    cluster_algorithm: str | None = typer.Option(
+        None, "--cluster-algo", help="Kümeleme algoritması: agglomerative, hdbscan veya finch."
+    ),
+    embedding_provider: str | None = typer.Option(
+        None, "--embedding-provider", help="Embedding sağlayıcısı: gemini, ollama veya local_tfidf."
+    ),
+    auto_cached_fallback: bool = typer.Option(
+        True,
+        "--auto-cached-fallback/--no-auto-cached-fallback",
+        help="Embedding günlük kotası dolarsa otomatik olarak --only-cached-embeddings ile planı tamamla.",
+    ),
+    open_preview: bool = typer.Option(
+        False, "--open", help="Tamamlandığında HTML önizlemeyi tarayıcıda aç."
+    ),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Güvenli uçtan uca dry-run orkestratörü: scan -> analyze -> plan -> preview (execute çalıştırmaz)."""
+    config = load_config(config_path)
+    env_target = Path.cwd() / ".env"
+
+    console.rule("[bold cyan]Adım 1/3 — Tarama (scan)[/bold cyan]")
+    asyncio.run(
+        run_scan(
+            config,
+            limit=limit,
+            skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
+            resume=resume,
+        )
+    )
+
+    console.rule("[bold cyan]Adım 2/3 — Görsel Analiz (analyze)[/bold cyan]")
+    try:
+        run_analyze(
+            config,
+            skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
+        )
+    except MissingApiKeyError as exc:
+        _print_missing_api_key_panel(exc, env_target)
+        raise typer.Exit(code=1) from None
+
+    console.rule("[bold cyan]Adım 3/3 — Planlama ve Önizleme (plan + preview)[/bold cyan]")
+    try:
+        run_plan(
+            config,
+            skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
+            embedding_provider=embedding_provider,
+            cluster_algorithm=cluster_algorithm,
+        )
+    except DailyQuotaExhaustedError as exc:
+        if not auto_cached_fallback:
+            console.print(f"[bold red]Günlük embedding kotası doldu:[/bold red] {exc}")
+            raise typer.Exit(code=1) from None
+        console.print(
+            "[yellow]Embedding günlük kotası doldu — önbellekteki vektörlerle yedek plan oluşturuluyor...[/yellow]"
+        )
+        run_plan(
+            config,
+            skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
+            embedding_provider=embedding_provider,
+            cluster_algorithm=cluster_algorithm or "hdbscan",
+            only_cached_embeddings=True,
+        )
+    except MissingApiKeyError as exc:
+        _print_missing_api_key_panel(exc, env_target)
+        raise typer.Exit(code=1) from None
+
+    preview_path = config.resolve_path(config.paths.plan_preview_path)
+    console.print(
+        f"[bold green]Dry-Run akışı tamamlandı.[/bold green] Önizleme: {preview_path}\n"
+        "[dim]Onaylıyorsanız uygulamak için `python main.py execute --execute` çalıştırın.[/dim]"
+    )
+    if open_preview and preview_path.exists():
+        webbrowser.open(preview_path.resolve().as_uri())
 
 
 if __name__ == "__main__":

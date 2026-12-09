@@ -11,6 +11,7 @@ scan:
   library_source: "library"
   page_size: 500
   skip_in_albums: true
+  skip_videos: true
   album_sample_count: 5
   burst_hamming_threshold: 5
   burst_max_gap_seconds: 180
@@ -48,8 +49,11 @@ vision:
   model: "gemini-3.5-flash-lite"
   fallback_model: "gemma-4-31b-it"
   text_model: "gemma-4-31b-it"
+  embedding_provider: "gemini"
   embedding_model: "gemini-embedding-001"
   embedding_output_dim: null
+  ollama_base_url: "http://127.0.0.1:11434"
+  ollama_embedding_model: "bge-m3"
   mode: "contact_sheet"
   grid_rows: 3
   grid_cols: 3
@@ -57,6 +61,7 @@ vision:
   single_image_resolution: "LOW"
   low_confidence_threshold: 0.65
   skip_in_albums: true
+  skip_videos: true
   enable_filename_prefilter: true
   enable_screen_aspect_prefilter: true
   screen_aspect_ui_flatness_threshold: 0.22
