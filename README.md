@@ -452,7 +452,7 @@ Google-Photos-AI-Organizer/
 ├── kaynakca/                    # Araştırma ve kaynakça bilgi veritabanı
 │   ├── README.md                # Kaynakça kullanım kılavuzu ve iş akışı
 │   ├── KATALOG.md               # Tüm makale/doküman kaynaklarının merkezi indeksi
-│   ├── ARASTIRMA_KONULARI.md    # Projeyle ilgili 66 araştırma konusunun sistematik haritası
+│   ├── ARASTIRMA_KONULARI.md    # Projeyle ilgili 87 araştırma konusunun sistematik haritası
 │   ├── SABLON_KAYNAK.md         # Yeni kaynak ekleme şablonu
 │   ├── makaleler/               # Akademik makale özetleri
 │   ├── dokumanlar/              # API, model ve kütüphane dokümantasyon notları
@@ -524,7 +524,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 - [kaynakca/README.md](kaynakca/README.md): Yeni kaynak ekleme, dosya adlandırma ve durum takibi (`planlandı` → `inceleniyor` → `uygulandı`) kılavuzu.
 - [kaynakca/KATALOG.md](kaynakca/KATALOG.md): Kod tabanında halihazırda uygulanan (PhotoTOC, FINCH, ABTT, CSLS, HDBSCAN, GeoNames, dHash, Laplacian vb.) ve araştırılacak aday kaynakların merkezi indeksi.
-- [kaynakca/ARASTIRMA_KONULARI.md](kaynakca/ARASTIRMA_KONULARI.md): VLM maliyet optimizasyonundan çok görünümlü kümelemeye, kişisel çok modlu bellek (RAG), MCP sunucusu, medya türleri ve cihaz-içi gizliliğe kadar **15 ana alanda 66 araştırma konusunun** haritası.
+- [kaynakca/ARASTIRMA_KONULARI.md](kaynakca/ARASTIRMA_KONULARI.md): VLM maliyet optimizasyonundan çok görünümlü kümelemeye, kişisel çok modlu bellek (RAG), MCP sunucusu, medya türleri, cihaz-içi gizlilik, model/kota/TCO ekonomisi ve donanım benchmarklarına kadar **20 ana alanda 87 araştırma konusunun** haritası.
 - [kaynakca/SABLON_KAYNAK.md](kaynakca/SABLON_KAYNAK.md): Edindiğimiz yeni makale, dokümantasyon ve benchmark notlarını standart biçimde eklemek için şablon.
 
 ---

@@ -1,12 +1,12 @@
 # Kaynakça Kataloğu (Merkezi İndeks)
 
-Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **15 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **290+ akademik/teknik kaynağı** tek bir indeks altında toplar.
+Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **20 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **380+ akademik/teknik kaynağı** tek bir indeks altında toplar.
 
 **Durum Kodları:** `uygulandı` · `inceleniyor` · `planlandı` · `reddedildi` · `arşiv`
 
 ---
 
-## 1. Kapsamlı Araştırma Dosyaları (15 Ana Alan / 66 Alt Konu)
+## 1. Kapsamlı Araştırma Dosyaları (20 Ana Alan / 87 Alt Konu)
 
 | Alan | Araştırma Dosyası | Kapsanan Alt Konular | Öne Çıkan Öncelikli Bulgular | İlgili `src/` Modülleri |
 | :---: | :--- | :---: | :--- | :--- |
@@ -25,6 +25,11 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **1
 | **13** | [13-ajan-protokolleri-mcp-ve-ekosistem-entegrasyonlari.md](dokumanlar/13-ajan-protokolleri-mcp-ve-ekosistem-entegrasyonlari.md) | 4 | `FastMCP` yerel MCP sunucusu + `stderr` izolasyonu + Elicitation, Google Takeout `.supplemental-metadata.json` 51-karakter kesme & `(N)` eşleme, `PhotoReadBackend`/`PhotoWriteBackend` (Immich v3 / PhotoPrism / NAS), Picker API hibrit akış | `gphotos_rpc.py`, `executor.py`, `main.py` |
 | **14** | [14-medya-turleri-metadata-kurtarma-ve-gorsel-zenginlestirme.md](notlar/14-medya-turleri-metadata-kurtarma-ve-gorsel-zenginlestirme.md) | 4 | Android/Apple/Samsung Live & Motion Photo (`not is_live_photo` koruması), `EWgK9e` `size_bytes` ile RAW+JPEG eşleme, DEW/*Blind Dates*/WACV 2026 görsel tarih tahmini & `date_confidence`, WCAG 2.2 / IPTC 2025.1 `alt_text` & albüm anlatısı | `metadata_utils.py`, `db_schema.py`, `auth_and_scraper.py` |
 | **15** | [15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md](notlar/15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md) | 4 | AWQ vs GGUF (`Q4_K_M` + `mmproj` F16) & ONNX Runtime DirectML/OpenVINO/CoreML/QNN, bulut-öncesi yerel `sensitive_excluded` kalkanı (NudeNet + ICAO MRZ/TCKN/Luhn), Partner Sharing `is_owned`, *ChronoProfiler* + PELT/BOCPD yaşam evreleri | `safety.py`, `config.py`, `db_schema.py`, `vision_analyzer.py` |
+| **16** | [16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md](dokumanlar/16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md) | 4 | VLM matrisi (`gemini-3.5-flash-lite` → `gemma-4-31b-it`, `Gemma 4 26B-A4B` MoE, `Qwen3-VL`, `Llama 4 Scout`, `GPT-4.1 mini`, `Claude Haiku 4.5`), metin/RPD kıyaslaması, `gemini-embedding-001/2` vs `bge-m3` vs `SigLIP 2`/`Jina CLIP v2`, hafif ONNX (`NIMA`, `SSCD`, `NudeNet v3`, `RapidOCR`, `MobileNetV3`) | `config.yaml`, `vision_analyzer.py`, `embeddings.py` |
+| **17** | [17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md](dokumanlar/17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md) | 5 | Google AI Studio / OpenRouter / Groq / Mistral / Together / Fireworks RPM-TPM-RPD kotaları, görsel token formülleri (3×3 contact-sheet `-88.9%`), %50 Batch API indirimi & Context Caching, 1K–100K fotoğraf için TCO modellemesi | `config.yaml`, `maintenance.py`, `vision_analyzer.py` |
+| **18** | [18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md](dokumanlar/18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md) | 4 | `google-genai` + ince `openai` SDK adaptörü (`litellm` 1.23s import yükünden kaçınma), Token Bucket + Circuit Breaker + Tenacity 3 katmanlı savunma, `XGrammar` / `llguidance` / `response_json_schema`, `api_usage_log` token/maliyet telemetrisi & `cached_content_token_count` kuralı | `requirements.txt`, `vision_analyzer.py`, `database.py`, `models.py` |
+| **19** | [19-yerel-model-calistirma-motorlari-ve-optimizasyon.md](dokumanlar/19-yerel-model-calistirma-motorlari-ve-optimizasyon.md) | 4 | `Ollama` / `llama.cpp` / `LM Studio` / `mlx-vlm` / `OpenVINO` / `vLLM` kıyaslaması, `Q4_K_M` + **`mmproj` F16/Q8_0 zorunluluğu** + `q8_0` KV-cache, CUDA vs Vulkan vs Metal vs OpenVINO vs NPU gerçeği, fazlar arası `keep_alive: 0` & `num_ctx: 4096` bellek yönetimi | `embeddings.py`, `config.yaml`, `vision_analyzer.py` |
+| **20** | [20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md](benchmarklar/20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md) | 5 | 4 donanım kademesi (4–8 GB CPU → Apple M4 Pro), 200–200K fotoğraf süre modellemesi, `clustering.py` $13N^2$ OOM duvarı (50K=32.5 GB, 200K=520 GB → seyrek FINCH/bloklama), PL1/PL2 termal kısma & pil koruması, hibrit split-pipeline | `config.yaml`, `auth_and_scraper.py`, `clustering.py` |
 
 ---
 
@@ -46,7 +51,7 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **1
 
 ---
 
-## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-066`)
+## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-086`)
 
 *(Her bir kaynağın detaylı analizi ve tüm alt referansları ilgili alan dosyasında yer alır.)*
 
@@ -107,3 +112,14 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **1
 | **K-064** | Google Photos *Partner Sharing* & *ShareInfo* Semantics | 15 | `inceleniyor` | `is_owned=false` sanal görünüm vs Auto-Save ve çok-katkıcı albüm politikası | [Alan 15](notlar/15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md) · [Partner Sharing Help](https://support.google.com/photos/answer/7378858?hl=en) |
 | **K-065** | *ReaLMem / ChronoProfiler* (2026) & *NTCIR-Lifelog* (Gurrin et al.) | 15 | `inceleniyor` | Tam yerel yaşam evresi / persona çıkarımı (buluta sızdırmadan) | [Alan 15](notlar/15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md) · [arXiv:2609.19167](https://arxiv.org/pdf/2609.19167) |
 | **K-066** | Adams & MacKay (2007) — *BOCPD* & Killick et al. (JASA 2012) — *PELT* | 15 | `inceleniyor` | Fotoğraf akışından taşınma, mezuniyet, yeni hobi gibi yaşam kırılma noktaları | [Alan 15](notlar/15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md) · [arXiv:0710.3742](https://www.alphaxiv.org/abs/0710.3742) |
+| **K-067** | *Gemma 4 Technical Deep Dive (26B-A4B MoE / 31B)* & *Qwen3-VL* & *Llama 4 Scout* | 16 | `inceleniyor` | VLM seçim matrisi, MoE hızlandırması ve TR/EN çok modlu doğruluk | [Alan 16](dokumanlar/16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md) · [Ollama Gemma 4](https://ollama.com/library/gemma4:26b) |
+| **K-068** | *Gemini Embedding 2*, *Jina CLIP v2* (arXiv:2412.08802) & *NudeNet v3* / *PP-OCRv5* | 16 | `inceleniyor` | Çok modlu gömme (MTEB 69.9) ve 3–40 ms CPU yardımcı ONNX modelleri | [Alan 16](dokumanlar/16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md) · [arXiv:2412.08802](https://arxiv.org/html/2412.08802v1) |
+| **K-069** | *Gemini API Pricing, Rate Limits & Media Resolution Docs* | 17 | `inceleniyor` | Free Tier vs Tier 1–3 RPM/RPD, 280/560/1120 tok ve Gemma 4 görsel bütçesi | [Alan 17](dokumanlar/17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md) · [Gemini Pricing](https://ai.google.dev/gemini-api/docs/pricing) |
+| **K-070** | *OpenRouter / Groq / Mistral / Together / Fireworks Limits* & *LLM Batch API* | 17 | `inceleniyor` | %50 Batch API indirimi, Context Caching ve 1K–100K TCO modelleri | [Alan 17](dokumanlar/17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md) · [Batch API Guide](https://leanlm.ai/blog/llm-batch-api) |
+| **K-071** | *Why Is LiteLLM Slow?* & *OpenAI SDK Compatible APIs* | 18 | `inceleniyor` | `litellm` 1.23s import maliyetine karşı `google-genai` + ince `openai` adaptörü | [Alan 18](dokumanlar/18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md) · [LiteLLM Overhead](https://www.swarms.ai/blog/why-is-litellm-slow) |
+| **K-072** | *XGrammar* (MLSys 2025), *llguidance* & *Gemini `response_json_schema`* | 18 | `inceleniyor` | <50 µs/token kısıtlı JSON kod çözme ve Pydantic son-doğrulama | [Alan 18](dokumanlar/18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md) · [Structured Decoding](https://www.beri.net/article/structured-output-engines-buyers-guide-llguidance-xgrammar-outlines-schema-validation) |
+| **K-073** | *OpenTelemetry GenAI v0.1.0* & `google-genai` `cached_content_token_count` | 18 | `inceleniyor` | `api_usage_log` maliyet/gecikme sütunları ve önbellek token çift-sayım koruması | [Alan 18](dokumanlar/18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md) · [OTel GenAI](https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0) |
+| **K-074** | `llama.cpp` Multimodal Docs & `ias-vlm-quantization-edge` (71k Bench) | 19 | `inceleniyor` | `Q4_K_M` ağırlık + **`mmproj` F16/Q8_0** ile OCR/görsel kayıp önleme | [Alan 19](dokumanlar/19-yerel-model-calistirma-motorlari-ve-optimizasyon.md) · [llama.cpp Multimodal](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md) |
+| **K-075** | *MLX-VLM* (arXiv:2601.19139), *OpenVINO GenAI* & *Ollama `keep_alive`/KV-Cache* | 19 | `inceleniyor` | Apple Silicon/Intel Arc hızlandırma, `q8_0` KV-cache ve fazlar arası `keep_alive: 0` | [Alan 19](dokumanlar/19-yerel-model-calistirma-motorlari-ve-optimizasyon.md) · [arXiv:2601.19139](https://arxiv.org/html/2601.19139) |
+| **K-076** | *Silicon Showdown* (arXiv:2605.00519) & *Edge Sustained Load* (arXiv:2603.23640) | 20 | `inceleniyor` | 4–32 GB donanım kademeleri, PL1/PL2 termal kısma ve AC güç zorunluluğu | [Alan 20](benchmarklar/20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md) · [arXiv:2605.00519](https://arxiv.org/pdf/2605.00519v1) |
+| **K-077** | *End-Edge-Cloud Split Computing* (arXiv:2612.10434) & *HDBSCAN/FINCH Scaling* | 20 | `inceleniyor` | 50K–200K fotoğrafta $13N^2$ OOM duvarını aşma ve hibrit split-pipeline | [Alan 20](benchmarklar/20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md) · [arXiv:2612.10434](https://arxiv.org/html/2612.10434v1) |

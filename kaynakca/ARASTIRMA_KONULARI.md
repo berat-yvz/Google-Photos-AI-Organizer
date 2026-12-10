@@ -159,3 +159,54 @@ Her konu başlığı için ilgili kod modülleri (`src/`) ve somut araştırma s
 64. **Hassas Fotoğraf Tespiti ve Otomatik Karantina Kalkanı (`sensitive_excluded`):** Buluta thumbnail göndermeden önce NudeNet/*UnsafeBench* + RapidOCR/ICAO MRZ/TCKN/Luhn/tıbbi belge yerel filtresi.
 65. **Aile Paylaşımı (Partner Sharing) ve Ortak Albüm Çakışma/Senkronizasyon Çözümlemesi:** `is_owned=false` sanal görünüm vs Auto-Save, `laUYf` koruması ve çok-katkıcı tekilleştirme.
 66. **Kullanıcı Alışkanlıklarına Göre Kişisel Yaşam Evreleri Modellemesi:** *ReaLMem / ChronoProfiler*, *NTCIR-Lifelog* ve PELT/BOCPD kırılma noktası algoritmalarıyla tam yerel profilleme.
+
+---
+
+## 16. Bulut ve Açık Ağırlıklı VLM / LLM / Embedding Model Ekosistemi
+*İlgili modüller:* `config.yaml`, `src/vision_analyzer.py`, `src/embeddings.py` · *Rapor:* [16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md](dokumanlar/16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md)
+
+67. **Fotoğraf Etiketleme ve Contact-Sheet Anlama İçin VLM Seçim Matrisi:** Gemini Flash-Lite, Gemma 4 (`E4B`/`26B-A4B`/`31B`), GPT-4.1/4o-mini, Claude Haiku 4.5, Qwen3-VL ve Llama 4 Scout kıyaslaması.
+68. **Yüksek RPD Sınırda Hakemlik ve Albüm Adlandırma İçin Metin Modelleri:** Gemma 4 31B (~14.400 RPD), Qwen3 (Groq), Mistral Small 3.1/3.2 ve DeepSeek V3 TR/EN değerlendirmesi.
+69. **Çok Dilli (TR/EN) Fotoğraf Getirimi İçin Çok Modlu vs. Metin Gömme Modelleri:** `gemini-embedding-001/2`, `text-embedding-3`, Cohere Embed v4, `bge-m3`, `SigLIP 2`, `OpenCLIP` ve `Jina CLIP v2`.
+70. **Uzmanlaşmış Hafif Görsel ve Yardımcı ONNX Modelleri:** `NIMA`, `CLIP-IQA`, `SSCD`, `NudeNet v3`, `RapidOCR PP-OCRv4/v5/v6` ve `MobileNetV3`.
+
+---
+
+## 17. API Kotaları, Fiyatlandırma, Token Limitleri ve Ücretsiz/Ücretli Plan Ekonomisi
+*İlgili modüller:* `config.yaml`, `src/maintenance.py`, `src/vision_analyzer.py` · *Rapor:* [17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md](dokumanlar/17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md)
+
+71. **Sağlayıcılar Arası Ücretsiz vs. Ücretli Plan Hız/Günlük Kota Mimarisi (RPM/TPM/RPD):** Google AI Studio, OpenRouter, Groq, Mistral, Together, Fireworks ve Hugging Face Inference.
+72. **VLM'lerde Görsel Tokenizasyon ve Çözünürlük Maliyet Formülleri:** Gemini 280/560/1120/2240, Gemma 4 değişken bütçe, OpenAI tile/patch, Claude `(W*H)/750` ve Qwen2.5/3-VL dinamik yamaları.
+73. **Büyük Kütüphaneler İçin %50 İndirimli Asenkron Batch API vs. Gerçek Zamanlı Pipeline:** Gemini Batch API ve çıktı token hakimiyetini düşürme.
+74. **Tekrarlayan Sistem Yönergeleri ve Albüm Katalogları İçin Prompt/Context Caching:** Gemini Implicit/Explicit Caching (≥2.048/4.096 token statik önek).
+75. **1.000 / 10.000 / 50.000 / 100.000 Fotoğraflık Kütüphaneler İçin TCO Modellemesi:** Çok günlü ücretsiz katman, ücretli hızlı/batch katman ve yerel elektrik maliyeti karşılaştırması.
+
+---
+
+## 18. AI Geliştirici Araçları, SDK'lar, Yönlendirme ve Yapısal Çıktı Çerçeveleri
+*İlgili modüller:* `requirements.txt`, `src/vision_analyzer.py`, `src/database.py`, `src/models.py` · *Rapor:* [18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md](dokumanlar/18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md)
+
+76. **Sağlayıcıdan Bağımsız LLM/VLM Geçidi ve Yönlendirme Araçları:** `google-genai`, `openai` SDK uyumlu uç noktalar, `litellm` import maliyeti, `instructor`, `outlines` ve `pydantic-ai`.
+77. **Katılımsız Toplu İşler İçin Çoklu Sağlayıcı Yük Devretme, Devre Kesici ve Kota Zamanlayıcıları:** Token Bucket + Circuit Breaker + Tenacity jitter 3 katmanlı savunma.
+78. **Kısıtlı Kod Çözme (Constrained Decoding) ve Dilbilgisi Güdümlü JSON Motorları:** `XGrammar`, `llguidance`, `llama.cpp` GBNF ve Gemini `response_json_schema`.
+79. **Yerel AI Gözlemlenebilirliği, Token Muhasebesi ve Maliyet/Gecikme Telemetrisi:** OpenTelemetry GenAI `gen_ai.*`, `api_usage_log` genişletmeleri ve `cached_content_token_count` çift-sayım koruması.
+
+---
+
+## 19. Yerel Model Çalıştırma Motorları ve Çıkarım Optimizasyonu
+*İlgili modüller:* `src/embeddings.py`, `config.yaml`, `src/vision_analyzer.py` · *Rapor:* [19-yerel-model-calistirma-motorlari-ve-optimizasyon.md](dokumanlar/19-yerel-model-calistirma-motorlari-ve-optimizasyon.md)
+
+80. **Tüketici Donanımı İçin Yerel Çıkarım Motoru Karşılaştırması:** `Ollama`, `llama.cpp` (`llama-server`), `LM Studio`, `mlx-vlm`, `OpenVINO GenAI`, `vLLM`, `SGLang` ve `ONNX Runtime`.
+81. **Çok Modlu VLM'lerde Ağırlık, KV-Cache ve `mmproj` Kuantizasyon Dengesi:** `GGUF Q4_K_M`/`Q5_K_M`, `q8_0` KV-cache ve `mmproj` F16/Q8_0 hassasiyet koruması.
+82. **Tüketici Cihazlarında Donanım Hızlandırma Arka Uçları:** `CUDA`, `Vulkan`, `ROCm`, `Metal/MLX`, `DirectML`, `OpenVINO`, `QNN NPU` ve `AVX2/AVX-512`.
+83. **Bellek Ayak İzi Optimizasyonu:** Fazlar arası dinamik model boşaltma (`keep_alive: 0`), `num_ctx` ayarı, Flash Attention, Speculative Decoding ve `mmap`.
+
+---
+
+## 20. Donanım Gereksinimleri, Termal Kısıtlar ve Çalışma Süresi Benchmarkları
+*İlgili modüller:* `config.yaml`, `src/auth_and_scraper.py`, `src/clustering.py` · *Rapor:* [20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md](benchmarklar/20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md)
+
+84. **Minimum, Önerilen ve Optimal Donanım Kademeleri:** 4–8 GB CPU, 16 GB iGPU/NPU, 8–16 GB VRAM dGPU ve Apple Silicon 16–32 GB+ Unified Memory kapasite sınırları.
+85. **Kütüphane Boyutuna Göre Uçtan Uca Çalışma Süresi ve Verim Modellemesi:** 200 / 2.000 / 10.000 / 50.000 / 200.000 fotoğraf için faz bazlı süre tabloları.
+86. **Darboğaz Profilleme:** Ağ/RPC gecikmesi vs. thumbnail I/O vs. VLM TTFT vs. `clustering.py` $13N^2$ bellek duvarı.
+87. **Termal Kısma, Pil/Güç Tüketimi ve Hibrit Split-Pipeline Mimarileri:** PL1/PL2 `Tau` penceresi, AC güç zorunluluğu, görev-döngüsü soğutma ve bulut+yerel bölünmüş hatlar.
