@@ -81,6 +81,8 @@ class VisionConfig(BaseModel):
     screen_aspect_ui_flatness_threshold: float = Field(default=0.22, ge=0.05, le=0.95)
     enable_blur_prefilter: bool = True
     blur_laplacian_threshold: float = Field(default=28.0, ge=0.0, le=500.0)
+    enable_blur_block_guard: bool = True
+    blur_block_threshold: float = Field(default=60.0, ge=0.0, le=2000.0)
     enrich_existing_albums: bool = True
     auto_clean_contact_sheets: bool = True
     max_retries: int = Field(default=5, ge=1, le=10)

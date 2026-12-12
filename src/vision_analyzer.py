@@ -24,6 +24,7 @@ from src.contact_sheet import (
     build_album_sample_sheet,
     build_contact_sheet,
     choose_grid_dimensions,
+    compute_blockwise_sharpness,
     compute_laplacian_sharpness,
     compute_ui_flatness_ratio,
 )
@@ -248,6 +249,11 @@ def detect_zero_token_noise(row: Any, config: AppConfig) -> tuple[str, str, floa
             else compute_laplacian_sharpness(thumb_path)
         )
         if sharpness < config.vision.blur_laplacian_threshold:
+            if config.vision.enable_blur_block_guard:
+                block_sharpness = compute_blockwise_sharpness(thumb_path)
+                if block_sharpness >= config.vision.blur_block_threshold:
+                    # Sharp subject region (bokeh portrait / panning / smooth-sky frame): keep for VLM analysis.
+                    return None
             return (
                 "blurry",
                 "blur_prefilter",

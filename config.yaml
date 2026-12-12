@@ -67,6 +67,8 @@ vision:
   screen_aspect_ui_flatness_threshold: 0.22
   enable_blur_prefilter: true
   blur_laplacian_threshold: 28.0
+  enable_blur_block_guard: true
+  blur_block_threshold: 60.0
   enrich_existing_albums: true
   auto_clean_contact_sheets: true
   max_retries: 5

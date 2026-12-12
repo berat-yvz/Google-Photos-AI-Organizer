@@ -53,6 +53,45 @@ def compute_laplacian_sharpness(image_path: Path | str) -> float:
     return float(lap.var())
 
 
+def compute_blockwise_sharpness(
+    image_path: Path | str,
+    *,
+    grid: int = 4,
+    top_fraction: float = 0.25,
+) -> float:
+    """Mean Laplacian variance of the sharpest blocks (top ``top_fraction`` of a ``grid``x``grid`` split).
+
+    A global Laplacian variance averages over the whole frame, so portraits with strong bokeh, panning
+    shots, or subjects against a smooth sky score low even though a region is tack-sharp. Pooling only the
+    sharpest blocks keeps those frames while still flagging uniformly blurry ones.
+    """
+    with Image.open(image_path) as img:
+        arr = np.asarray(img.convert("L"), dtype=np.float32)
+    h, w = arr.shape[:2]
+    g = max(1, int(grid))
+    if h < 3 * g or w < 3 * g:
+        return compute_laplacian_sharpness(image_path)
+    lap = (
+        -4.0 * arr[1:-1, 1:-1]
+        + arr[:-2, 1:-1]
+        + arr[2:, 1:-1]
+        + arr[1:-1, :-2]
+        + arr[1:-1, 2:]
+    )
+    lh, lw = lap.shape
+    scores: list[float] = []
+    for gy in range(g):
+        for gx in range(g):
+            block = lap[gy * lh // g : (gy + 1) * lh // g, gx * lw // g : (gx + 1) * lw // g]
+            if block.size:
+                scores.append(float(block.var()))
+    if not scores:
+        return 0.0
+    scores.sort(reverse=True)
+    k = max(1, int(round(len(scores) * min(1.0, max(0.0, top_fraction)))))
+    return float(np.mean(scores[:k]))
+
+
 def compute_ui_flatness_ratio(image_path: Path | str, *, diff_threshold: float = 2.0) -> float:
     """Compute fraction of adjacent grayscale pixel pairs that are nearly identical (UI/chat backgrounds)."""
     with Image.open(image_path) as img:

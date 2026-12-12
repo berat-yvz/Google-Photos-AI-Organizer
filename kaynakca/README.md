@@ -6,13 +6,13 @@ Edindiğimiz akademik makaleleri, teknik dokümantasyonları, kıyaslama (benchm
 
 ---
 
-## Klasör Yapısı ve Mevcut Bilgi Havuzu (20 Ana Alan / 87 Alt Konu / 380+ Kaynak)
+## Klasör Yapısı ve Mevcut Bilgi Havuzu (60 Ana Alan / 207 Alt Konu / 1.000+ Kaynak)
 
 ```text
 kaynakca/
 ├── README.md                  # Bu kılavuz: kullanım kuralları ve iş akışı
 ├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi
-├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 87 araştırma konusunun haritası
+├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 207 araştırma konusunun haritası
 ├── SABLON_KAYNAK.md           # Yeni kaynak eklerken kopyalanacak standart şablon
 ├── makaleler/                 # Akademik makale sentezleri ve literatür taramaları
 │   ├── 02-embedding-anizotropi-ve-benzerlik-metrikleri.md
@@ -20,24 +20,64 @@ kaynakca/
 │   ├── 04-yerel-on-filtreleme-goruntu-kalitesi-ve-burst.md
 │   ├── 07-human-in-the-loop-ogrenme-ve-aktif-geri-bildirim.md
 │   ├── 11-kisisel-cok-modlu-bellek-ve-dogal-dil-arama.md
-│   └── 12-akilli-tekrar-temizligi-ve-album-kurasyonu.md
-├── dokumanlar/                # Protokol, modeller, kotalar, SDK'lar, yerel motorlar ve UX
+│   ├── 12-akilli-tekrar-temizligi-ve-album-kurasyonu.md
+│   ├── 21-kisisel-fotograf-bilgi-grafi-ve-seyahat-rotalari.md
+│   ├── 26-el-yazisi-tanima-htr-ve-fiziksel-arsiv-dijitallestirme.md
+│   ├── 28-yasa-dayanikli-yuz-eslestirme-ve-olay-bazli-kisi-yeniden-tanima.md
+│   ├── 32-uzamsal-360-derinlik-haritasi-ve-hesaplamali-fotografcilik.md
+│   ├── 36-filigran-qr-barkod-ve-ekran-goruntusu-koken-analizi.md
+│   ├── 37-hareket-bulanikligi-deblur-ve-uzay-zamansal-tekillestirme.md
+│   ├── 41-kavram-kaymasi-ve-uzun-donemli-album-evrimi.md
+│   ├── 42-acik-kelime-dagarcigi-nesne-tespiti-ve-mikro-taksonomi.md
+│   ├── 46-kompozisyon-skoru-estetik-ve-akilli-kirpma.md
+│   ├── 48-album-hiyerarsisi-coklu-etiket-ve-graf-tekillestirme.md
+│   ├── 53-ekran-goruntusu-aksiyon-cikarimi-ve-ozel-medya-siniflari.md
+│   ├── 57-capraz-dilli-baslik-kanoniklestirme-ve-emoji-duyarli-kumeleme.md
+│   └── 58-olay-siniri-belirsizligi-ve-cok-gunlu-gezi-birlestirme.md
+├── dokumanlar/                # Protokol, modeller, kotalar, I/O, ANN, CLI, eklenti ve UX
 │   ├── 08-gphotos-protokolu-tarayici-otomasyonu-ve-guvenilirlik.md
 │   ├── 09-sistem-mimarisi-veritabani-ve-web-ux.md
 │   ├── 13-ajan-protokolleri-mcp-ve-ekosistem-entegrasyonlari.md
 │   ├── 16-bulut-ve-acik-agirlikli-ai-modelleri-karsilastirmasi.md
 │   ├── 17-api-kotalari-fiyatlandirma-token-ve-maliyet-ekonomisi.md
 │   ├── 18-ai-gelistirici-araclari-sdk-ve-yapisal-cikti.md
-│   └── 19-yerel-model-calistirma-motorlari-ve-optimizasyon.md
-├── notlar/                    # VLM, coğrafi zekâ, gizlilik, medya türleri ve yerel çıkarım analizleri
+│   ├── 19-yerel-model-calistirma-motorlari-ve-optimizasyon.md
+│   ├── 22-zamanlanmis-otomasyon-ve-akilli-dinamik-albumler.md
+│   ├── 23-masaustu-paketleme-dagitim-ve-coklu-profil.md
+│   ├── 25-veri-tasinabilirligi-yerellestirme-ve-fotograf-kitabi.md
+│   ├── 27-sifir-bilgi-sifreleme-yerel-kasa-ve-coklu-cihaz-senkronu.md
+│   ├── 30-ortak-kurasyon-erisilebilirlik-ve-plan-versiyonlama.md
+│   ├── 31-renk-bilimi-hdr-profiller-ve-yeni-nesil-kodekler.md
+│   ├── 35-dijital-koruma-bit-rot-butunlugu-ve-miras-arsivleme.md
+│   ├── 38-vektor-indeksi-yasam-dongusu-ve-model-gocu.md
+│   ├── 43-asenkron-boru-hatti-geri-basinci-ve-yuksek-verimli-io.md
+│   ├── 47-prompt-derleme-semantik-onbellekleme-ve-token-cebiri.md
+│   ├── 50-eklenti-mimarisi-kanca-sistemi-ve-kullanici-betikleri.md
+│   ├── 51-ikili-vektor-kuantizasyonu-ve-disk-tabanli-ann.md
+│   ├── 54-dosya-sistemi-izleme-ve-guc-farkindalikli-indeksleme.md
+│   ├── 56-asama-cozumleme-blurhash-thumbhash-ve-algilanan-hiz.md
+│   └── 60-cli-ergonomisi-otomatik-tamamlama-ve-hata-kurtarma-ux.md
+├── notlar/                    # VLM, coğrafi zekâ, saat/TZ, gizlilik, XAI, analitik ve GDPR/C2PA
 │   ├── 01-vlm-maliyet-ve-kota-optimizasyonu.md
 │   ├── 05-cografi-zeka-ve-hareketlilik-modellemesi.md
 │   ├── 06-kisi-sosyal-baglam-ve-gizlilik-modellemesi.md
 │   ├── 14-medya-turleri-metadata-kurtarma-ve-gorsel-zenginlestirme.md
-│   └── 15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md
-└── benchmarklar/              # Değerlendirme metrikleri, donanım, termal ve çalışma süresi benchmarkları
+│   ├── 15-ileri-gizlilik-yerel-cikarim-ve-yasam-evreleri.md
+│   ├── 24-ileri-gorsel-analitik-exif-ve-uzman-siniflandiricilar.md
+│   ├── 29-ses-konusma-akustik-sahne-ve-sesli-komut-kurasyonu.md
+│   ├── 33-takvim-baglam-capraz-referanslama-ve-yasam-tarzi-taksonomisi.md
+│   ├── 39-kutuphane-analitik-panosu-ve-zaman-mekan-isi-haritalari.md
+│   ├── 40-telif-gdpr-riza-ve-sorumlu-kisisel-ai-yonetisimi.md
+│   ├── 44-aciklanabilir-yapay-zeka-ve-album-atama-gerekcelendirme.md
+│   └── 52-coklu-kamera-saat-kaymasi-ve-zaman-dilimi-onarimi.md
+└── benchmarklar/              # Değerlendirme metrikleri, donanım, E2E/kaos/güvenlik/SBOM ve süre
     ├── 10-degerlendirme-metrikleri-ve-guvenlik-hijyeni.md
-    └── 20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md
+    ├── 20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md
+    ├── 34-kaos-muhendisligi-tanilama-ve-kendi-kendini-iyilestirme.md
+    ├── 45-medya-ayristirici-guvenligi-exif-bomb-ve-dos-dayanikliligi.md
+    ├── 49-farksal-gizlilik-sentetik-veri-ve-gizli-kiyaslama.md
+    ├── 55-web-arayuzu-gorsel-regresyon-ve-e2e-test-otomasyonu.md
+    └── 59-bagimlilik-tedarik-zinciri-guvenligi-sbom-ve-tekrarlanabilir-derleme.md
 ```
 
 ---
@@ -54,7 +94,7 @@ kaynakca/
 3. **Şablonu Doldurun:**
    - [SABLON_KAYNAK.md](SABLON_KAYNAK.md) dosyasını kopyalayın; özellikle **"Mevcut Kod Tabanımızla Bağlantı"** ve **"Uygulanabilir Geliştirme Önerileri"** bölümlerini doldurun.
 4. **Kataloğa Kaydedin:**
-   - Yeni kaynağa benzersiz bir kimlik (`K-078`, `K-079`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
+   - Yeni kaynağa benzersiz bir kimlik (`K-122`, `K-123`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
 5. **Durum Etiketini Güncelleyin:**
    - `planlandı` — Okunacak / araştırılacak
    - `inceleniyor` — Araştırıldı, prototip veya uygulama aşamasında

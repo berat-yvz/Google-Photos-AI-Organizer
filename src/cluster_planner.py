@@ -666,12 +666,19 @@ def _is_cached_embedding_compatible(
     stored_dim: int | None,
     eff_provider: str,
     eff_model: str,
+    expected_dim: int | None = None,
 ) -> bool:
-    """Validate whether a SQLite-cached embedding matches the active provider/model and its stored dim."""
+    """Validate whether a SQLite-cached embedding matches the active provider/model and its stored dim.
+
+    When ``expected_dim`` is set (e.g. ``vision.embedding_output_dim`` for Gemini), cached vectors of a
+    different dimension are rejected so they get re-embedded instead of silently mixing vector spaces.
+    """
     actual_dim = int(vec.shape[0])
     if actual_dim <= 0:
         return False
     if stored_dim is not None and int(stored_dim) != actual_dim:
+        return False
+    if expected_dim is not None and int(expected_dim) != actual_dim:
         return False
     if stored_model is None:
         return eff_provider == "gemini"
@@ -722,7 +729,7 @@ def run_plan(
     effective_skip_videos = (
         config.vision.skip_videos if skip_videos is None else skip_videos
     )
-    eff_provider, eff_emb_model, _ = resolve_effective_embedding_spec(
+    eff_provider, eff_emb_model, eff_expected_dim = resolve_effective_embedding_spec(
         config, embedding_provider=embedding_provider
     )
     effective_abtt = (
@@ -839,6 +846,7 @@ def run_plan(
                     stored_dim=_row_get(alb, "embedding_dim"),
                     eff_provider=eff_provider,
                     eff_model=eff_emb_model,
+                    expected_dim=eff_expected_dim,
                 ):
                     album_centroids[akey] = vec
                 else:
@@ -993,6 +1001,7 @@ def run_plan(
                     stored_dim=_row_get(row, "embedding_dim"),
                     eff_provider=eff_provider,
                     eff_model=eff_emb_model,
+                    expected_dim=eff_expected_dim,
                 ):
                     photo_vectors[row["media_key"]] = vec
                     known_vec_by_text.setdefault(sem_text, vec)

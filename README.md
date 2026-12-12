@@ -331,7 +331,7 @@ albums:
   - `language: "tr"` (`"tr"` | `"en"`), `skip_videos: true`.
   - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_provider: "gemini"` (`"gemini"` | `"ollama"` | `"local_tfidf"`), `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`, `ollama_base_url: "http://127.0.0.1:11434"`, `ollama_embedding_model: "bge-m3"`.
   - `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`.
-  - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`.
+  - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`, `enable_blur_block_guard: true`, `blur_block_threshold: 60.0`.
   - `enrich_existing_albums: true`, `auto_clean_contact_sheets: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
 * **`clustering`**:
   - `algorithm: "agglomerative"` (`"agglomerative"` | `"hdbscan"` | `"finch"`), `hdbscan_min_cluster_size: 5`, `hdbscan_min_samples: 3`.
@@ -452,7 +452,7 @@ Google-Photos-AI-Organizer/
 ├── kaynakca/                    # Araştırma ve kaynakça bilgi veritabanı
 │   ├── README.md                # Kaynakça kullanım kılavuzu ve iş akışı
 │   ├── KATALOG.md               # Tüm makale/doküman kaynaklarının merkezi indeksi
-│   ├── ARASTIRMA_KONULARI.md    # Projeyle ilgili 87 araştırma konusunun sistematik haritası
+│   ├── ARASTIRMA_KONULARI.md    # Projeyle ilgili 252 araştırma konusunun sistematik haritası
 │   ├── SABLON_KAYNAK.md         # Yeni kaynak ekleme şablonu
 │   ├── makaleler/               # Akademik makale özetleri
 │   ├── dokumanlar/              # API, model ve kütüphane dokümantasyon notları
@@ -484,7 +484,7 @@ Google-Photos-AI-Organizer/
 │   ├── album_auditor.py         # Çevrimdışı albüm denetimi ve config.yaml --apply birleştirici
 │   ├── maintenance.py           # Çevrimdışı setup, estimate, compare-plans, doctor, cleanup ve backfill-metadata
 │   └── executor.py              # Faz 4: --execute kilitli, otomatik yedekli, allowlist korumalı, checkpoint'li yürütücü
-├── tests/                       # Çevrimdışı pytest test paketi (136 test, 24 dosya)
+├── tests/                       # Çevrimdışı pytest test paketi (143 test, 26 dosya)
 └── data/                        # Yerel çalışma verileri (.gitignore'da)
     ├── organizer.db             # SQLite WAL durum veritabanı
     ├── plan.json                # Faz 3'te üretilen dry-run aksiyon planı
@@ -524,7 +524,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 - [kaynakca/README.md](kaynakca/README.md): Yeni kaynak ekleme, dosya adlandırma ve durum takibi (`planlandı` → `inceleniyor` → `uygulandı`) kılavuzu.
 - [kaynakca/KATALOG.md](kaynakca/KATALOG.md): Kod tabanında halihazırda uygulanan (PhotoTOC, FINCH, ABTT, CSLS, HDBSCAN, GeoNames, dHash, Laplacian vb.) ve araştırılacak aday kaynakların merkezi indeksi.
-- [kaynakca/ARASTIRMA_KONULARI.md](kaynakca/ARASTIRMA_KONULARI.md): VLM maliyet optimizasyonundan çok görünümlü kümelemeye, kişisel çok modlu bellek (RAG), MCP sunucusu, medya türleri, cihaz-içi gizlilik, model/kota/TCO ekonomisi ve donanım benchmarklarına kadar **20 ana alanda 87 araştırma konusunun** haritası.
+- [kaynakca/ARASTIRMA_KONULARI.md](kaynakca/ARASTIRMA_KONULARI.md): VLM maliyet optimizasyonundan çok görünümlü kümelemeye, kişisel çok modlu bellek (RAG), GraphRAG, MCP sunucusu, medya türleri, HTR fiziksel arşiv, sıfır-bilgi şifreleme/CRDT, AIFR/Re-ID, yerel ses/ASR, WCAG 2.2 ortak kürasyon, HDR/kodekler, 360°/derinlik, kaos/regresyon testleri, dijital bit-rot koruması, QR/filigran adli analizi, vektör göçü, kavram kayması, açık kelime nesne tespiti, geri basınçlı I/O, XAI, akıllı kırpma, semantik önbellek, eklenti mimarisi, ikili kuantizasyon/DiskANN, çoklu kamera saat onarımı, ThumbHash, çapraz dilli başlık kanonikleştirme, HMM gezi birleştirme, SBOM/SLSA ve CLI ergonomisine kadar **75 ana alanda 252 araştırma konusunun** haritası.
 - [kaynakca/SABLON_KAYNAK.md](kaynakca/SABLON_KAYNAK.md): Edindiğimiz yeni makale, dokümantasyon ve benchmark notlarını standart biçimde eklemek için şablon.
 
 ---
@@ -533,7 +533,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **136 birim ve entegrasyon testi** (`pytest`, 24 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **143 birim ve entegrasyon testi** (`pytest`, 26 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
