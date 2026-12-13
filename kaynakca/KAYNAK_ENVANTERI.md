@@ -3,11 +3,11 @@
 Bu belge, bilgi veritabanına eklenen birincil kaynakların doğrudan erişilerek doğrulanan URL, yayın türü ve kanıt güven derecesi envanterini tutar.
 
 **Son Güncelleme:** 2026-12-13  
-**Katalog Kapsamı:** `K-001` – `K-169` (Bu envanter Alan 76–81 oturumlarında tek tek açılıp okunarak doğrulanan **27 birincil kaynağı** listeler; `K-001`–`K-151` detayları [KATALOG.md](KATALOG.md) ve ilgili alan belgelerindedir.)
+**Katalog Kapsamı:** `K-001` – `K-178` (Bu envanter Alan 76–84 oturumlarında tek tek açılıp okunarak doğrulanan **39 birincil kaynağı** listeler; `K-001`–`K-151` detayları [KATALOG.md](KATALOG.md) ve ilgili alan belgelerindedir.)
 
 ---
 
-## Doğrulanmış Birincil Kaynaklar (Alan 76–81 · `K-152` – `K-169`)
+## Doğrulanmış Birincil Kaynaklar (Alan 76–84 · `K-152` – `K-178`)
 
 | # | Katalog ID | Alan | Yazar / Kurum ve Eser | Yayın Türü | Kanıt Güven Derecesi | Doğrulama Tarihi | Bağlantı |
 | :---: | :---: | :---: | :--- | :--- | :---: | :---: | :--- |
@@ -38,13 +38,26 @@ Bu belge, bilgi veritabanına eklenen birincil kaynakların doğrudan erişilere
 | 25 | `K-167` | 81 | Vinh, Epps & Bailey (2010) — *Information Theoretic Measures for Clusterings Comparison* (AMI) | Hakemli Makale (JMLR 2010) | 1 (Hakemli) | 2026-12-13 | [JMLR v11/vinh10a](https://jmlr.org/papers/v11/vinh10a.html) |
 | 26 | `K-167` | 81 | scikit-learn Developers — *2.3.11. Clustering Performance Evaluation* | Resmî Kütüphane Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [scikit-learn Eval](https://scikit-learn.org/stable/modules/clustering.html#clustering-performance-evaluation) |
 | 27 | `K-168` | 81 | von Luxburg (2010) — *Clustering Stability: An Overview* | Hakemli Derleme (FnTML Vol. 2, No. 3) | 1 (Hakemli) | 2026-12-13 | [arXiv:1007.1075](https://arxiv.org/abs/1007.1075) |
+| 28 | `K-170` | 82 | Bossard, Guillaumin & Van Gool (2013) — *Event Recognition in Photo Collections with a Stopwatch HMM* | Hakemli Makale (IEEE ICCV 2013) | 1 (Hakemli) | 2026-12-13 | [CVF Open Access ICCV 2013](https://openaccess.thecvf.com/content_iccv_2013/html/Bossard_Event_Recognition_in_2013_ICCV_paper.html) |
+| 29 | `K-172` | 82 | Killick, Fearnhead & Eckley (2012) — *Optimal Detection of Changepoints with a Linear Computational Cost* (PELT) | Hakemli Makale (JASA 2012) | 1 (Hakemli) | 2026-12-13 | [arXiv:1101.1438](https://arxiv.org/abs/1101.1438) |
+| 30 | `K-172` | 82 | Truong, Oudre & Vayatis (2018) — *Selective Review of Offline Change Point Detection Methods* | Hakemli Derleme (Signal Processing / arXiv) | 1 (Hakemli) | 2026-12-13 | [arXiv:1801.00718](https://arxiv.org/abs/1801.00718) |
+| 31 | `K-171` | 82 | SciPy Developers — *`scipy.stats.vonmises` Circular Distribution* | Resmî Kütüphane Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [SciPy vonmises](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.vonmises.html) |
+| 32 | `K-173` | 83 | Marafioti et al. (2025) — *SmolVLM: Redefining Small and Efficient Multimodal Models* | Teknik Rapor / Makale (Hugging Face) | 5 (Teknik Rapor / Ön Baskı) | 2026-12-13 | [arXiv:2504.05299](https://arxiv.org/abs/2504.05299) |
+| 33 | `K-173` | 83 | Vasu et al. (2024) — *MobileCLIP: Fast Image-Text Models through Multi-Modal Reinforced Training* | Hakemli Makale (CVPR 2024) | 1 (Hakemli) | 2026-12-13 | [arXiv:2311.17049](https://arxiv.org/abs/2311.17049) |
+| 34 | `K-174` | 83 | Ding et al. (2024) — *Hybrid LLM: Cost-Efficient and Quality-Aware Query Routing* | Hakemli Makale (ICLR 2024) | 1 (Hakemli) | 2026-12-13 | [arXiv:2404.14618](https://arxiv.org/abs/2404.14618) |
+| 35 | `K-175` | 83 | Hinton, Vinyals & Dean (2015) — *Distilling the Knowledge in a Neural Network* | Temel Araştırma Makalesi (Google Brain) | 5 (Teknik Rapor / Temel Makale) | 2026-12-13 | [arXiv:1503.02531](https://arxiv.org/abs/1503.02531) |
+| 36 | `K-177` | 84 | Nielsen Norman Group (NN/g) — *Progressive Disclosure* | Uzman UX Araştırma Yayını | 6 (Uzman Teknik Yayını) | 2026-12-13 | [NN/g Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/) |
+| 37 | `K-176` | 84 | Nielsen Norman Group (NN/g) — *Simplicity Wins over Abundance of Choice* | Uzman UX Araştırma Yayını | 6 (Uzman Teknik Yayını) | 2026-12-13 | [NN/g Simplicity vs Choice](https://www.nngroup.com/articles/simplicity-vs-choice/) |
+| 38 | `K-176` | 84 | Nielsen Norman Group (NN/g) — *Minimize Cognitive Load to Maximize Usability* | Uzman UX Araştırma Yayını | 6 (Uzman Teknik Yayını) | 2026-12-13 | [NN/g Minimize Cognitive Load](https://www.nngroup.com/articles/minimize-cognitive-load/) |
+| 39 | `K-178` | 84 | Amershi et al. (2019) — *Guidelines for Human-AI Interaction* | Hakemli Makale (ACM CHI 2019 Honorable Mention) | 1 (Hakemli) | 2026-12-13 | [Microsoft Research CHI 2019](https://www.microsoft.com/en-us/research/publication/guidelines-for-human-ai-interaction/) |
 
 ---
 
-## Kanıt Güven Derecesi Dağılımı (Alan 76–81 · 27 Kaynak)
+## Kanıt Güven Derecesi Dağılımı (Alan 76–84 · 39 Kaynak)
 
-- **Derece 1 (Hakemli Makale / Derleme):** 13 kaynak (%48,1)
-- **Derece 3 (Resmî Standart / Güvenlik Rehberi):** 5 kaynak (%18,5)
-- **Derece 4 (Resmî Ürün / Kütüphane Dokümantasyonu):** 6 kaynak (%22,2)
-- **Derece 5 (Teknik Ön Baskı / Kurumsal Rapor):** 3 kaynak (%11,1)
+- **Derece 1 (Hakemli Makale / Derleme):** 19 kaynak (%48,7)
+- **Derece 3 (Resmî Standart / Güvenlik Rehberi):** 5 kaynak (%12,8)
+- **Derece 4 (Resmî Ürün / Kütüphane Dokümantasyonu):** 7 kaynak (%17,9)
+- **Derece 5 (Teknik Ön Baskı / Kurumsal Rapor):** 5 kaynak (%12,8)
+- **Derece 6 (Uzman Teknik / UX Yayını):** 3 kaynak (%7,7)
 - **Forum / Blog (Derece 7):** 0 kaynak (%0,0)

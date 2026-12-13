@@ -1,12 +1,12 @@
 # Kaynakça Kataloğu (Merkezi İndeks)
 
-Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **81 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **1.000+ akademik/teknik kaynağı** tek bir indeks altında toplar.
+Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **84 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **1.000+ akademik/teknik kaynağı** tek bir indeks altında toplar.
 
 **Durum Kodları:** `uygulandı` · `inceleniyor` · `planlandı` · `reddedildi` · `arşiv`
 
 ---
 
-## 1. Kapsamlı Araştırma Dosyaları (81 Ana Alan / 270 Alt Konu)
+## 1. Kapsamlı Araştırma Dosyaları (84 Ana Alan / 279 Alt Konu)
 
 | Alan | Araştırma Dosyası | Kapsanan Alt Konular | Öne Çıkan Öncelikli Bulgular | İlgili `src/` Modülleri |
 | :---: | :--- | :---: | :--- | :--- |
@@ -91,6 +91,9 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **8
 | **79** | [79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md](dokumanlar/79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md) | 3 | 200K+ örtücü/bileşik indeksler, `PRAGMA optimize`, harici içerikli FTS5 + artımlı `merge` ve `PRAGMA user_version` göç kapısı | `database.py`, `db_schema.py`, `preview_report.py`, `maintenance.py` |
 | **80** | [80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md](benchmarklar/80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md) | 3 | *FigStep*/*Spotlighting*/*OWASP LLM01* contact-sheet cross-cell poisoning dedektörü, trust-tier izolasyonu ve `sanitize_hint_text` sertleştirme | `vision_analyzer.py`, `contact_sheet.py`, `safety.py`, `tests/` |
 | **81** | [81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) | 3 | Çok-senaryolu çevrimdışı altın-set (`ARI`/`AMI`/`H`/`C`/`FMI`), *von Luxburg* küme kararlılığı (`stability_ari`) ve `baseline_metrics.json` CI regresyon kapısı | `tests/test_phase6_benchmark_and_hygiene.py`, `maintenance.py`, `clustering.py` |
+| **82** | [82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md) | 3 | *Stopwatch HMM*, dairesel *Von Mises* ($\bar{R}$) yıllık döngü tespiti ve *PELT* $O(N)$ yaşam evresi sınırları (tarih yasağı korunarak) | `event_segmenter.py`, `cluster_planner.py`, `clustering.py`, `safety.py` |
+| **83** | [83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md) | 3 | *SmolVLM* (`<1 GB`), *MobileCLIP-S2* (2,3× hızlı), *Hybrid LLM* (%40 API tasarrufu) ve `scikit-learn` kişisel CPU öğrenci damıtması | `vision_analyzer.py`, `embeddings.py`, `cluster_planner.py`, `config.yaml` |
+| **84** | [84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) | 3 | NN/g *Progressive/Staged Disclosure* (3 adımlı Hızlı Triyaj), Top-3 albüm seçici, *CHI 2019* öğrenme bildirimi ve `localStorage` auto-draft | `templates/preview.html`, `templates/preview.js`, `templates/preview.css`, `preview_report.py` |
 
 ---
 
@@ -112,7 +115,7 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **8
 
 ---
 
-## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-169`)
+## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-178`)
 
 *(Her bir kaynağın detaylı analizi ve tüm alt referansları ilgili alan dosyasında yer alır.)*
 
@@ -276,3 +279,12 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **8
 | **K-167** | Rosenberg & Hirschberg (EMNLP 2007) — *V-Measure*, Vinh et al. (JMLR 2010) — *AMI* & `scikit-learn` | 81 | `inceleniyor` | Şans-düzeltmeli `ARI`/`AMI` + `Homogeneity`/`Completeness`/`FMI` 4-profilli altın-set paketi | [Alan 81](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) · [JMLR v11/vinh10a](https://jmlr.org/papers/v11/vinh10a.html) |
 | **K-168** | von Luxburg (2010) — *Clustering Stability: An Overview* | 81 | `inceleniyor` | `compare-plans` `stability_ari` + sıra-değişmezlik ve %90→%100 artımlı kararlılık testi | [Alan 81](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) · [arXiv:1007.1075](https://arxiv.org/abs/1007.1075) |
 | **K-169** | Sıfır Canlı API'li `baseline_metrics.json` CI Regresyon Kapıları | 81 | `inceleniyor` | $\Delta \le 0.02$ kalite düşüşü kilidi ve `doctor --eval-offline` çok-algoritmalı kıyaslama | [Alan 81](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) · [scikit-learn Eval](https://scikit-learn.org/stable/modules/clustering.html#clustering-performance-evaluation) |
+| **K-170** | Bossard, Guillaumin & Van Gool (ICCV 2013) — *Stopwatch HMM* & PEC Dataset | 82 | `inceleniyor` | Seyrek/burst fotoğraf akışlarında olay tanıma ve çok-yıllı `distinct_years` arketip sinyali | [Alan 82](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md) · [CVF ICCV 2013](https://openaccess.thecvf.com/content_iccv_2013/html/Bossard_Event_Recognition_in_2013_ICCV_paper.html) |
+| **K-171** | SciPy — *`vonmises` Dairesel İstatistik* & Yıllık Döngü Yoğunlaşması ($\bar{R}$) | 82 | `inceleniyor` | Aynı haftada tekrarlanan doğum günü/kutlamaları tarihsiz tematik çatıda birleştirme | [Alan 82](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md) · [SciPy vonmises](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.vonmises.html) |
+| **K-172** | Killick et al. (JASA 2012) — *PELT* & Truong et al. (2018) | 82 | `inceleniyor` | $O(N)$ değişim noktası tespiti ile yaşam evresi / taşınma sınırlarını keskinleştirme | [Alan 82](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md) · [arXiv:1101.1438](https://arxiv.org/abs/1101.1438) |
+| **K-173** | Marafioti et al. (2025) — *SmolVLM* & Vasu et al. (CVPR 2024) — *MobileCLIP* | 83 | `inceleniyor` | `<1 GB` bellekli çevrimdışı VLM ve 2,3× hızlı opsiyonel ONNX sıfır-token ön-sınıflandırıcı | [Alan 83](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md) · [arXiv:2504.05299](https://arxiv.org/abs/2504.05299) |
+| **K-174** | Ding et al. (ICLR 2024) — *Hybrid LLM: Cost-Efficient & Quality-Aware Routing* | 83 | `inceleniyor` | Kalite düşüşü olmadan büyük bulut VLM çağrılarını %40'a kadar azaltan dinamik yönlendirici | [Alan 83](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md) · [arXiv:2404.14618](https://arxiv.org/abs/2404.14618) |
+| **K-175** | Hinton, Vinyals & Dean (2015) — *Knowledge Distillation* (Kişisel CPU Damıtma) | 83 | `inceleniyor` | `vision_analyses` + `user_feedback` etiketlerinden `scikit-learn` kişisel öğrenci modeli | [Alan 83](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md) · [arXiv:1503.02531](https://arxiv.org/abs/1503.02531) |
+| **K-176** | Nielsen Norman Group — *Minimize Cognitive Load* & *Simplicity vs. Choice* | 84 | `inceleniyor` | Top-3 albüm taşıma seçicisi ve 2-seviyeli kart dışsal bilişsel yük temizliği | [Alan 84](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) · [NN/g Cognitive Load](https://www.nngroup.com/articles/minimize-cognitive-load/) |
+| **K-177** | Nielsen Norman Group — *Progressive Disclosure & Staged Disclosure* | 84 | `inceleniyor` | 3 adımlı "Hızlı Triyaj" (Staged Focus) akışıyla inceleme süresini %70+ kısaltma | [Alan 84](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) · [NN/g Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/) |
+| **K-178** | Amershi et al. (ACM CHI 2019) — *Guidelines for Human-AI Interaction* | 84 | `inceleniyor` | `user_feedback` öğrenme geri bildirim bandı, hızlı klavye triyajı ve `localStorage` auto-draft | [Alan 84](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) · [Microsoft CHI 2019](https://www.microsoft.com/en-us/research/publication/guidelines-for-human-ai-interaction/) |

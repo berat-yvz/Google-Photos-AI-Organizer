@@ -1,14 +1,14 @@
 # Geliştirme Önerileri ve Doküman–Kod Tutarsızlıkları
 
-Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-030`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
+Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-045`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
 
 **Proje Kuralları Uyumu:** Tüm öneriler yıkıcı-olmayan garanti (`src/safety.py`), deterministik tarih/dönem yasağı (`validate_thematic_album_title`), gizlilik varsayılanı (`send_person_names_to_llm: false`), loopback-only Web UI (`127.0.0.1`) ve sıfır canlı API'li `pytest` ilkelerine harfiyen uygundur.
 
-**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 30 (`P0`: 11 · `P1`: 11 · `P2`: 8)
+**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 45 (`P0`: 12 · `P1`: 18 · `P2`: 15)
 
 ---
 
-## 1. Öneri Kayıtları (`GO-001` – `GO-030`)
+## 1. Öneri Kayıtları (`GO-001` – `GO-045`)
 
 | ID | Öneri Adı | Öncelik | İlgili K-ID | Etkilenen Dosya / Modül | Durum |
 | :---: | :--- | :---: | :---: | :--- | :---: |
@@ -42,6 +42,21 @@ Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kay
 | **GO-028** | Çevrimdışı Sıra-Değişmezlik ve %90→%100 Artımlı Kararlılık CI Testi | **P1** | `K-168` | `tests/` | Önerildi |
 | **GO-029** | `baseline_metrics.json` Tabanlı CI Kalite Regresyon Kapısı ($\Delta \le 0.02$) | **P1** | `K-169` | `tests/`, `.github/workflows/ci.yml` | Önerildi |
 | **GO-030** | `doctor --eval-offline` Çok-Algoritmalı Kıyaslama Raporu | **P2** | `K-169` | `src/maintenance.py`, `main.py` | Önerildi |
+| **GO-031** | `infer_cluster_archetype` İçinde Çok-Yıllı Tekrarlama (`distinct_years`) Özelliği | **P1** | `K-170` | `src/event_segmenter.py` | Önerildi |
+| **GO-032** | Yıllık Dairesel Yoğunlaşma ($\bar{R}$) Sinyali ve Geleneksel Etkinlik Birleştirme | **P1** | `K-171` | `src/event_segmenter.py`, `src/clustering.py` | Önerildi |
+| **GO-033** | `exclude_narrow_event_albums` Kuralında Çok-Yıllı Koruma (`distinct_years >= 2`) | **P2** | `K-171` | `src/safety.py` | Önerildi |
+| **GO-034** | Aylık Kütüphane Profilinde PELT Değişim Noktası Özeti (Taşınma/Evre Sınırı) | **P2** | `K-172` | `src/geo_intelligence.py`, `src/event_segmenter.py` | Önerildi |
+| **GO-035** | Tarihsiz Tekrarlayan Tema Çevrimdışı Regresyon Testi | **P2** | `K-172` | `tests/` | Önerildi |
+| **GO-036** | İsteğe Bağlı `MobileCLIP-S2` ONNX Sıfır-Token Ön-Sınıflandırıcı Eklentisi | **P1** | `K-173` | `src/vision_analyzer.py`, `config.yaml` | Önerildi |
+| **GO-037** | Tam Çevrimdışı Gizlilik Modu İçin `SmolVLM-256M/500M` Adaptörü | **P2** | `K-173` | `src/vision_analyzer.py`, `config.yaml` | Önerildi |
+| **GO-038** | Eşik-Ayarlanabilir Hibrit Bulut–Yerel Yönlendirici (`hybrid_router_threshold`) | **P1** | `K-174` | `src/vision_analyzer.py`, `src/database.py` | Önerildi |
+| **GO-039** | `vision_analyses` + `user_feedback` Tabanlı CPU Öğrenci Sınıflandırıcı Damıtması | **P1** | `K-175` | `src/vision_analyzer.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-040** | Damıtılmış Öğrenci Doğruluk Denetimi (Holdout Shadow Eval `precision >= 0.95`) | **P2** | `K-175` | `src/vision_analyzer.py` | Önerildi |
+| **GO-041** | Top-3 Semantik Öneri + Arama Odaklı Albüm Taşıma Seçicisi | **P1** | `K-176` | `src/templates/preview.js`, `src/preview_report.py` | Önerildi |
+| **GO-042** | Akıllı Varsayılanlar ve Kart Dışsal Bilişsel Yük Temizliği | **P2** | `K-176` | `src/templates/preview.html`, `src/templates/preview.css` | Önerildi |
+| **GO-043** | 3 Adımlı "Hızlı Triyaj" (Staged Focus) Modu (Önce Başlıklar & Düşük Güven) | **P0** | `K-177` | `src/templates/preview.html`, `src/templates/preview.js` | Önerildi |
+| **GO-044** | `user_feedback` Öğrenme Geri Bildirim Bandı ve Hızlı Klavye Triyajı (`A`/`X`/`M`) | **P1** | `K-178` | `src/templates/preview.js` | Önerildi |
+| **GO-045** | `plan_run_id` Anahtarlı `localStorage` Otomatik Taslak Kurtarma (Auto-Draft) | **P2** | `K-178` | `src/templates/preview.js` | Önerildi |
 
 ---
 
@@ -316,6 +331,141 @@ Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kay
 - **Algoritma / Teknoloji:** Salt-okunur CLI/JSON özet tablosu.
 - **Etkilenen Dosya/Modül:** `src/maintenance.py`, `main.py`.
 - **Riskler:** Yok.
+
+#### `GO-031` — `infer_cluster_archetype` İçinde Çok-Yıllı Tekrarlama Özelliği (`P1`)
+- **Çözdüğü Problem:** Tek seferlik dar etkinliklerle yıllar boyu tekrarlanan tematik etkinliklerin yalnızca `span_days` ile ayırt edilmesi.
+- **Kullanıcıya Faydası:** Yıllık tekrarlanan aile/kutlama anıları tutarlı tarihsiz tematik çatıda birleşir.
+- **Bilimsel/Teknik Dayanak:** Bossard vd. (ICCV 2013) Stopwatch HMM & PEC (`K-170`).
+- **Gerekli Veri:** `taken_at_ms`, `moment_id_by_media`.
+- **Algoritma / Teknoloji:** `distinct_years` ve `distinct_moments` arketip sinyalleri.
+- **Etkilenen Dosya/Modül:** `src/event_segmenter.py`.
+- **Riskler:** Tarihli başlık üretimi riski — `validate_thematic_album_title` ile kesin engellenir.
+
+#### `GO-032` — Yıllık Dairesel Yoğunlaşma ($\bar{R}$) Sinyali (`P1`)
+- **Çözdüğü Problem:** Farklı yılların aynı takvim haftasında tekrarlanan kutlamalar arasında zamansal bağ kurulmaması.
+- **Kullanıcıya Faydası:** Çok yıllık doğum günleri ve geleneksel kutlamalar parçalanmaz.
+- **Bilimsel/Teknik Dayanak:** SciPy `vonmises` dairesel istatistik (`K-171`).
+- **Gerekli Veri:** `taken_at_ms`, `PERSON_XX`, `primary_domain`.
+- **Algoritma / Teknoloji:** Dairesel açı $\theta_i = 2\pi \cdot \text{doy}_i / 365.25$, $\bar{R}$ ve hafif `recurring_event_boost` (`+0.06`).
+- **Etkilenen Dosya/Modül:** `src/event_segmenter.py`, `src/clustering.py`.
+- **Riskler:** İlgisiz aynı-hafta fotoğraflarının karışması — yalnızca ortak `PERSON_XX` + `celebration` koşulunda uygulanır.
+
+#### `GO-033` — `exclude_narrow_event_albums` Kuralında Çok-Yıllı Koruma (`P2`)
+- **Çözdüğü Problem:** Her yıl güncellenen geleneksel albümlerin tek-olay sanılıp dondurulma riski.
+- **Kullanıcıya Faydası:** Geleneksel çatı albümleri yeni yılların fotoğraflarını kabul etmeye devam eder.
+- **Bilimsel/Teknik Dayanak:** Dairesel tekrarlama analizi (`K-171`).
+- **Gerekli Veri:** `album_photos.taken_at_ms`.
+- **Algoritma / Teknoloji:** `distinct_years >= 2` muafiyeti.
+- **Etkilenen Dosya/Modül:** `src/safety.py`.
+- **Riskler:** Düşük.
+
+#### `GO-034` — Aylık Kütüphane Profilinde PELT Değişim Noktası Özeti (`P2`)
+- **Çözdüğü Problem:** Taşınma/yaşam evresi sınırlarının statik ev üssü yarıçapıyla bulanıklaşması.
+- **Kullanıcıya Faydası:** Taşınma sonrası yeni şehrin otomatik yeni ev üssü olarak ayrılması.
+- **Bilimsel/Teknik Dayanak:** Killick vd. (JASA 2012) PELT $O(N)$ ve Truong vd. (2018) (`K-172`).
+- **Gerekli Veri:** `taken_at_ms`, `geo_city`.
+- **Algoritma / Teknoloji:** Doğrusal maliyetli değişim noktası tespiti.
+- **Etkilenen Dosya/Modül:** `src/geo_intelligence.py`, `src/event_segmenter.py`.
+- **Riskler:** Az fotoğraflı (<6 ay) arşivlerde gereksiz bölünme — minimum pencere şartıyla korunur.
+
+#### `GO-035` — Tarihsiz Tekrarlayan Tema Regresyon Testi (`P2`)
+- **Çözdüğü Problem:** Tekrarlayan olay birleştirmesinin tarih yasağını ihlal etme riski.
+- **Kullanıcıya Faydası:** CI garantili tarihsiz tematik adlandırma.
+- **Bilimsel/Teknik Dayanak:** Deterministik güvenlik doğrulaması (`K-172`).
+- **Gerekli Veri:** 3 yıllık sentetik kutlama/tatil verisi.
+- **Algoritma / Teknoloji:** Çevrimdışı `pytest`.
+- **Etkilenen Dosya/Modül:** `tests/`.
+- **Riskler:** Yok.
+
+#### `GO-036` — İsteğe Bağlı `MobileCLIP-S2` ONNX Ön-Sınıflandırıcı (`P1`)
+- **Çözdüğü Problem:** Kare/4:3 oranlı meme, fiş ve afişlerin sıfır-token filtreden kaçıp bulut VLM kotası harcaması.
+- **Kullanıcıya Faydası:** Ücretsiz Gemini kotasında belirgin tasarruf.
+- **Bilimsel/Teknik Dayanak:** Vasu vd. (CVPR 2024) MobileCLIP-S2 (2,3× hızlı) (`K-173`).
+- **Gerekli Veri:** Yerel thumbnail görselleri.
+- **Algoritma / Teknoloji:** Opsiyonel ONNX Runtime sıfır-atış sınıflandırma (`margin >= 0.15`).
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`, `config.yaml`.
+- **Riskler:** Varsayılan kurulumu ağırlaştırma — kesinlikle opsiyonel eklenti olarak tutulur.
+
+#### `GO-037` — Tam Çevrimdışı Gizlilik Modu İçin `SmolVLM` Adaptörü (`P2`)
+- **Çözdüğü Problem:** Hiçbir görseli buluta göndermek istemeyen 4–8 GB RAM'li kullanıcılar için yerel VLM seçeneği eksikliği.
+- **Kullanıcıya Faydası:** `<1 GB` bellek ayak iziyle %100 çevrimdışı görsel sınıflandırma.
+- **Bilimsel/Teknik Dayanak:** Marafioti vd. (2025) SmolVLM-256M/500M (`K-173`).
+- **Gerekli Veri:** Yerel thumbnail'ler.
+- **Algoritma / Teknoloji:** Ollama / llama.cpp / ONNX yerel VLM adaptörü.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`, `config.yaml`.
+- **Riskler:** Türkçe nüans kalitesi bulut Gemini'den düşük olabilir — açıkça "çevrimdışı gizlilik modu" olarak konumlanır.
+
+#### `GO-038` — Eşik-Ayarlanabilir Hibrit Bulut–Yerel Yönlendirici (`P1`)
+- **Çözdüğü Problem:** Kolay ve karmaşık tüm fotoğrafların aynı bulut VLM kotasından geçmesi.
+- **Kullanıcıya Faydası:** Kalite düşmeden bulut API çağrılarında %30–40 tasarruf.
+- **Bilimsel/Teknik Dayanak:** Ding vd. (ICLR 2024) Hybrid LLM Query Routing (`K-174`).
+- **Gerekli Veri:** Yerel prototip/sınıflandırıcı güven marjı ve `api_usage_log`.
+- **Algoritma / Teknoloji:** `vision.hybrid_router_threshold` ile dinamik yerel vs. 3×3 bulut yönlendirmesi.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`, `src/database.py`.
+- **Riskler:** Düşük eşikte kalite kaybı — varsayılan muhafazakâr eşik + shadow eval ile korunur.
+
+#### `GO-039` — CPU Öğrenci Sınıflandırıcı Damıtması (`P1`)
+- **Çözdüğü Problem:** Kullanıcının kendi tekrarlayan yaşam temalarının (kendi kedisi, iş yeri, sık mekanlar) her seferinde bulut VLM'e sorulması.
+- **Kullanıcıya Faydası:** İlk 500+ analizden sonra kullanıcının kütüphanesine özgü sıfır-kotalı yerel tanıma.
+- **Bilimsel/Teknik Dayanak:** Hinton, Vinyals & Dean (2015) Knowledge Distillation (`K-175`).
+- **Gerekli Veri:** `vision_analyses`, `user_feedback`, `photo_people`, EXIF/GPS öznitelikleri.
+- **Algoritma / Teknoloji:** `scikit-learn` L2 doğrusal/prototip öğrenci modeli (CPU'da <2 sn, GPU gereksiz).
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`, `src/cluster_planner.py`.
+- **Riskler:** Aşırı uyum (overfitting) — `GO-040` holdout denetimiyle engellenir.
+
+#### `GO-040` — Damıtılmış Öğrenci Holdout Shadow Eval (`P2`)
+- **Çözdüğü Problem:** Kişisel öğrenci modelin düşük doğrulukla devreye girmesi.
+- **Kullanıcıya Faydası:** Yalnızca kanıtlanmış (`precision >= 0.95`) sınıflarda yerel karar.
+- **Bilimsel/Teknik Dayanak:** Kalibre öğretmen–öğrenci doğrulaması (`K-175`).
+- **Gerekli Veri:** %20 ayrılmış `vision_analyses` doğrulama dilimi.
+- **Algoritma / Teknoloji:** Sınıf-bazlı precision eşiği ve otomatik bulut geri dönüşü.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`.
+- **Riskler:** Yok.
+
+#### `GO-041` — Top-3 Semantik Öneri + Arama Odaklı Albüm Taşıma Seçicisi (`P1`)
+- **Çözdüğü Problem:** 30+ albümlü kütüphanelerde düz açılır listede hedef albümü aramanın karar yorgunluğu yaratması.
+- **Kullanıcıya Faydası:** Fotoğraf taşıma işlemi tek tıkla 3 kat hızlanır.
+- **Bilimsel/Teknik Dayanak:** NN/g Simplicity vs. Choice (`K-176`).
+- **Gerekli Veri:** `plan.json` aday albüm benzerlikleri.
+- **Algoritma / Teknoloji:** Üstte Top-3 öneri + filtreli arama kutusu (vanilla JS).
+- **Etkilenen Dosya/Modül:** `src/templates/preview.js`, `src/preview_report.py`.
+- **Riskler:** Yok.
+
+#### `GO-042` — Akıllı Varsayılanlar ve Kart Dışsal Bilişsel Yük Temizliği (`P2`)
+- **Çözdüğü Problem:** Kart görünümündeki fazla teknik rozet ve metinlerin görsel taramayı yavaşlatması.
+- **Kullanıcıya Faydası:** Temiz, fotoğraf-odaklı hızlı görsel tarama.
+- **Bilimsel/Teknik Dayanak:** NN/g Minimize Cognitive Load & Progressive Disclosure (`K-176`).
+- **Gerekli Veri:** Mevcut kart verileri.
+- **Algoritma / Teknoloji:** 2-seviyeli görünüm (kartta yalnızca temel sinyal, Lightbox'ta teknik detay).
+- **Etkilenen Dosya/Modül:** `src/templates/preview.html`, `src/templates/preview.css`.
+- **Riskler:** Yok.
+
+#### `GO-043` — 3 Adımlı "Hızlı Triyaj" (Staged Focus) Modu (`P0`)
+- **Çözdüğü Problem:** 500–2.000 fotoğraflık bir planda tüm albümlerin aynı ağırlıkla sunulmasının karar yorgunluğuna ve hatalı onaylara yol açması.
+- **Kullanıcıya Faydası:** İnceleme süresi ~1–2 dakikaya iner; dikkat yalnızca yeni başlıklara ve düşük güvenli %10–20 kareye odaklanır.
+- **Bilimsel/Teknik Dayanak:** NN/g Staged Disclosure (`K-177`).
+- **Gerekli Veri:** `plan.json` eylem türleri ve `similarity_score`.
+- **Algoritma / Teknoloji:** 3 aşamalı rehberli akış (1. Yeni Başlıklar → 2. Düşük Güven/İnceleme → 3. Özet & Kaydet).
+- **Etkilenen Dosya/Modül:** `src/templates/preview.html`, `src/templates/preview.js`.
+- **Riskler:** İleri kullanıcıların tam görünüme erişimi — tek tıkla "Tüm Görünüm" geçişiyle korunur.
+
+#### `GO-044` — `user_feedback` Öğrenme Bildirimi ve Hızlı Klavye Triyajı (`P1`)
+- **Çözdüğü Problem:** Kullanıcının yaptığı düzeltmelerin sonraki turları iyileştirdiğini görememesi ve fare bağımlı yavaş triyaj.
+- **Kullanıcıya Faydası:** Şeffaf HITL öğrenme geri bildirimi ve klavyeyle yüksek hızlı inceleme.
+- **Bilimsel/Teknik Dayanak:** Amershi vd. (ACM CHI 2019) Guidelines for Human-AI Interaction (`K-178`).
+- **Gerekli Veri:** `/api/save-plan` geri bildirim sayısı ve klavye olayları.
+- **Algoritma / Teknoloji:** Kayıt sonrası öğrenme bandı + Lightbox `A`/`X`/`M`/`→` kısayolları.
+- **Etkilenen Dosya/Modül:** `src/templates/preview.js`.
+- **Riskler:** Metin giriş alanlarında kısayol çakışması — `INPUT`/`TEXTAREA` odak kontrolüyle önlenir.
+
+#### `GO-045` — `localStorage` Otomatik Taslak Kurtarma (`P2`)
+- **Çözdüğü Problem:** Uzun bir inceleme oturumunda sekme kazara kapanınca kaydedilmemiş düzenlemelerin kaybolması.
+- **Kullanıcıya Faydası:** Sıfır emek kaybı ve stressiz çok-oturumlu inceleme.
+- **Bilimsel/Teknik Dayanak:** Hata toleranslı HITL oturum sürekliliği (`K-178`).
+- **Gerekli Veri:** `plan_run_id` ve yerel düzenleme farkları.
+- **Algoritma / Teknoloji:** Yalnızca `127.0.0.1` kökeninde `localStorage` taslak kaydı + geri yükleme/temizleme bandı.
+- **Etkilenen Dosya/Modül:** `src/templates/preview.js`.
+- **Riskler:** Eski `plan_run_id` taslaklarının çakışması — `plan_run_id` eşleşmesiyle izole edilir.
 
 ---
 

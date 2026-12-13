@@ -759,3 +759,30 @@ Her konu başlığı için ilgili kod modülleri (`src/`) ve somut araştırma s
 268. **Şans-Düzeltmeli ve Hata-Ayrıştırıcı Kümeleme Metrik Paketi:** *V-Measure*, *AMI* (Vinh vd. 2010), *ARI*, *FMI* ve *Coverage* metrikleriyle 4-profilli deterministik altın-set kıyaslaması.
 269. **Pertürbasyon ve Artımlı Küme Kararlılığı (Clustering Stability):** *von Luxburg (2010)* çerçevesiyle `compare-plans` `stability_ari`, sıra-değişmezlik (`shuffle`) ve %90→%100 artımlı kararlılık testleri.
 270. **Sıfır Canlı API'li CI Regresyon Kapıları ve `eval-offline` Komutu:** `baseline_metrics.json` tabanlı $\Delta \le 0.02$ kalite düşüşü kilidi ve çok-algoritmalı çevrimdışı kıyaslama raporu.
+
+---
+
+## 82. Tekrarlayan Yaşam Olayları ve Mevsimsellik Örüntü Madenciliği
+*İlgili modüller:* `src/event_segmenter.py`, `src/cluster_planner.py`, `src/clustering.py`, `src/safety.py` · *Rapor:* [82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md)
+
+271. **Seyrek ve Patlamalı (Burst) Fotoğraf Akışlarında Olay Modellemesi:** *Stopwatch HMM* (*Bossard vd., ICCV 2013*) ve çok-yıllı `distinct_years` / `distinct_moments` arketip sinyalleri.
+272. **Dairesel İstatistik (*Von Mises*) ile Mevsimsellik ve Yıllık Döngü Tespiti:** Yıllık dairesel yoğunlaşma ($\bar{R}$) ile aynı haftada tekrarlanan kutlamaların tarihsiz tematik çatıda birleştirilmesi.
+273. **Yaşam Dönemi Sınırları (*PELT*) ve Tarihsiz Tematik Çatı Dengesi:** $O(N)$ *PELT* değişim noktası tespitiyle taşınma/evre sınırlarının keskinleştirilmesi ve `validate_thematic_album_title` regresyon testi.
+
+---
+
+## 83. Küçük VLM Damıtma ve Hibrit Bulut–Yerel Yönlendirme
+*İlgili modüller:* `src/vision_analyzer.py`, `src/embeddings.py`, `src/cluster_planner.py`, `config.yaml` · *Rapor:* [83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md)
+
+274. **Ultra-Hafif Çok Modlu Modeller (`SmolVLM` ve `MobileCLIP`):** `<1 GB` bellekli çevrimdışı VLM ve 2,3× hızlı opsiyonel ONNX sıfır-token ön-sınıflandırıcı.
+275. **Kalite-Farkındalıklı Hibrit Bulut–Yerel Yönlendirme (*Hybrid LLM*):** `vision.hybrid_router_threshold` ile kolay kareleri yerelde çözüp bulut VLM çağrılarını %30–40 azaltma.
+276. **Kullanıcı Kütüphanesine Özgü Yerel Bilgi Damıtma (*Personal Distillation*):** `vision_analyses` + `user_feedback` etiketlerinden `scikit-learn` CPU öğrenci sınıflandırıcı eğitimi ve `precision >= 0.95` holdout denetimi.
+
+---
+
+## 84. Karar Yorgunluğu ve Progresif Açıklama Triyaj UX
+*İlgili modüller:* `src/templates/preview.html`, `src/templates/preview.js`, `src/templates/preview.css`, `src/preview_report.py` · *Rapor:* [84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md)
+
+277. **İçsel vs. Dışsal Bilişsel Yük ve Seçim Aşırı Yükü:** Top-3 semantik önerili albüm taşıma seçicisi ve 2-seviyeli kart dışsal yük temizliği.
+278. **Progresif ve Aşamalı Açıklama (*Progressive vs. Staged Disclosure*):** 3 adımlı "Hızlı Triyaj" (Staged Focus) akışıyla dikkati yeni başlıklara ve düşük güvenli %10–20 kareye odaklama.
+279. **İnsan–Yapay Zekâ Etkileşim İlkeleri (*ACM CHI 2019*):** `user_feedback` öğrenme geri bildirim bandı, tek tuşlu Lightbox triyajı (`A`/`X`/`M`/`→`) ve `localStorage` otomatik taslak kurtarma.

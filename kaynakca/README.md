@@ -6,13 +6,13 @@ Edindiğimiz akademik makaleleri, teknik dokümantasyonları, kıyaslama (benchm
 
 ---
 
-## Klasör Yapısı ve Mevcut Bilgi Havuzu (81 Ana Alan / 270 Alt Konu / `K-001`–`K-169`)
+## Klasör Yapısı ve Mevcut Bilgi Havuzu (84 Ana Alan / 279 Alt Konu / `K-001`–`K-178`)
 
 ```text
 kaynakca/
 ├── README.md                  # Bu kılavuz: kullanım kuralları ve iş akışı
-├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi (K-001–K-169)
-├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 270 araştırma konusunun haritası (Alan 01–81)
+├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi (K-001–K-178)
+├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 279 araştırma konusunun haritası (Alan 01–84)
 ├── ARASTIRMA_DURUMU.md        # Alan bazlı ilerleme takip çizelgesi ve sonraki kapsam önerileri
 ├── GELISTIRME_ONERILERI.md    # Önceliklendirilmiş öneri kayıtları (GO-001+) ve doküman–kod tutarsızlıkları
 ├── KAYNAK_ENVANTERI.md        # Doğrulanmış birincil kaynak envanteri ve güven derecesi dağılımı
@@ -42,7 +42,8 @@ kaynakca/
 │   ├── 71-yapay-zeka-uretimi-sentetik-gorsel-tespiti-ve-ani-korumasi.md
 │   ├── 75-video-bolumleme-otomatik-altyazi-ve-sesli-anlatim.md
 │   ├── 76-sadik-album-basligi-uretimi-ve-halusinasyon-onleme.md
-│   └── 77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md
+│   ├── 77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md
+│   └── 82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md
 ├── dokumanlar/                # Protokol, modeller, kotalar, I/O, ANN, CLI, eklenti ve UX
 │   ├── 08-gphotos-protokolu-tarayici-otomasyonu-ve-guvenilirlik.md
 │   ├── 09-sistem-mimarisi-veritabani-ve-web-ux.md
@@ -89,7 +90,9 @@ kaynakca/
 │   ├── 63-kulturel-takvim-tatil-ve-dini-etkinlik-zekasi.md
 │   ├── 67-koleksiyon-bosluk-analizi-ve-hikaye-tamamlama.md
 │   ├── 70-yesil-yapay-zeka-karbon-ve-enerji-verimli-indeksleme.md
-│   └── 74-medya-kaynak-uygulamasi-ve-koken-siniflandirmasi.md
+│   ├── 74-medya-kaynak-uygulamasi-ve-koken-siniflandirmasi.md
+│   ├── 83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md
+│   └── 84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md
 └── benchmarklar/              # Değerlendirme metrikleri, donanım, E2E/kaos/güvenlik/SBOM ve süre
     ├── 10-degerlendirme-metrikleri-ve-guvenlik-hijyeni.md
     ├── 20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md
@@ -118,7 +121,7 @@ kaynakca/
 3. **Şablonu Doldurun:**
    - [SABLON_KAYNAK.md](SABLON_KAYNAK.md) dosyasını kopyalayın; özellikle **"Mevcut Kod Tabanımızla Bağlantı"** ve **"Uygulanabilir Geliştirme Önerileri"** bölümlerini doldurun.
 4. **Kataloğa Kaydedin:**
-   - Yeni kaynağa benzersiz bir kimlik (`K-170`, `K-171`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
+   - Yeni kaynağa benzersiz bir kimlik (`K-179`, `K-180`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
 5. **Durum Etiketini Güncelleyin:**
    - `planlandı` — Okunacak / araştırılacak
    - `inceleniyor` — Araştırıldı, prototip veya uygulama aşamasında
