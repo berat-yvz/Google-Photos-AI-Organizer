@@ -3,11 +3,11 @@
 Bu belge, bilgi veritabanına eklenen birincil kaynakların doğrudan erişilerek doğrulanan URL, yayın türü ve kanıt güven derecesi envanterini tutar.
 
 **Son Güncelleme:** 2026-12-13  
-**Katalog Kapsamı:** `K-001` – `K-160` (Bu envanter Alan 76–78 oturumunda tek tek açılıp okunarak doğrulanan **15 birincil kaynağı** listeler; `K-001`–`K-151` detayları [KATALOG.md](KATALOG.md) ve ilgili alan belgelerindedir.)
+**Katalog Kapsamı:** `K-001` – `K-169` (Bu envanter Alan 76–81 oturumlarında tek tek açılıp okunarak doğrulanan **27 birincil kaynağı** listeler; `K-001`–`K-151` detayları [KATALOG.md](KATALOG.md) ve ilgili alan belgelerindedir.)
 
 ---
 
-## Doğrulanmış Birincil Kaynaklar (Alan 76–78 · `K-152` – `K-160`)
+## Doğrulanmış Birincil Kaynaklar (Alan 76–81 · `K-152` – `K-169`)
 
 | # | Katalog ID | Alan | Yazar / Kurum ve Eser | Yayın Türü | Kanıt Güven Derecesi | Doğrulama Tarihi | Bağlantı |
 | :---: | :---: | :---: | :--- | :--- | :---: | :---: | :--- |
@@ -26,13 +26,25 @@ Bu belge, bilgi veritabanına eklenen birincil kaynakların doğrudan erişilere
 | 13 | `K-159` | 78 | OWASP Foundation — *Cross-Site Request Forgery Prevention Cheat Sheet* | Resmî Güvenlik Rehberi (OWASP) | 3 (Resmî Standart/Rehber) | 2026-12-13 | [OWASP CSRF Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) |
 | 14 | `K-159` | 78 | MDN Web Docs / W3C — *`Sec-Fetch-Site` Request Header* | Resmî Standart Dokümantasyonu | 3–4 (W3C / MDN) | 2026-12-13 | [MDN Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site) |
 | 15 | `K-160` | 78 | OWASP Foundation — *HTTP Security Response Headers Cheat Sheet* | Resmî Güvenlik Rehberi (OWASP) | 3 (Resmî Standart/Rehber) | 2026-12-13 | [OWASP HTTP Headers](https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html) |
+| 16 | `K-161` | 79 | SQLite Consortium — *Query Planning* (§1.7, §1.8, §2.3–3.2) | Resmî Ürün Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [sqlite.org/queryplanner](https://www.sqlite.org/queryplanner.html) |
+| 17 | `K-162` | 79 | SQLite Consortium — *SQLite FTS5 Extension* (§4.4, §6.8–6.9, §6.13) | Resmî Ürün Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [sqlite.org/fts5](https://www.sqlite.org/fts5.html) |
+| 18 | `K-161` | 79 | SQLite Consortium — *PRAGMA Statements* (`optimize`, `busy_timeout`, `mmap_size`) | Resmî Ürün Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [sqlite.org/pragma](https://www.sqlite.org/pragma.html) |
+| 19 | `K-163` | 79 | SQLite Consortium — *ALTER TABLE* (§8 12-Step Schema Migration) | Resmî Ürün Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [sqlite.org/lang_altertable](https://www.sqlite.org/lang_altertable.html) |
+| 20 | `K-164` | 80 | Bagdasaryan et al. (2023) — *Abusing Images and Sounds for Indirect Instruction Injection in Multi-Modal LLMs* | Teknik Makale / Cornell Tech (arXiv) | 5 (Teknik Rapor / Ön Baskı) | 2026-12-13 | [arXiv:2307.10490](https://arxiv.org/abs/2307.10490) |
+| 21 | `K-164` | 80 | Gong et al. (2025) — *FigStep: Jailbreaking Large Vision-Language Models via Typographic Visual Prompts* | Hakemli Makale (AAAI 2025 Oral) | 1 (Hakemli) | 2026-12-13 | [arXiv:2311.05608](https://arxiv.org/abs/2311.05608) |
+| 22 | `K-165` | 80 | Hines et al. (2024) — *Defending Against Indirect Prompt Injection Attacks With Spotlighting* | Teknik Makale / Microsoft Research (arXiv) | 5 (Teknik Rapor / Ön Baskı) | 2026-12-13 | [arXiv:2403.14720](https://arxiv.org/abs/2403.14720) |
+| 23 | `K-166` | 80 | OWASP GenAI Security Project — *LLM01:2025 Prompt Injection* | Resmî Güvenlik Standardı (OWASP) | 3 (Resmî Standart) | 2026-12-13 | [OWASP LLM01:2025](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) |
+| 24 | `K-167` | 81 | Rosenberg & Hirschberg (2007) — *V-Measure: A Conditional Entropy-Based External Cluster Evaluation Measure* | Hakemli Makale (EMNLP-CoNLL 2007) | 1 (Hakemli) | 2026-12-13 | [ACL Anthology D07-1043](https://aclanthology.org/D07-1043/) |
+| 25 | `K-167` | 81 | Vinh, Epps & Bailey (2010) — *Information Theoretic Measures for Clusterings Comparison* (AMI) | Hakemli Makale (JMLR 2010) | 1 (Hakemli) | 2026-12-13 | [JMLR v11/vinh10a](https://jmlr.org/papers/v11/vinh10a.html) |
+| 26 | `K-167` | 81 | scikit-learn Developers — *2.3.11. Clustering Performance Evaluation* | Resmî Kütüphane Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [scikit-learn Eval](https://scikit-learn.org/stable/modules/clustering.html#clustering-performance-evaluation) |
+| 27 | `K-168` | 81 | von Luxburg (2010) — *Clustering Stability: An Overview* | Hakemli Derleme (FnTML Vol. 2, No. 3) | 1 (Hakemli) | 2026-12-13 | [arXiv:1007.1075](https://arxiv.org/abs/1007.1075) |
 
 ---
 
-## Kanıt Güven Derecesi Dağılımı (Alan 76–78)
+## Kanıt Güven Derecesi Dağılımı (Alan 76–81 · 27 Kaynak)
 
-- **Derece 1 (Hakemli Makale):** 9 kaynak (%60,0)
-- **Derece 3 (Resmî Standart / Güvenlik Rehberi):** 4 kaynak (%26,7)
-- **Derece 4 (Resmî Kütüphane Dokümantasyonu):** 1 kaynak (%6,7)
-- **Derece 5 (Teknik Ön Baskı / Rapor):** 1 kaynak (%6,7)
+- **Derece 1 (Hakemli Makale / Derleme):** 13 kaynak (%48,1)
+- **Derece 3 (Resmî Standart / Güvenlik Rehberi):** 5 kaynak (%18,5)
+- **Derece 4 (Resmî Ürün / Kütüphane Dokümantasyonu):** 6 kaynak (%22,2)
+- **Derece 5 (Teknik Ön Baskı / Kurumsal Rapor):** 3 kaynak (%11,1)
 - **Forum / Blog (Derece 7):** 0 kaynak (%0,0)

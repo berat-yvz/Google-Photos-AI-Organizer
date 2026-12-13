@@ -1,12 +1,12 @@
 # Kaynakça Kataloğu (Merkezi İndeks)
 
-Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **78 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **1.000+ akademik/teknik kaynağı** tek bir indeks altında toplar.
+Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **81 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **1.000+ akademik/teknik kaynağı** tek bir indeks altında toplar.
 
 **Durum Kodları:** `uygulandı` · `inceleniyor` · `planlandı` · `reddedildi` · `arşiv`
 
 ---
 
-## 1. Kapsamlı Araştırma Dosyaları (78 Ana Alan / 261 Alt Konu)
+## 1. Kapsamlı Araştırma Dosyaları (81 Ana Alan / 270 Alt Konu)
 
 | Alan | Araştırma Dosyası | Kapsanan Alt Konular | Öne Çıkan Öncelikli Bulgular | İlgili `src/` Modülleri |
 | :---: | :--- | :---: | :--- | :--- |
@@ -88,6 +88,9 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **7
 | **76** | [76-sadik-album-basligi-uretimi-ve-halusinasyon-onleme.md](makaleler/76-sadik-album-basligi-uretimi-ve-halusinasyon-onleme.md) | 3 | *CHAIR*/*POPE*/*FaithScore*/*HallusionBench*/*VCD*/*CLIPScore* kanıt-temelli başlık sadakat doğrulaması ve kanıtsız toponim kalkanı | `cluster_planner.py`, `safety.py`, `vision_analyzer.py`, `models.py` |
 | **77** | [77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md](makaleler/77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md) | 3 | *OLTR*/*GCD*/*P²OT*/*ROLSSL*/*BIRCH* kuyruk-farkındalıklı eşik, kısıtlı mikro-küme→çatı konsolidasyonu ve `pending_micro_clusters` birikim tamponu | `cluster_planner.py`, `clustering.py`, `event_segmenter.py`, `db_schema.py` |
 | **78** | [78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md](dokumanlar/78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md) | 3 | Loopback `Host` allowlist (DNS Rebinding), 4 katmanlı CSRF kalkanı (`Sec-Fetch-Site`+`Origin`+`Content-Type`+`X-CSRF-Token`) ve OWASP güvenlik başlıkları | `preview_report.py`, `job_runner.py`, `templates/preview.*`, `db_schema.py` |
+| **79** | [79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md](dokumanlar/79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md) | 3 | 200K+ örtücü/bileşik indeksler, `PRAGMA optimize`, harici içerikli FTS5 + artımlı `merge` ve `PRAGMA user_version` göç kapısı | `database.py`, `db_schema.py`, `preview_report.py`, `maintenance.py` |
+| **80** | [80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md](benchmarklar/80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md) | 3 | *FigStep*/*Spotlighting*/*OWASP LLM01* contact-sheet cross-cell poisoning dedektörü, trust-tier izolasyonu ve `sanitize_hint_text` sertleştirme | `vision_analyzer.py`, `contact_sheet.py`, `safety.py`, `tests/` |
+| **81** | [81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) | 3 | Çok-senaryolu çevrimdışı altın-set (`ARI`/`AMI`/`H`/`C`/`FMI`), *von Luxburg* küme kararlılığı (`stability_ari`) ve `baseline_metrics.json` CI regresyon kapısı | `tests/test_phase6_benchmark_and_hygiene.py`, `maintenance.py`, `clustering.py` |
 
 ---
 
@@ -109,7 +112,7 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **7
 
 ---
 
-## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-160`)
+## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-169`)
 
 *(Her bir kaynağın detaylı analizi ve tüm alt referansları ilgili alan dosyasında yer alır.)*
 
@@ -264,3 +267,12 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **7
 | **K-158** | WICG — *Private Network Access Specification* (§5.3–5.4 DNS Rebinding) | 78 | `inceleniyor` | Loopback `127.0.0.1` Web Kontrol Paneli'nde katı `Host` başlığı allowlist koruması | [Alan 78](dokumanlar/78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md) · [WICG PNA](https://wicg.github.io/private-network-access/) |
 | **K-159** | OWASP — *CSRF Prevention Cheat Sheet* & MDN/W3C — *`Sec-Fetch-Site`* | 78 | `inceleniyor` | `POST /api/jobs/run` ve `/api/save-plan` için 4 katmanlı CSRF kalkanı ve tek-kullanımlık execute jetonu | [Alan 78](dokumanlar/78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md) · [OWASP CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) |
 | **K-160** | OWASP — *HTTP Security Response Headers Cheat Sheet* | 78 | `inceleniyor` | `CSP`, `X-Frame-Options: DENY`, `nosniff`, `CORP: same-origin` başlıkları ve `ui_audit_log` | [Alan 78](dokumanlar/78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md) · [OWASP Headers](https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html) |
+| **K-161** | SQLite Consortium — *Query Planning* & *PRAGMA Statements* (`optimize`, `busy_timeout`) | 79 | `inceleniyor` | 200K+ ölçekte örtücü/bileşik indeksler, `EXPLAIN QUERY PLAN` ve bağlantı PRAGMA profili | [Alan 79](dokumanlar/79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md) · [sqlite.org/queryplanner](https://www.sqlite.org/queryplanner.html) |
+| **K-162** | SQLite Consortium — *FTS5 Extension* (§4.4 External Content, §6.8 `merge`, §6.13 `secure-delete`) | 79 | `inceleniyor` | Metin kopyalamadan harici içerikli `vision_fts` ve artımlı indeks bakımı | [Alan 79](dokumanlar/79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md) · [sqlite.org/fts5](https://www.sqlite.org/fts5.html) |
+| **K-163** | SQLite Consortium — *ALTER TABLE* (§8 12-Step Migration) & `PRAGMA user_version` | 79 | `inceleniyor` | Her açılışta 2× `UPDATE photos` tam taramasını kesen sürüm kapılı güvenli göç | [Alan 79](dokumanlar/79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md) · [sqlite.org/lang_altertable](https://www.sqlite.org/lang_altertable.html) |
+| **K-164** | Bagdasaryan et al. (2023) & Gong et al. (AAAI 2025 Oral) — *FigStep* | 80 | `inceleniyor` | 3×3 contact-sheet cross-cell poisoning dedektörü ve trust-tier medya izolasyonu | [Alan 80](benchmarklar/80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md) · [arXiv:2311.05608](https://arxiv.org/abs/2311.05608) |
+| **K-165** | Hines et al. (Microsoft Research, 2024) — *Spotlighting* | 80 | `inceleniyor` | `sanitize_hint_text` sertleştirme, veri sınır etiketleri ve `matched_existing_album` kapalı-liste kontrolü | [Alan 80](benchmarklar/80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md) · [arXiv:2403.14720](https://arxiv.org/abs/2403.14720) |
+| **K-166** | OWASP GenAI Security Project — *LLM01:2025 Prompt Injection* | 80 | `inceleniyor` | Multimodal Injection senaryoları ve çevrimdışı `pytest` karşıt-örnek test paketi | [Alan 80](benchmarklar/80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md) · [OWASP LLM01:2025](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) |
+| **K-167** | Rosenberg & Hirschberg (EMNLP 2007) — *V-Measure*, Vinh et al. (JMLR 2010) — *AMI* & `scikit-learn` | 81 | `inceleniyor` | Şans-düzeltmeli `ARI`/`AMI` + `Homogeneity`/`Completeness`/`FMI` 4-profilli altın-set paketi | [Alan 81](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) · [JMLR v11/vinh10a](https://jmlr.org/papers/v11/vinh10a.html) |
+| **K-168** | von Luxburg (2010) — *Clustering Stability: An Overview* | 81 | `inceleniyor` | `compare-plans` `stability_ari` + sıra-değişmezlik ve %90→%100 artımlı kararlılık testi | [Alan 81](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) · [arXiv:1007.1075](https://arxiv.org/abs/1007.1075) |
+| **K-169** | Sıfır Canlı API'li `baseline_metrics.json` CI Regresyon Kapıları | 81 | `inceleniyor` | $\Delta \le 0.02$ kalite düşüşü kilidi ve `doctor --eval-offline` çok-algoritmalı kıyaslama | [Alan 81](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md) · [scikit-learn Eval](https://scikit-learn.org/stable/modules/clustering.html#clustering-performance-evaluation) |

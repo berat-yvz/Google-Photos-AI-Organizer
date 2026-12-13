@@ -732,3 +732,30 @@ Her konu başlığı için ilgili kod modülleri (`src/`) ve somut araştırma s
 259. **Loopback (`127.0.0.1`) Sunucularda DNS Rebinding ve `Host` Başlığı Doğrulaması:** *WICG Private Network Access* (§5.3–5.4) doğrultusunda katı `Host` allowlist kapısı (`127.0.0.1:<port>`, `localhost:<port>`).
 260. **Oturum-İçi CSRF Token, `Sec-Fetch-Site` ve `/api/jobs/run` Yetki Koruması:** *OWASP CSRF* ve *W3C Fetch Metadata* uyumlu 4 katmanlı CSRF kalkanı (`Sec-Fetch-Site`, `Origin`, `Content-Type: application/json`, `X-CSRF-Token`) ve tek-kullanımlık `execute` onay jetonu.
 261. **Yerel Sunucu Güvenlik Başlıkları ve Yürütme Denetim İzi:** *OWASP HTTP Headers* (`CSP`, `X-Frame-Options: DENY`, `nosniff`, `CORP: same-origin`, `Referrer-Policy`) ve kalıcı yerel `ui_audit_log` tablosu.
+
+---
+
+## 79. SQLite 200K+ Sorgu Planı Optimizasyonu, FTS5 Hibrit Sıralama ve Göç Güvenliği
+*İlgili modüller:* `src/database.py`, `src/db_schema.py`, `src/preview_report.py`, `src/maintenance.py` · *Rapor:* [79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md](dokumanlar/79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md)
+
+262. **200K+ Ölçekte Örtücü (Covering) İndeksler ve `PRAGMA optimize`:** Bileşik/örtücü indeksler, `EXPLAIN QUERY PLAN` regresyon testleri ve bağlantı `busy_timeout`/`temp_store`/`optimize` profili.
+263. **Harici İçerikli (External Content) FTS5 ve Artımlı İndeks Bakımı:** Metin kopyalamadan `vision_fts` (`unicode61 remove_diacritics 2`) + tetikleyici senkronu ve artımlı `merge` / `integrity-check`.
+264. **`PRAGMA user_version` Kapılı Tek-Seferlik Göç ve 12 Adımlı Şema Güvenliği:** Her açılışta tekrarlanan `UPDATE photos` tam taramalarının sürüm kapısıyla önlenmesi ve `PRAGMA foreign_key_check` göç prosedürü.
+
+---
+
+## 80. Çok Modlu Görsel Prompt Enjeksiyonu ve OCR Güvenliği
+*İlgili modüller:* `src/vision_analyzer.py`, `src/contact_sheet.py`, `src/safety.py`, `tests/` · *Rapor:* [80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md](benchmarklar/80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md)
+
+265. **Dolaylı Görsel ve Tipografik Prompt Enjeksiyonu Vektörleri:** *Bagdasaryan vd.*, *FigStep* ve *OWASP LLM01:2025* doğrultusunda 3×3 contact-sheet cross-cell poisoning dedektörü ve güvenilmez medya trust-tier izolasyonu.
+266. **Metaveri İpuçlarında Spotlighting ve Sınır İzolasyonu:** `sanitize_hint_text` kontrol karakteri/uzunluk sertleştirmesi, *Spotlighting* sınır etiketleri ve `matched_existing_album` kapalı-liste zorunluluğu.
+267. **Çevrimdışı Karşıt-Örnek (Adversarial) Prompt Enjeksiyon Test Paketi:** Sıfır canlı API ile çok satırlı metaveri, sahte albüm adı ve cross-cell çökme senaryolarının `pytest` doğrulaması.
+
+---
+
+## 81. Çevrimdışı Altın-Set Değerlendirme ve Regresyon Kapıları
+*İlgili modüller:* `tests/test_phase6_benchmark_and_hygiene.py`, `src/maintenance.py`, `src/clustering.py`, `.github/workflows/ci.yml` · *Rapor:* [81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md](benchmarklar/81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md)
+
+268. **Şans-Düzeltmeli ve Hata-Ayrıştırıcı Kümeleme Metrik Paketi:** *V-Measure*, *AMI* (Vinh vd. 2010), *ARI*, *FMI* ve *Coverage* metrikleriyle 4-profilli deterministik altın-set kıyaslaması.
+269. **Pertürbasyon ve Artımlı Küme Kararlılığı (Clustering Stability):** *von Luxburg (2010)* çerçevesiyle `compare-plans` `stability_ari`, sıra-değişmezlik (`shuffle`) ve %90→%100 artımlı kararlılık testleri.
+270. **Sıfır Canlı API'li CI Regresyon Kapıları ve `eval-offline` Komutu:** `baseline_metrics.json` tabanlı $\Delta \le 0.02$ kalite düşüşü kilidi ve çok-algoritmalı çevrimdışı kıyaslama raporu.

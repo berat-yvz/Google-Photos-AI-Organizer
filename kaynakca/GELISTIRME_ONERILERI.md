@@ -1,14 +1,14 @@
 # Geliştirme Önerileri ve Doküman–Kod Tutarsızlıkları
 
-Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-015`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
+Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-030`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
 
 **Proje Kuralları Uyumu:** Tüm öneriler yıkıcı-olmayan garanti (`src/safety.py`), deterministik tarih/dönem yasağı (`validate_thematic_album_title`), gizlilik varsayılanı (`send_person_names_to_llm: false`), loopback-only Web UI (`127.0.0.1`) ve sıfır canlı API'li `pytest` ilkelerine harfiyen uygundur.
 
-**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 15 (`P0`: 6 · `P1`: 5 · `P2`: 4)
+**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 30 (`P0`: 11 · `P1`: 11 · `P2`: 8)
 
 ---
 
-## 1. Öneri Kayıtları (`GO-001` – `GO-015`)
+## 1. Öneri Kayıtları (`GO-001` – `GO-030`)
 
 | ID | Öneri Adı | Öncelik | İlgili K-ID | Etkilenen Dosya / Modül | Durum |
 | :---: | :--- | :---: | :---: | :--- | :---: |
@@ -27,6 +27,21 @@ Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kay
 | **GO-013** | `execute --execute` İçin Kısa Ömürlü Tek-Kullanımlık Onay Jetonu | **P1** | `K-159` | `src/job_runner.py`, `src/preview_report.py` | Önerildi |
 | **GO-014** | Merkezi OWASP Güvenlik Başlıkları (`CSP`, `nosniff`, `DENY`, `CORP: same-origin`) | **P0** | `K-160` | `src/preview_report.py` | Önerildi |
 | **GO-015** | Kalıcı Yerel `ui_audit_log` Yürütme Denetim İzi | **P2** | `K-160` | `src/job_runner.py`, `src/db_schema.py`, `src/maintenance.py` | Önerildi |
+| **GO-016** | 200K+ Bileşik / Örtücü İndeks Seti ve `EXPLAIN QUERY PLAN` Testi | **P0** | `K-161` | `src/db_schema.py`, `tests/` | Önerildi |
+| **GO-017** | `Database.__init__` / `close` PRAGMA Profili ve `PRAGMA optimize` | **P1** | `K-161` | `src/database.py` | Önerildi |
+| **GO-018** | Harici İçerikli (External Content) `vision_fts` ve Tetikleyici Senkronu | **P1** | `K-162` | `src/db_schema.py`, `src/database.py` | Önerildi |
+| **GO-019** | `cleanup` / `doctor` İçinde Artımlı FTS5 `merge` ve `integrity-check` | **P2** | `K-162` | `src/maintenance.py` | Önerildi |
+| **GO-020** | `PRAGMA user_version` Sürüm Kapılı Göç Yöneticisi (Tam Tarama Önleme) | **P0** | `K-163` | `src/db_schema.py`, `src/database.py` | Önerildi |
+| **GO-021** | Contact-Sheet Hücreler Arası Zehirlenme (Cross-Cell Poisoning) Dedektörü | **P0** | `K-164` | `src/vision_analyzer.py` | Önerildi |
+| **GO-022** | İndirilen/Mesajlaşma Görselleri İçin Ayrı Contact-Sheet Havuzu (Trust-Tier) | **P1** | `K-164` | `src/vision_analyzer.py`, `src/contact_sheet.py` | Önerildi |
+| **GO-023** | `sanitize_hint_text` Sertleştirme ve Spotlighting Delimiting | **P0** | `K-165` | `src/vision_analyzer.py` | Önerildi |
+| **GO-024** | `matched_existing_album` Kapalı-Liste (Closed-Set) Zorunluluğu | **P1** | `K-165` | `src/vision_analyzer.py` | Önerildi |
+| **GO-025** | Çevrimdışı `test_prompt_injection_defenses.py` Karşıt-Örnek Test Paketi | **P2** | `K-166` | `tests/` | Önerildi |
+| **GO-026** | Çok-Senaryolu Çevrimdışı Altın-Set Kıyaslama Paketi (`ARI`/`AMI`/`H`/`C`/`FMI`) | **P0** | `K-167` | `tests/test_phase6_benchmark_and_hygiene.py` | Önerildi |
+| **GO-027** | `compare-plans` İçinde `stability_ari` ve `reassignment_rate` Metriği | **P1** | `K-168` | `src/maintenance.py` | Önerildi |
+| **GO-028** | Çevrimdışı Sıra-Değişmezlik ve %90→%100 Artımlı Kararlılık CI Testi | **P1** | `K-168` | `tests/` | Önerildi |
+| **GO-029** | `baseline_metrics.json` Tabanlı CI Kalite Regresyon Kapısı ($\Delta \le 0.02$) | **P1** | `K-169` | `tests/`, `.github/workflows/ci.yml` | Önerildi |
+| **GO-030** | `doctor --eval-offline` Çok-Algoritmalı Kıyaslama Raporu | **P2** | `K-169` | `src/maintenance.py`, `main.py` | Önerildi |
 
 ---
 
@@ -167,6 +182,141 @@ Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kay
 - **Etkilenen Dosya/Modül:** `src/job_runner.py`, `src/db_schema.py`, `src/maintenance.py`.
 - **Riskler:** Düşük; satır sayısı sınırlı (ör. son 500 kayıt).
 
+#### `GO-016` — 200K+ Bileşik / Örtücü İndeks Seti ve `EXPLAIN QUERY PLAN` Testi (`P0`)
+- **Çözdüğü Problem:** 50K–200K+ satırlı `photos`, `vision_analyses` ve `api_usage_log` tablolarında tam tablo taramaları ve geçici sıralamalar.
+- **Kullanıcıya Faydası:** Büyük kütüphanelerde `analyze`, `plan`, `status` ve Web Kontrol Paneli yanıtları milisaniye düzeyinde kalır.
+- **Bilimsel/Teknik Dayanak:** SQLite Query Planner §1.7 & §2.3–3.2 (`K-161`).
+- **Gerekli Veri:** Mevcut SQLite tabloları (`photos`, `vision_analyses`, `api_usage_log`, `plan_actions`).
+- **Algoritma / Teknoloji:** 4 bileşik/örtücü B-tree indeksi + `pytest` `EXPLAIN QUERY PLAN` doğrulaması.
+- **Etkilenen Dosya/Modül:** `src/db_schema.py`, `tests/`.
+- **Riskler:** Minimal disk artışı (~%5–8); toplu yazmalarda WAL altında ihmal edilebilir maliyet.
+
+#### `GO-017` — `Database.__init__` / `close` PRAGMA Profili ve `PRAGMA optimize` (`P1`)
+- **Çözdüğü Problem:** Eksik `busy_timeout`, `temp_store=MEMORY` ve güncel olmayan sorgu planlayıcı istatistikleri.
+- **Kullanıcıya Faydası:** Eşzamanlı Web UI + CLI erişiminde `database is locked` hatası önlenir ve sorgu planları güncel kalır.
+- **Bilimsel/Teknik Dayanak:** SQLite PRAGMA dokümantasyonu (SQLite 3.46.0+ `PRAGMA optimize`) (`K-161`).
+- **Gerekli Veri:** Yerel SQLite bağlantısı.
+- **Algoritma / Teknoloji:** `busy_timeout=30000`, `temp_store=MEMORY`, `cache_size=-32000`, `close()` içinde `PRAGMA optimize;`.
+- **Etkilenen Dosya/Modül:** `src/database.py`.
+- **Riskler:** Yok; salt bağlantı düzeyinde standart SQLite ayarlarıdır.
+
+#### `GO-018` — Harici İçerikli `vision_fts` ve Tetikleyici Senkronu (`P1`)
+- **Çözdüğü Problem:** Metin kopyalamadan yüksek hızlı Türkçe/İngilizce tam-metin araması yapılamaması.
+- **Kullanıcıya Faydası:** 200K fotoğrafta disk şişmeden milisaniyelik BM25 arama.
+- **Bilimsel/Teknik Dayanak:** SQLite FTS5 §4.4 External Content Tables (`K-162`).
+- **Gerekli Veri:** `vision_analyses` metin sütunları.
+- **Algoritma / Teknoloji:** `fts5(content='vision_analyses', tokenize='unicode61 remove_diacritics 2')` + `AFTER INSERT/UPDATE/DELETE` tetikleyicileri.
+- **Etkilenen Dosya/Modül:** `src/db_schema.py`, `src/database.py`.
+- **Riskler:** Tetikleyici dışı ham SQL güncellemelerinde desenkronizasyon — `integrity-check` ile denetlenir.
+
+#### `GO-019` — Artımlı FTS5 `merge` ve `integrity-check` Bakımı (`P2`)
+- **Çözdüğü Problem:** Tam FTS5 `optimize` işleminin büyük veritabanlarında uzun bloklamalara yol açması.
+- **Kullanıcıya Faydası:** Arka planda kesintisiz ve sağlıklı tam-metin indeksi.
+- **Bilimsel/Teknik Dayanak:** SQLite FTS5 §6.8–6.9 (`merge` komutu) (`K-162`).
+- **Gerekli Veri:** `vision_fts` sanal tablosu.
+- **Algoritma / Teknoloji:** Artımlı `merge` (`-N` / `N`) ve `integrity-check`.
+- **Etkilenen Dosya/Modül:** `src/maintenance.py`.
+- **Riskler:** Düşük; yalnızca `cleanup`/`doctor` sırasında çalışır.
+
+#### `GO-020` — `PRAGMA user_version` Sürüm Kapılı Göç Yöneticisi (`P0`)
+- **Çözdüğü Problem:** `apply_schema_migrations` içindeki iki `UPDATE photos` sorgusunun her `Database(...)` açılışında (her `GET /api/status` dahil) tam tablo taraması yapması.
+- **Kullanıcıya Faydası:** 200K fotoğrafta bağlantı açılış süresi saniyelerden `<1 ms`'ye düşer, WAL yazma kilidi yarışı biter.
+- **Bilimsel/Teknik Dayanak:** SQLite `PRAGMA user_version` ve `ALTER TABLE` §8 12 adımlı göç (`K-163`).
+- **Gerekli Veri:** `PRAGMA user_version` tamsayısı.
+- **Algoritma / Teknoloji:** Sürüm kapısı + gelecekteki yapısal göçler için otomatik yedek + `PRAGMA foreign_key_check`.
+- **Etkilenen Dosya/Modül:** `src/db_schema.py`, `src/database.py`.
+- **Riskler:** Eski veritabanlarının ilk kez açılışında 1 kerelik göç — idempotent olduğundan güvenlidir.
+
+#### `GO-021` — Contact-Sheet Hücreler Arası Zehirlenme Dedektörü (`P0`)
+- **Çözdüğü Problem:** 3×3 contact-sheet içindeki tek bir zehirli görselin diğer 8 masum fotoğrafın etiketini/özetini manipüle etmesi.
+- **Kullanıcıya Faydası:** Harici/WhatsApp görselleri kişisel fotoğraf albümlerinin etiketlerini bozamaz.
+- **Bilimsel/Teknik Dayanak:** Bagdasaryan vd. (2023), FigStep (AAAI 2025 Oral), OWASP LLM01:2025 (`K-164`).
+- **Gerekli Veri:** `GridCellAnalysis` yanıtları ve hücre `dHash` Hamming mesafeleri.
+- **Algoritma / Teknoloji:** Yüksek `dHash` farkına rağmen ≥5 hücrede tekrarlı metin çökmesi tespiti + izole tekil yeniden analiz.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`.
+- **Riskler:** Gerçekten çok benzer 5+ karede yanlış alarm — `dHash` mesafe koşuluyla önlenir.
+
+#### `GO-022` — Güvenilmez Medya İçin Ayrı Contact-Sheet Havuzu (`P1`)
+- **Çözdüğü Problem:** WhatsApp/indirilen görsellerin kamera orijinalleriyle aynı VLM bağlamını paylaşması.
+- **Kullanıcıya Faydası:** Kişisel kamera anıları harici görsellerden tamamen yalıtılır.
+- **Bilimsel/Teknik Dayanak:** OWASP LLM01:2025 Trust Boundary Isolation (`K-164`).
+- **Gerekli Veri:** `photos.source_hint` (`camera_original` vs diğerleri).
+- **Algoritma / Teknoloji:** Contact-sheet gruplamasında `trust_tier` bölümlemesi.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`, `src/contact_sheet.py`.
+- **Riskler:** Son yarı-dolu batch'te 1 ekstra API çağrısı (ihmal edilebilir).
+
+#### `GO-023` — `sanitize_hint_text` Sertleştirme ve Spotlighting Delimiting (`P0`)
+- **Çözdüğü Problem:** Dosya adı ve `description` içindeki yeni satır/rol taklidi metinlerinin prompt enjeksiyonuna yol açması.
+- **Kullanıcıya Faydası:** Güvenilmez metaveriler VLM'in sistem talimatlarını geçersiz kılamaz.
+- **Bilimsel/Teknik Dayanak:** Hines vd. (2024) Spotlighting (>%50 → <%2 saldırı başarısı) (`K-165`).
+- **Gerekli Veri:** `file_name`, `description`, `location_name`, `existing_albums`.
+- **Algoritma / Teknoloji:** Kontrol karakteri temizliği + 120 karakter sınırı + tek-oturumluk XML/JSON veri sınırları.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`.
+- **Riskler:** Yok; görev başarımı kaybı ihmal edilebilir düzeydedir.
+
+#### `GO-024` — `matched_existing_album` Kapalı-Liste Zorunluluğu (`P1`)
+- **Çözdüğü Problem:** Enjeksiyon veya halüsinasyonla katalogda olmayan bir `matched_existing_album` adının döndürülmesi.
+- **Kullanıcıya Faydası:** Mevcut albüm eşleştirmeleri yalnızca gerçek ve uygun albümlerle sınırlı kalır.
+- **Bilimsel/Teknik Dayanak:** OWASP LLM01:2025 çıktı doğrulama (`K-165`).
+- **Gerekli Veri:** `existing_albums` başlık kümesi.
+- **Algoritma / Teknoloji:** Deterministik `casefold()` üyelik kontrolü (yoksa `None`).
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`.
+- **Riskler:** Yok.
+
+#### `GO-025` — Çevrimdışı Karşıt-Örnek Prompt Enjeksiyon Test Paketi (`P2`)
+- **Çözdüğü Problem:** Enjeksiyon savunmalarının kod değişikliklerinde sessizce regresyona uğraması.
+- **Kullanıcıya Faydası:** CI'da her PR'da otomatik güvenlik doğrulaması.
+- **Bilimsel/Teknik Dayanak:** OWASP LLM01:2025 Önlem #7 (`K-166`).
+- **Gerekli Veri:** Sahte/mocked VLM yanıtları ve enjekte edilmiş metaveri örnekleri.
+- **Algoritma / Teknoloji:** Çevrimdışı `pytest` birim testleri (sıfır canlı API).
+- **Etkilenen Dosya/Modül:** `tests/`.
+- **Riskler:** Yok.
+
+#### `GO-026` — Çok-Senaryolu Çevrimdışı Altın-Set Kıyaslama Paketi (`P0`)
+- **Çözdüğü Problem:** Mevcut 30 fotoğraflık dengeli sentetik testin uzun-kuyruk, yüksek boyutlu anizotropi ve eksik GPS senaryolarını temsil edememesi ve şans-düzeltmesiz NMI kullanması.
+- **Kullanıcıya Faydası:** Algoritma ve eşik değişikliklerinin gerçek kütüphane profillerindeki etkisi nesnel olarak ölçülür.
+- **Bilimsel/Teknik Dayanak:** Rosenberg & Hirschberg (2007) V-Measure, Vinh vd. (JMLR 2010) AMI, scikit-learn §2.3.11 (`K-167`).
+- **Gerekli Veri:** Deterministik tohumlu (`seed=42`) 4 sentetik profil.
+- **Algoritma / Teknoloji:** `ARI`, `AMI`, `Homogeneity`, `Completeness`, `V-Measure(beta=0.5)`, `FMI`, `Coverage`.
+- **Etkilenen Dosya/Modül:** `tests/test_phase6_benchmark_and_hygiene.py`.
+- **Riskler:** CI süresini <2 sn artırır; tamamen çevrimdışıdır.
+
+#### `GO-027` — `compare-plans` İçinde Kararlılık (`stability_ari`) ve Churn Metriği (`P1`)
+- **Çözdüğü Problem:** İki `plan.json` arasındaki yapısal küme kararlılığının sayısal olarak görülememesi.
+- **Kullanıcıya Faydası:** Kullanıcı `config.yaml` değişikliğinin mevcut planı ne kadar sarstığını tek komutta görür.
+- **Bilimsel/Teknik Dayanak:** von Luxburg (2010) Clustering Stability (`K-168`).
+- **Gerekli Veri:** İki `plan.json` dosyasındaki ortak `media_key` atamaları.
+- **Algoritma / Teknoloji:** `adjusted_rand_score` + `reassignment_rate`.
+- **Etkilenen Dosya/Modül:** `src/maintenance.py` (`compare_plan_files`).
+- **Riskler:** Yok; `scikit-learn` zaten yüklüdür.
+
+#### `GO-028` — Sıra-Değişmezlik ve %90→%100 Artımlı Kararlılık CI Testi (`P1`)
+- **Çözdüğü Problem:** Girdi sırası değiştiğinde veya yeni fotoğraflar eklendiğinde kümelerin aşırı salınması.
+- **Kullanıcıya Faydası:** Haftalık artımlı taramalarda albüm önerileri kararlı kalır.
+- **Bilimsel/Teknik Dayanak:** von Luxburg (2010) (`K-168`).
+- **Gerekli Veri:** Altın-set profilleri.
+- **Algoritma / Teknoloji:** Shuffle `ARI >= 0.95` ve %90→%100 artımlı `ARI >= 0.85` `pytest` doğrulaması.
+- **Etkilenen Dosya/Modül:** `tests/`.
+- **Riskler:** Düşük; eşikler deterministik tohumla sabitlenir.
+
+#### `GO-029` — `baseline_metrics.json` Tabanlı CI Kalite Regresyon Kapısı (`P1`)
+- **Çözdüğü Problem:** Yeni bir iyileştirmenin başka bir profilde sessiz kalite düşüşü yaratması.
+- **Kullanıcıya Faydası:** Her sürümde doğrulanmış kümeleme kalitesi tabanı.
+- **Bilimsel/Teknik Dayanak:** Çok-metrikli Pareto / alt-sınır regresyon kapısı (`K-169`).
+- **Gerekli Veri:** `baseline_metrics.json`.
+- **Algoritma / Teknoloji:** `pytest` içinde $\Delta \le 0.02$ sapma kapısı (güvenlik değişmezlerinde sıfır tolerans).
+- **Etkilenen Dosya/Modül:** `tests/`, `.github/workflows/ci.yml`.
+- **Riskler:** Kasıtlı algoritma değişikliğinde `baseline_metrics.json` güncellemesi gerekir (istenilen davranış).
+
+#### `GO-030` — `doctor --eval-offline` Çok-Algoritmalı Kıyaslama Raporu (`P2`)
+- **Çözdüğü Problem:** Geliştiricilerin `agglomerative` / `hdbscan` / `finch` kıyaslamasını tek komutta raporlayamaması.
+- **Kullanıcıya Faydası:** Hızlı ve tekrarlanabilir yerel deney akışı.
+- **Bilimsel/Teknik Dayanak:** Çevrimdışı değerlendirme standardı (`K-169`).
+- **Gerekli Veri:** Çevrimdışı altın-set profilleri.
+- **Algoritma / Teknoloji:** Salt-okunur CLI/JSON özet tablosu.
+- **Etkilenen Dosya/Modül:** `src/maintenance.py`, `main.py`.
+- **Riskler:** Yok.
+
 ---
 
 ## 2. Doküman–Kod Tutarsızlıkları (Doğrulanmış Bulgular)
@@ -179,3 +329,5 @@ Aşağıdaki tutarsızlıklar 2026-12-13 tarihinde gerçek kod tabanı (`src/`, 
 | **DK-02** | `kaynakca/README.md` & `kaynakca/KATALOG.md` (Bölüm 1) | *"60 Ana Alan / 207 Alt Konu"* | `kaynakca/ARASTIRMA_KONULARI.md` ve `KATALOG.md` Bölüm 3'te Alan 61–75 (252 alt konu, `K-151`) zaten mevcuttu; üst özet tablo ve `kaynakca/README.md` geride kalmıştı. | Bu çalışmada tüm indeksler **78 Ana Alan / 261 Alt Konu / `K-160`** olarak senkronize edildi. |
 | **DK-03** | `README.md` (satır 219) | *"yalnızca sıkı allowlist içindeki CLI aksiyonlarına izin verir"* | Doğru (`src/job_runner.py` `build_allowlisted_cli_args` sıkı allowlist uygular); **ancak** `src/preview_report.py` `do_POST` içinde `Host`, `Origin`, `Sec-Fetch-Site`, `Content-Type` ve `X-CSRF-Token` doğrulaması henüz yoktur. | Alan 78 (`GO-011`, `GO-012`, `GO-014`) ile P0 olarak kayıt altına alındı. |
 | **DK-04** | `README.md` (satır 487 & 536) | *"143 test, 26 dosya"* | `pytest --collect-only` ile **143 test** birebir doğrulandı. | Tutarlı (`✅`). |
+| **DK-05** | `src/db_schema.py` & `src/database.py` | *"otomatik idempotent şema/veri göçleriyle yönetilen 10 tablo"* | Doğru; **ancak** `PRAGMA user_version` kapısı olmadığı için `apply_schema_migrations` içindeki iki `UPDATE photos` sorgusu her `Database(...)` açılışında (her `GET /api/status` dahil) tam tablo taraması yapar. | Alan 79 (`GO-020`) ile P0 olarak kayıt altına alındı. |
+| **DK-06** | `src/vision_analyzer.py` (`sanitize_hint_text`) | *"Remove camera timestamp/date patterns from metadata hints"* | Tarih/kamera ön eki temizleniyor; **ancak** çok satırlı kontrol karakterleri ve Spotlighting sınır etiketleri yok. | Alan 80 (`GO-023`) ile P0 olarak kayıt altına alındı. |

@@ -6,13 +6,13 @@ Edindiğimiz akademik makaleleri, teknik dokümantasyonları, kıyaslama (benchm
 
 ---
 
-## Klasör Yapısı ve Mevcut Bilgi Havuzu (78 Ana Alan / 261 Alt Konu / `K-001`–`K-160`)
+## Klasör Yapısı ve Mevcut Bilgi Havuzu (81 Ana Alan / 270 Alt Konu / `K-001`–`K-169`)
 
 ```text
 kaynakca/
 ├── README.md                  # Bu kılavuz: kullanım kuralları ve iş akışı
-├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi (K-001–K-160)
-├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 261 araştırma konusunun haritası (Alan 01–78)
+├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi (K-001–K-169)
+├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 270 araştırma konusunun haritası (Alan 01–81)
 ├── ARASTIRMA_DURUMU.md        # Alan bazlı ilerleme takip çizelgesi ve sonraki kapsam önerileri
 ├── GELISTIRME_ONERILERI.md    # Önceliklendirilmiş öneri kayıtları (GO-001+) ve doküman–kod tutarsızlıkları
 ├── KAYNAK_ENVANTERI.md        # Doğrulanmış birincil kaynak envanteri ve güven derecesi dağılımı
@@ -71,7 +71,8 @@ kaynakca/
 │   ├── 68-yerel-ag-mobil-triyaj-ve-qr-eslestirme.md
 │   ├── 72-fonetik-ve-yazim-hatasi-toleransli-coklu-dil-arama.md
 │   ├── 73-coklu-bulut-bagimsizligi-3-2-1-yedekleme-ve-rclone.md
-│   └── 78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md
+│   ├── 78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md
+│   └── 79-sqlite-200k-sorgu-plani-fts5-ve-goc-guvenligi.md
 ├── notlar/                    # VLM, coğrafi zekâ, saat/TZ, gizlilik, XAI, analitik ve GDPR/C2PA
 │   ├── 01-vlm-maliyet-ve-kota-optimizasyonu.md
 │   ├── 05-cografi-zeka-ve-hareketlilik-modellemesi.md
@@ -98,7 +99,9 @@ kaynakca/
     ├── 55-web-arayuzu-gorsel-regresyon-ve-e2e-test-otomasyonu.md
     ├── 59-bagimlilik-tedarik-zinciri-guvenligi-sbom-ve-tekrarlanabilir-derleme.md
     ├── 66-coklu-cozunurluk-piramidi-ve-kaba-ince-on-kumeleme.md
-    └── 69-kutuphane-saglik-skoru-ve-kalite-borcu-denetimi.md
+    ├── 69-kutuphane-saglik-skoru-ve-kalite-borcu-denetimi.md
+    ├── 80-cok-modlu-gorsel-prompt-enjeksiyonu-ve-ocr-guvenligi.md
+    └── 81-cevrimdisi-altin-set-degerlendirme-ve-regresyon-kapilari.md
 ```
 
 ---
@@ -115,7 +118,7 @@ kaynakca/
 3. **Şablonu Doldurun:**
    - [SABLON_KAYNAK.md](SABLON_KAYNAK.md) dosyasını kopyalayın; özellikle **"Mevcut Kod Tabanımızla Bağlantı"** ve **"Uygulanabilir Geliştirme Önerileri"** bölümlerini doldurun.
 4. **Kataloğa Kaydedin:**
-   - Yeni kaynağa benzersiz bir kimlik (`K-161`, `K-162`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
+   - Yeni kaynağa benzersiz bir kimlik (`K-170`, `K-171`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
 5. **Durum Etiketini Güncelleyin:**
    - `planlandı` — Okunacak / araştırılacak
    - `inceleniyor` — Araştırıldı, prototip veya uygulama aşamasında
