@@ -437,7 +437,7 @@ Google-Photos-AI-Organizer/
 
 ### SQLite WAL Database Schema
 
-`data/organizer.db` runs in `PRAGMA journal_mode=WAL;` with 6 automatically migrated tables:
+`data/organizer.db` runs in `PRAGMA journal_mode=WAL;` with 10 automatically migrated tables:
 
 * **`albums`**: Owned and shared albums (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `embedding_model`, `embedding_dim`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Renaming resets `centroid_blob`.
 * **`album_photos`**: `dedup_key` index across all albums plus up to 5 sampled thumbnails (`is_sample`, `sample_thumb_path`) for active thematic albums.

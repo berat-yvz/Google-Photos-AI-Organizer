@@ -6,13 +6,16 @@ Edindiğimiz akademik makaleleri, teknik dokümantasyonları, kıyaslama (benchm
 
 ---
 
-## Klasör Yapısı ve Mevcut Bilgi Havuzu (60 Ana Alan / 207 Alt Konu / 1.000+ Kaynak)
+## Klasör Yapısı ve Mevcut Bilgi Havuzu (78 Ana Alan / 261 Alt Konu / `K-001`–`K-160`)
 
 ```text
 kaynakca/
 ├── README.md                  # Bu kılavuz: kullanım kuralları ve iş akışı
-├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi
-├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 207 araştırma konusunun haritası
+├── KATALOG.md                 # Tüm araştırma dosyalarının ve kaynakların merkezi indeksi (K-001–K-160)
+├── ARASTIRMA_KONULARI.md      # Projeyle ilgili 261 araştırma konusunun haritası (Alan 01–78)
+├── ARASTIRMA_DURUMU.md        # Alan bazlı ilerleme takip çizelgesi ve sonraki kapsam önerileri
+├── GELISTIRME_ONERILERI.md    # Önceliklendirilmiş öneri kayıtları (GO-001+) ve doküman–kod tutarsızlıkları
+├── KAYNAK_ENVANTERI.md        # Doğrulanmış birincil kaynak envanteri ve güven derecesi dağılımı
 ├── SABLON_KAYNAK.md           # Yeni kaynak eklerken kopyalanacak standart şablon
 ├── makaleler/                 # Akademik makale sentezleri ve literatür taramaları
 │   ├── 02-embedding-anizotropi-ve-benzerlik-metrikleri.md
@@ -33,7 +36,13 @@ kaynakca/
 │   ├── 48-album-hiyerarsisi-coklu-etiket-ve-graf-tekillestirme.md
 │   ├── 53-ekran-goruntusu-aksiyon-cikarimi-ve-ozel-medya-siniflari.md
 │   ├── 57-capraz-dilli-baslik-kanoniklestirme-ve-emoji-duyarli-kumeleme.md
-│   └── 58-olay-siniri-belirsizligi-ve-cok-gunlu-gezi-birlestirme.md
+│   ├── 58-olay-siniri-belirsizligi-ve-cok-gunlu-gezi-birlestirme.md
+│   ├── 62-album-kapagi-estetigi-kolaj-duzeni-ve-paylasim-kartlari.md
+│   ├── 64-belge-makbuz-bilet-ve-garanti-yasam-dongusu.md
+│   ├── 71-yapay-zeka-uretimi-sentetik-gorsel-tespiti-ve-ani-korumasi.md
+│   ├── 75-video-bolumleme-otomatik-altyazi-ve-sesli-anlatim.md
+│   ├── 76-sadik-album-basligi-uretimi-ve-halusinasyon-onleme.md
+│   └── 77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md
 ├── dokumanlar/                # Protokol, modeller, kotalar, I/O, ANN, CLI, eklenti ve UX
 │   ├── 08-gphotos-protokolu-tarayici-otomasyonu-ve-guvenilirlik.md
 │   ├── 09-sistem-mimarisi-veritabani-ve-web-ux.md
@@ -56,7 +65,13 @@ kaynakca/
 │   ├── 51-ikili-vektor-kuantizasyonu-ve-disk-tabanli-ann.md
 │   ├── 54-dosya-sistemi-izleme-ve-guc-farkindalikli-indeksleme.md
 │   ├── 56-asama-cozumleme-blurhash-thumbhash-ve-algilanan-hiz.md
-│   └── 60-cli-ergonomisi-otomatik-tamamlama-ve-hata-kurtarma-ux.md
+│   ├── 60-cli-ergonomisi-otomatik-tamamlama-ve-hata-kurtarma-ux.md
+│   ├── 61-negatif-uzay-arsiv-cop-senkronizasyonu-ve-unutulma-hakki.md
+│   ├── 65-ani-videosu-ken-burns-ve-slayt-gosterisi-uretimi.md
+│   ├── 68-yerel-ag-mobil-triyaj-ve-qr-eslestirme.md
+│   ├── 72-fonetik-ve-yazim-hatasi-toleransli-coklu-dil-arama.md
+│   ├── 73-coklu-bulut-bagimsizligi-3-2-1-yedekleme-ve-rclone.md
+│   └── 78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md
 ├── notlar/                    # VLM, coğrafi zekâ, saat/TZ, gizlilik, XAI, analitik ve GDPR/C2PA
 │   ├── 01-vlm-maliyet-ve-kota-optimizasyonu.md
 │   ├── 05-cografi-zeka-ve-hareketlilik-modellemesi.md
@@ -69,7 +84,11 @@ kaynakca/
 │   ├── 39-kutuphane-analitik-panosu-ve-zaman-mekan-isi-haritalari.md
 │   ├── 40-telif-gdpr-riza-ve-sorumlu-kisisel-ai-yonetisimi.md
 │   ├── 44-aciklanabilir-yapay-zeka-ve-album-atama-gerekcelendirme.md
-│   └── 52-coklu-kamera-saat-kaymasi-ve-zaman-dilimi-onarimi.md
+│   ├── 52-coklu-kamera-saat-kaymasi-ve-zaman-dilimi-onarimi.md
+│   ├── 63-kulturel-takvim-tatil-ve-dini-etkinlik-zekasi.md
+│   ├── 67-koleksiyon-bosluk-analizi-ve-hikaye-tamamlama.md
+│   ├── 70-yesil-yapay-zeka-karbon-ve-enerji-verimli-indeksleme.md
+│   └── 74-medya-kaynak-uygulamasi-ve-koken-siniflandirmasi.md
 └── benchmarklar/              # Değerlendirme metrikleri, donanım, E2E/kaos/güvenlik/SBOM ve süre
     ├── 10-degerlendirme-metrikleri-ve-guvenlik-hijyeni.md
     ├── 20-donanim-gereksinimleri-termal-ve-calisma-suresi-benchmark.md
@@ -77,7 +96,9 @@ kaynakca/
     ├── 45-medya-ayristirici-guvenligi-exif-bomb-ve-dos-dayanikliligi.md
     ├── 49-farksal-gizlilik-sentetik-veri-ve-gizli-kiyaslama.md
     ├── 55-web-arayuzu-gorsel-regresyon-ve-e2e-test-otomasyonu.md
-    └── 59-bagimlilik-tedarik-zinciri-guvenligi-sbom-ve-tekrarlanabilir-derleme.md
+    ├── 59-bagimlilik-tedarik-zinciri-guvenligi-sbom-ve-tekrarlanabilir-derleme.md
+    ├── 66-coklu-cozunurluk-piramidi-ve-kaba-ince-on-kumeleme.md
+    └── 69-kutuphane-saglik-skoru-ve-kalite-borcu-denetimi.md
 ```
 
 ---
@@ -94,7 +115,7 @@ kaynakca/
 3. **Şablonu Doldurun:**
    - [SABLON_KAYNAK.md](SABLON_KAYNAK.md) dosyasını kopyalayın; özellikle **"Mevcut Kod Tabanımızla Bağlantı"** ve **"Uygulanabilir Geliştirme Önerileri"** bölümlerini doldurun.
 4. **Kataloğa Kaydedin:**
-   - Yeni kaynağa benzersiz bir kimlik (`K-122`, `K-123`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
+   - Yeni kaynağa benzersiz bir kimlik (`K-161`, `K-162`...) verip [KATALOG.md](KATALOG.md) tablosuna ekleyin.
 5. **Durum Etiketini Güncelleyin:**
    - `planlandı` — Okunacak / araştırılacak
    - `inceleniyor` — Araştırıldı, prototip veya uygulama aşamasında

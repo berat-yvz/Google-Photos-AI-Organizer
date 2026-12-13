@@ -705,3 +705,30 @@ Her konu başlığı için ilgili kod modülleri (`src/`) ve somut araştırma s
 250. **`PySceneDetect` Sahne Değişimi Bölümleme:** Uzun videolarda her sahneden 1 temsili anahtar kare seçimi.
 251. **`faster-whisper` WebVTT Altyazı İndeksleme:** Video içi konuşmaların `photos_fts` üzerinden aranabilir hale getirilmesi.
 252. **Sprite Sheet ve `#xywh=` WebVTT Hover Önizleme:** Web Kontrol Paneli'nde `160×90` filmstrip şeridiyle anlık zaman çubuğu önizlemesi.
+
+---
+
+## 76. Sadık Albüm Başlığı Üretimi ve Çok Modlu Halüsinasyon Önleme
+*İlgili modüller:* `src/cluster_planner.py`, `src/safety.py`, `src/vision_analyzer.py`, `src/models.py` · *Rapor:* [76-sadik-album-basligi-uretimi-ve-halusinasyon-onleme.md](makaleler/76-sadik-album-basligi-uretimi-ve-halusinasyon-onleme.md)
+
+253. **Çok Modlu Halüsinasyon Tespiti ve Sadakat (Faithfulness) Doğrulaması:** *CHAIR*, *POPE*, *FaithScore*, *HallusionBench* ve *VCD* bulgularıyla albüm başlıklarının yalnızca küme kanıtlarına dayanmasını sağlayan deterministik sadakat doğrulayıcısı.
+254. **Özgüllük vs. Genellik Dengesi ve Aşırı Genel Başlık Bastırma:** *CLIPScore* ve küme centroid ayırt edicilik marjı ($\text{sim}(t, c_i) - \max_{j \neq i}\text{sim}(t, c_j)$) ile genel/çakışan başlıkların elenmesi.
+255. **Deterministik Çok Dilli Başlık Kalite Kapısı (TR/EN):** `validate_thematic_album_title` tarih yasağına ek olarak `OfflineGeoResolver` destekli kanıtsız yer adı (toponim) halüsinasyon kalkanı ve dil tutarlılığı kontrolü.
+
+---
+
+## 77. Uzun-Kuyruk Dağılımı ve Mikro-Küme Konsolidasyonu
+*İlgili modüller:* `src/cluster_planner.py`, `src/clustering.py`, `src/event_segmenter.py`, `src/db_schema.py` · *Rapor:* [77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md](makaleler/77-uzun-kuyruk-dagilimi-ve-mikro-kume-konsolidasyonu.md)
+
+256. **Kişisel Fotoğraf Arşivlerinde Uzun-Kuyruk (Long-Tail) Dağılımı:** *OLTR*, *GCD*, *P²OT* ve *ROLSSL* çerçeveleriyle kuyruk-farkındalıklı minimum albüm boyutu ve aşamalı yüksek-güven atama.
+257. **Hiyerarşik Çatı (Umbrella) Konsolidasyonu ve Semantik Birleştirme:** Yetim mikro-kümelerin (`M_i`) aynı `primary_domain` ve `cannot_link` kısıtları altında ikincil agglomerative birleştirme ile çatı albümlerine terfisi.
+258. **Artımlı Birikim (Accumulation Buffer) ve Gecikmeli Albüm Mezuniyeti:** *BIRCH* `partial_fit` yaklaşımıyla `pending_micro_clusters` birikim tamponu ve Web Kontrol Paneli'nde "Biriken Anılar" rozeti.
+
+---
+
+## 78. Yerel Web Kontrol Paneli Güvenliği ve API Sertleştirme
+*İlgili modüller:* `src/preview_report.py`, `src/job_runner.py`, `src/templates/preview.*`, `src/db_schema.py` · *Rapor:* [78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md](dokumanlar/78-yerel-web-kontrol-paneli-guvenligi-ve-api-sertlestirme.md)
+
+259. **Loopback (`127.0.0.1`) Sunucularda DNS Rebinding ve `Host` Başlığı Doğrulaması:** *WICG Private Network Access* (§5.3–5.4) doğrultusunda katı `Host` allowlist kapısı (`127.0.0.1:<port>`, `localhost:<port>`).
+260. **Oturum-İçi CSRF Token, `Sec-Fetch-Site` ve `/api/jobs/run` Yetki Koruması:** *OWASP CSRF* ve *W3C Fetch Metadata* uyumlu 4 katmanlı CSRF kalkanı (`Sec-Fetch-Site`, `Origin`, `Content-Type: application/json`, `X-CSRF-Token`) ve tek-kullanımlık `execute` onay jetonu.
+261. **Yerel Sunucu Güvenlik Başlıkları ve Yürütme Denetim İzi:** *OWASP HTTP Headers* (`CSP`, `X-Frame-Options: DENY`, `nosniff`, `CORP: same-origin`, `Referrer-Policy`) ve kalıcı yerel `ui_audit_log` tablosu.

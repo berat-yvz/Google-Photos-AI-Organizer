@@ -1,0 +1,181 @@
+# Geliştirme Önerileri ve Doküman–Kod Tutarsızlıkları
+
+Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-015`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
+
+**Proje Kuralları Uyumu:** Tüm öneriler yıkıcı-olmayan garanti (`src/safety.py`), deterministik tarih/dönem yasağı (`validate_thematic_album_title`), gizlilik varsayılanı (`send_person_names_to_llm: false`), loopback-only Web UI (`127.0.0.1`) ve sıfır canlı API'li `pytest` ilkelerine harfiyen uygundur.
+
+**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 15 (`P0`: 6 · `P1`: 5 · `P2`: 4)
+
+---
+
+## 1. Öneri Kayıtları (`GO-001` – `GO-015`)
+
+| ID | Öneri Adı | Öncelik | İlgili K-ID | Etkilenen Dosya / Modül | Durum |
+| :---: | :--- | :---: | :---: | :--- | :---: |
+| **GO-001** | Kanıt-Temelli Albüm Başlığı Sadakat Doğrulayıcısı | **P0** | `K-152`, `K-153` | `src/cluster_planner.py` | Önerildi |
+| **GO-002** | `ClusterNameProposal` Şemasında Zorunlu Kanıt Atfı (`supporting_tags`) | **P1** | `K-153` | `src/models.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-003** | Küme-Özgü Ayırt Edicilik (c-TF-IDF / Specificity) Skoru ve Genel Başlık Reddi | **P1** | `K-154` | `src/cluster_planner.py`, `src/safety.py` | Önerildi |
+| **GO-004** | Kanıtsız Toponim (Yer Adı) Halüsinasyon Kalkanı | **P0** | `K-152`, `K-154` | `src/safety.py`, `src/geo_intelligence.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-005** | Çok Dilli Başlık Biçim ve Dil Tutarlılığı Kapısı (`validate_album_title_quality`) | **P2** | `K-152`, `K-154` | `src/safety.py`, `src/vision_analyzer.py` | Önerildi |
+| **GO-006** | Kuyruk-Farkındalıklı (Tail-Aware) Dinamik Minimum Albüm Boyutu | **P1** | `K-155` | `src/cluster_planner.py`, `config.yaml` | Önerildi |
+| **GO-007** | P²OT Esinli Aşamalı Yüksek-Güven İki Geçişli Planlama | **P2** | `K-155`, `K-156` | `src/cluster_planner.py` | Önerildi |
+| **GO-008** | Kısıtlı Mikro-Küme → Çatı (Umbrella) Konsolidasyon Katmanı | **P0** | `K-156` | `src/cluster_planner.py`, `src/clustering.py` | Önerildi |
+| **GO-009** | `pending_micro_clusters` Artımlı Birikim Tamponu ve Mezuniyet Durumu | **P1** | `K-157` | `src/db_schema.py`, `src/database.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-010** | Web Kontrol Paneli'nde "Biriken Anılar" (Accumulating) Rozeti ve Tek-Tık Terfi | **P2** | `K-157` | `src/preview_report.py`, `src/templates/preview.js` | Önerildi |
+| **GO-011** | Katı Loopback `Host` Başlığı Allowlist Kapısı (DNS Rebinding Koruması) | **P0** | `K-158` | `src/preview_report.py` | Önerildi |
+| **GO-012** | 4 Katmanlı CSRF Kalkanı (`Sec-Fetch-Site` + `Origin` + `Content-Type` + `X-CSRF-Token`) | **P0** | `K-159` | `src/preview_report.py`, `src/templates/preview.js`, `src/templates/preview.html` | Önerildi |
+| **GO-013** | `execute --execute` İçin Kısa Ömürlü Tek-Kullanımlık Onay Jetonu | **P1** | `K-159` | `src/job_runner.py`, `src/preview_report.py` | Önerildi |
+| **GO-014** | Merkezi OWASP Güvenlik Başlıkları (`CSP`, `nosniff`, `DENY`, `CORP: same-origin`) | **P0** | `K-160` | `src/preview_report.py` | Önerildi |
+| **GO-015** | Kalıcı Yerel `ui_audit_log` Yürütme Denetim İzi | **P2** | `K-160` | `src/job_runner.py`, `src/db_schema.py`, `src/maintenance.py` | Önerildi |
+
+---
+
+### Detaylı Öneri Kartları
+
+#### `GO-001` — Kanıt-Temelli Albüm Başlığı Sadakat Doğrulayıcısı (`P0`)
+- **Çözdüğü Problem:** `name_umbrella_clusters` çıktısında LLM dil önseli kaynaklı nesne/etkinlik halüsinasyonları.
+- **Kullanıcıya Faydası:** Albüm başlıkları yalnızca kümede gerçekten bulunan görsel kanıtlara dayanır; manuel başlık düzeltme ihtiyacı azalır.
+- **Bilimsel/Teknik Dayanak:** CHAIR (EMNLP 2018), POPE (EMNLP 2023), FaithScore (Findings of EMNLP 2024) (`K-152`, `K-153`).
+- **Gerekli Veri:** Küme üyelerinin yerel `tags_json`, `visual_summary`, `activity_label`, `geo_city`, `location_name` sütunları.
+- **Algoritma / Teknoloji:** NFKD normalizasyonu + stop-word temizliği + kanıt havuzu örtüşme oranı (ve isteğe bağlı yerel `embedding_blob` kosinüs doğrulaması).
+- **Etkilenen Dosya/Modül:** `src/cluster_planner.py` (`name_umbrella_clusters`).
+- **Riskler:** Eş anlamlı/üst kavram (hypernym) başlıkların yanlış reddi — düşük eşikli semantik benzerlik yedeği ile azaltılır.
+
+#### `GO-002` — `ClusterNameProposal` Şemasında Zorunlu Kanıt Atfı (`P1`)
+- **Çözdüğü Problem:** LLM'in başlığı hangi küme verisine dayanarak ürettiğinin izlenememesi.
+- **Kullanıcıya Faydası:** Şeffaf ve denetlenebilir albüm önerileri.
+- **Bilimsel/Teknik Dayanak:** FaithScore atomik olgu çıkarımı (`K-153`).
+- **Gerekli Veri:** Mevcut `cluster_briefs` JSON yükü.
+- **Algoritma / Teknoloji:** Pydantic şema genişletmesi (`supporting_tags: list[str]`) + deterministik kanıt doğrulaması.
+- **Etkilenen Dosya/Modül:** `src/models.py` (`ClusterNameProposal`), `src/cluster_planner.py`.
+- **Riskler:** Minimal token artışı (~10–20 çıktı tokenı/küme).
+
+#### `GO-003` — Küme-Özgü Ayırt Edicilik (c-TF-IDF / Specificity) Skoru (`P1`)
+- **Çözdüğü Problem:** Aşırı genel veya birbirine aşırı benzeyen çatı başlıkların üretilmesi.
+- **Kullanıcıya Faydası:** Her albümün net ve ayırt edilebilir bir başlığa sahip olması.
+- **Bilimsel/Teknik Dayanak:** CLIPScore ve bilgi içeriği / ayırt edicilik marjı (`K-154`).
+- **Gerekli Veri:** Küme centroid vektörleri ve `GENERIC_SUGGESTED_TITLES_SET` / `CATCHALL_ALBUM_TITLES_SET`.
+- **Algoritma / Teknoloji:** Centroid ayırt edicilik marjı ($\text{sim}(t, c_i) - \max_{j \neq i}\text{sim}(t, c_j)$) + c-TF-IDF terim seçimi.
+- **Etkilenen Dosya/Modül:** `src/cluster_planner.py`, `src/safety.py`.
+- **Riskler:** Çok benzer iki gezide marjın düşük çıkması — `geo_city` önceliğiyle dengelenir.
+
+#### `GO-004` — Kanıtsız Toponim (Yer Adı) Halüsinasyon Kalkanı (`P0`)
+- **Çözdüğü Problem:** VLM'in GPS verisi olmadan sahil/mimari görselinden yanlış şehir/ülke adı (ör. "Santorini", "Bodrum") uydurması.
+- **Kullanıcıya Faydası:** Yanlış şehir/ülke etiketli seyahat albümlerinin tamamen önlenmesi.
+- **Bilimsel/Teknik Dayanak:** HallusionBench (CVPR 2024) ve POPE (EMNLP 2023) (`K-152`, `K-154`).
+- **Gerekli Veri:** `OfflineGeoResolver` şehir sözlüğü ve kümenin `geo_city` / `geo_country_name` / `location_name` sütunları.
+- **Algoritma / Teknoloji:** Sözlük tabanlı toponim taraması + ≥%20 küme kanıtı eşiği.
+- **Etkilenen Dosya/Modül:** `src/safety.py`, `src/geo_intelligence.py`, `src/cluster_planner.py`.
+- **Riskler:** Şehir adıyla eşsesli ortak isimler (ör. "Batman", "Nice") — küçük/büyük harf ve `mobility_state` bağlamıyla filtrelenir.
+
+#### `GO-005` — Çok Dilli Başlık Biçim ve Dil Tutarlılığı Kapısı (`P2`)
+- **Çözdüğü Problem:** `vision.language: "tr"` modunda İngilizce başlık sızıntısı veya aşırı uzun/tutarsız başlıklar.
+- **Kullanıcıya Faydası:** Tekdüze, temiz ve dil tutarlı albüm listesi.
+- **Bilimsel/Teknik Dayanak:** Deterministik son-doğrulama kapısı (`K-152`, `K-154`).
+- **Gerekli Veri:** `config.vision.language` ve mevcut albüm başlık listesi.
+- **Algoritma / Teknoloji:** Kelime sayısı (2–6), NFKD + RapidFuzz yakın-çakışma kontrolü ve dil tutarlılık sezgisi.
+- **Etkilenen Dosya/Modül:** `src/safety.py`, `src/vision_analyzer.py`.
+- **Riskler:** Özel markalı/İngilizce yerleşik etkinlik adları — allowlist ile korunur.
+
+#### `GO-006` — Kuyruk-Farkındalıklı (Tail-Aware) Dinamik Minimum Albüm Boyutu (`P1`)
+- **Çözdüğü Problem:** Sıkı ve yüksek saflıklı 18–34 fotoğraflık tematik kümelerin sabit `min_album_size: 35` duvarı yüzünden `unassigned_review` havuzuna düşmesi.
+- **Kullanıcıya Faydası:** Daha yüksek albüm kapsama oranı (coverage) ve daha az manuel triyaj.
+- **Bilimsel/Teknik Dayanak:** OLTR (CVPR 2019), GCD (CVPR 2022), P²OT (ICLR 2024) (`K-155`).
+- **Gerekli Veri:** Küme iç tutarlılığı (`cohesion_score`), `primary_domain`, `activity_label`.
+- **Algoritma / Teknoloji:** `cohesion >= min_cohesion + 0.12` koşuluna bağlı uyarlanabilir alt sınır.
+- **Etkilenen Dosya/Modül:** `src/cluster_planner.py` (`_cluster_min_size_for`), `config.yaml`.
+- **Riskler:** Eşiğin fazla gevşemesi albüm sayısını artırabilir — sıkı cohesion koşuluyla sınırlandırılır.
+
+#### `GO-007` — P²OT Esinli Aşamalı Yüksek-Güven İki Geçişli Planlama (`P2`)
+- **Çözdüğü Problem:** Büyük (head) albümlerin kuyruk (tail) sınır örneklerini kendisine çekmesi (frequency bias).
+- **Kullanıcıya Faydası:** Küçük tematik albümlerin daha yüksek doğrulukla korunması.
+- **Bilimsel/Teknik Dayanak:** P²OT (ICLR 2024) ve ROLSSL (2024) (`K-155`, `K-156`).
+- **Gerekli Veri:** `stage3_vectors`, `album_abtt_centroids`, CSLS skorları.
+- **Algoritma / Teknoloji:** Yüksek güvenli çekirdek sabitleme + ikinci geçişte frekans-dengeli skorlama.
+- **Etkilenen Dosya/Modül:** `src/cluster_planner.py`.
+- **Riskler:** Küçük kütüphanelerde (<500 foto) ek karmaşıklık — yalnızca `N >= 1000` için aktif edilir.
+
+#### `GO-008` — Kısıtlı Mikro-Küme → Çatı (Umbrella) Konsolidasyon Katmanı (`P0`)
+- **Çözdüğü Problem:** 5–12 fotoğraflık uyumlu mikro-kümelerin (`M_i`) mevcut albümlere uymadığı için tek tek `unassigned_review` havuzunda dağılması.
+- **Kullanıcıya Faydası:** İlgili küçük anılar (ör. 3 ayrı kafe ziyareti) tek bir tutarlı tematik çatı albümünde birleşir.
+- **Bilimsel/Teknik Dayanak:** BIRCH iki aşamalı mikro-küme konsolidasyonu (`K-156`).
+- **Gerekli Veri:** Yetim `micro_clusters` centroid'leri, `primary_domain`, `cannot_link` matrisi.
+- **Algoritma / Teknoloji:** Aynı `primary_domain` + `cannot_link` korumalı agglomerative birleştirme + `apply_cohesion_guard` doğrulaması.
+- **Etkilenen Dosya/Modül:** `src/cluster_planner.py`, `src/clustering.py`.
+- **Riskler:** Farklı şehir gezilerinin karışması — `enable_cannot_link_trips` sert kısıtıyla engellenir.
+
+#### `GO-009` — `pending_micro_clusters` Artımlı Birikim Tamponu (`P1`)
+- **Çözdüğü Problem:** Parti parti (`scan --limit 200 --resume`) taramalarda henüz eşiğe ulaşmamış mikro-kümelerin her turda yeniden yetim kalması.
+- **Kullanıcıya Faydası:** Mikro-kümeler turlar arasında birikir ve eşiğe ulaştığında otomatik albüme mezun olur.
+- **Bilimsel/Teknik Dayanak:** BIRCH `partial_fit` artımlı CF özeti (`K-157`).
+- **Gerekli Veri:** `media_key` listesi, `centroid_blob`, `archetype`, `plan_run_id`.
+- **Algoritma / Teknoloji:** SQLite `pending_micro_clusters` tablosu (idempotent migrasyon) ve artımlı centroid birleştirme.
+- **Etkilenen Dosya/Modül:** `src/db_schema.py`, `src/database.py`, `src/cluster_planner.py`.
+- **Riskler:** Eskiyen mikro-kümelerin birikmesi — TTL / eski run temizliği (`cleanup`) ile yönetilir.
+
+#### `GO-010` — Web Kontrol Paneli'nde "Biriken Anılar" (Accumulating) Görünümü (`P2`)
+- **Çözdüğü Problem:** `unassigned_review` içinde gerçek aykırı karelerle eşiğe yaklaşan mikro-kümelerin karışık görünmesi.
+- **Kullanıcıya Faydası:** Kullanıcı "9/12 foto" rozetini görüp isterse tek tıkla albüme terfi ettirebilir.
+- **Bilimsel/Teknik Dayanak:** Artımlı HITL triyaj UX (`K-157`).
+- **Gerekli Veri:** `plan.json` içindeki `accumulating_micro_clusters` bölümü.
+- **Algoritma / Teknoloji:** Vanilla JS filtre/rozet + `user_feedback` kaydı.
+- **Etkilenen Dosya/Modül:** `src/preview_report.py`, `src/templates/preview.js`.
+- **Riskler:** Arayüz kalabalığı — varsayılan olarak daraltılabilir alt bölüm olarak sunulur.
+
+#### `GO-011` — Katı Loopback `Host` Başlığı Allowlist Kapısı (`P0`)
+- **Çözdüğü Problem:** `src/preview_report.py` HTTP sunucusunun DNS Rebinding saldırılarına (`Host: evil.example:8765`) karşı korumasız olması.
+- **Kullanıcıya Faydası:** Harici zararlı sitelerin yerel fotoğraf önizlemelerini okuması ve API'yi çağırması engellenir.
+- **Bilimsel/Teknik Dayanak:** WICG Private Network Access (§5.3–5.4) (`K-158`).
+- **Gerekli Veri:** HTTP `Host` başlığı ve `server.server_address[1]` (`bound_port`).
+- **Algoritma / Teknoloji:** Sabit allowlist (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`) → uyumsuzsa `403 Forbidden`.
+- **Etkilenen Dosya/Modül:** `src/preview_report.py` (`PreviewRequestHandler`).
+- **Riskler:** Yok; yalnızca loopback üzerinde çalışır ve mevcut `pytest` testleriyle uyumludur.
+
+#### `GO-012` — 4 Katmanlı CSRF Kalkanı (`P0`)
+- **Çözdüğü Problem:** `POST /api/jobs/run` (`execute --execute`, `cleanup --execute`) ve `/api/save-plan` uç noktalarının `Content-Type: text/plain` + `mode: "no-cors"` Simple Request CSRF saldırısına açık olması.
+- **Kullanıcıya Faydası:** Kullanıcının ziyaret ettiği harici bir web sayfası yerel kontrol paneli üzerinden Google Fotoğraflar'a yazma veya plan değiştirme tetikleyemez.
+- **Bilimsel/Teknik Dayanak:** OWASP CSRF Prevention Cheat Sheet, W3C Fetch Metadata (`Sec-Fetch-Site`), MDN (`K-159`).
+- **Gerekli Veri:** `Sec-Fetch-Site`, `Origin`, `Content-Type`, oturum içi `X-CSRF-Token`.
+- **Algoritma / Teknoloji:** `secrets.token_urlsafe(32)` + `hmac.compare_digest` + `403`/`415` reddi.
+- **Etkilenen Dosya/Modül:** `src/preview_report.py`, `src/templates/preview.js`, `src/templates/preview.html`.
+- **Riskler:** Eski veya harici test istemcileri — `tests/` içindeki mevcut `urllib` testleri `X-CSRF-Token` ve `Content-Type: application/json` gönderecek şekilde güncellenir.
+
+#### `GO-013` — `execute --execute` İçin Kısa Ömürlü Tek-Kullanımlık Onay Jetonu (`P1`)
+- **Çözdüğü Problem:** `options.confirmed = true` boole değerinin tekrar oynatılabilir (replayable) olması.
+- **Kullanıcıya Faydası:** Google Fotoğraflar'a yazma adımı yalnızca aktif `plan_run_id` için tek seferlik kullanıcı onayıyla çalışır.
+- **Bilimsel/Teknik Dayanak:** OWASP User Interaction-Based CSRF Defense (`K-159`).
+- **Gerekli Veri:** `plan_run_id`, zaman damgası, sunucu içi HMAC/nonce.
+- **Algoritma / Teknoloji:** 120 saniye ömürlü tek-kullanımlık onay jetonu (`consume_execute_nonce`).
+- **Etkilenen Dosya/Modül:** `src/job_runner.py`, `src/preview_report.py`.
+- **Riskler:** Süresi dolan jetonda kullanıcıdan onay kutusunu yeniden işaretlemesi istenir.
+
+#### `GO-014` — Merkezi OWASP Güvenlik Başlıkları (`P0`)
+- **Çözdüğü Problem:** `PreviewRequestHandler` yanıtlarında `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Cross-Origin-Resource-Policy` ve `Referrer-Policy` başlıklarının bulunmaması.
+- **Kullanıcıya Faydası:** Clickjacking, MIME sniffing ve harici sitelerin yerel thumbnail önizlemelerini `<img>` ile yüklemesi engellenir.
+- **Bilimsel/Teknik Dayanak:** OWASP HTTP Security Response Headers Cheat Sheet (`K-160`).
+- **Gerekli Veri:** Statik/dinamik yanıt türleri (HTML, JSON, görsel).
+- **Algoritma / Teknoloji:** `_send_security_headers()` yardımcı metodu + HTML için `nonce` tabanlı CSP.
+- **Etkilenen Dosya/Modül:** `src/preview_report.py`.
+- **Riskler:** Inline event handler varsa CSP ihlali — `preview.js` zaten harici/ayrı şablon olarak gömülüdür; `nonce` ile temiz çalışır.
+
+#### `GO-015` — Kalıcı Yerel `ui_audit_log` Yürütme Denetim İzi (`P2`)
+- **Çözdüğü Problem:** `BackgroundJobManager` iş geçmişinin sunucu kapanınca bellekten silinmesi.
+- **Kullanıcıya Faydası:** Hangi işlemin ne zaman yapıldığını ve çıkış kodunu sonradan `doctor` üzerinden denetleme imkânı.
+- **Bilimsel/Teknik Dayanak:** Yerel denetlenebilirlik ve olay müdahale prensipleri (`K-160`).
+- **Gerekli Veri:** `job_id`, `action`, `sanitized_args`, `started_at`, `finished_at`, `exit_code`.
+- **Algoritma / Teknoloji:** SQLite `ui_audit_log` tablosu (PII ve token içermez).
+- **Etkilenen Dosya/Modül:** `src/job_runner.py`, `src/db_schema.py`, `src/maintenance.py`.
+- **Riskler:** Düşük; satır sayısı sınırlı (ör. son 500 kayıt).
+
+---
+
+## 2. Doküman–Kod Tutarsızlıkları (Doğrulanmış Bulgular)
+
+Aşağıdaki tutarsızlıklar 2026-12-13 tarihinde gerçek kod tabanı (`src/`, `tests/`, `config.yaml`) ile dokümantasyon (`README.md`, `README.en.md`, `kaynakca/`) karşılaştırılarak doğrulanmıştır:
+
+| No | Dosya / Konum | Dokümanda Yazan | Gerçek Kod / Depo Durumu | Durum / Aksiyon |
+| :---: | :--- | :--- | :--- | :--- |
+| **DK-01** | `README.en.md` (satır 440) | *"with 6 automatically migrated tables"* | `src/db_schema.py` içinde **10 tablo** tanımlıdır (`albums`, `album_photos`, `photos`, `vision_analyses`, `plan_actions`, `scan_state`, `people_clusters`, `photo_people`, `user_feedback`, `api_usage_log`). `README.md` ise 10 tablo olarak günceldir. | Bu çalışmada `README.en.md` güncel 10 tablo bilgisine çekildi. |
+| **DK-02** | `kaynakca/README.md` & `kaynakca/KATALOG.md` (Bölüm 1) | *"60 Ana Alan / 207 Alt Konu"* | `kaynakca/ARASTIRMA_KONULARI.md` ve `KATALOG.md` Bölüm 3'te Alan 61–75 (252 alt konu, `K-151`) zaten mevcuttu; üst özet tablo ve `kaynakca/README.md` geride kalmıştı. | Bu çalışmada tüm indeksler **78 Ana Alan / 261 Alt Konu / `K-160`** olarak senkronize edildi. |
+| **DK-03** | `README.md` (satır 219) | *"yalnızca sıkı allowlist içindeki CLI aksiyonlarına izin verir"* | Doğru (`src/job_runner.py` `build_allowlisted_cli_args` sıkı allowlist uygular); **ancak** `src/preview_report.py` `do_POST` içinde `Host`, `Origin`, `Sec-Fetch-Site`, `Content-Type` ve `X-CSRF-Token` doğrulaması henüz yoktur. | Alan 78 (`GO-011`, `GO-012`, `GO-014`) ile P0 olarak kayıt altına alındı. |
+| **DK-04** | `README.md` (satır 487 & 536) | *"143 test, 26 dosya"* | `pytest --collect-only` ile **143 test** birebir doğrulandı. | Tutarlı (`✅`). |
