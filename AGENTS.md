@@ -64,7 +64,7 @@ Bir göreve başlarken tüm repoyu tarama; önce yalnızca satırdaki dosyaları
 # Linter (0 hata zorunlu)
 .\.venv\Scripts\ruff.exe check src tests main.py
 
-# Çevrimdışı test paketi (241 test, 48 dosya)
+# Çevrimdışı test paketi (243 test, 48 dosya)
 .\.venv\Scripts\python.exe -m pytest -v
 
 # Sağlık & CLI kontrolü

@@ -822,7 +822,12 @@ function openSharedAlbumPopover(anchorEl, item) {
   activePopoverItem = item;
 
   const top3Wrap = document.getElementById("sap-top3-wrap");
-  const cands = Array.isArray(item.candidate_albums) ? item.candidate_albums.slice(0, 3) : [];
+  const baseCands = Array.isArray(item.candidate_albums) ? item.candidate_albums.slice(0, 3) : [];
+  const cands = baseCands.slice();
+  if (item.nearest_alt_album && !cands.some(c => (c.title || "").toLowerCase() === item.nearest_alt_album.toLowerCase())) {
+    cands.unshift({ title: item.nearest_alt_album, score: null });
+    if (cands.length > 3) cands.length = 3;
+  }
   top3Wrap.textContent = "";
   if (cands.length > 0) {
     top3Wrap.style.display = "flex";
@@ -897,6 +902,7 @@ function getFilteredItems() {
   const q = searchQuery.trim().toLowerCase();
   return ITEMS.filter((it) => {
     if (smartKeys && !smartKeys.has(it.media_key)) return false;
+    if (activeTriageStep === "priority_review" && !it.priority_review) return false;
     if (activeTriageStep === "step1_new" && it.action_type !== "create_and_add") return false;
     if (activeTriageStep === "step2_review") {
       const lowSim = it.similarity_score !== null && it.similarity_score !== undefined && Number(it.similarity_score) < 0.85;
@@ -920,15 +926,24 @@ function getFilteredItems() {
 
 function updateSummaryAndCounts() {
   let writable = 0;
+  let priorityCount = 0;
   const counts = { all: ITEMS.length, add_to_existing: 0, create_and_add: 0, noise_album: 0, unassigned_review: 0, skip: 0 };
   for (const it of ITEMS) {
     if (counts[it.action_type] !== undefined) counts[it.action_type]++;
     if (isWritableType(it.action_type) && it.included) writable++;
+    if (it.priority_review) priorityCount++;
   }
   const summaryEl = document.getElementById("summary-inline");
   summaryEl.textContent = ITEMS.length > 0
     ? fmt(T.summary_inline, { writable, total: ITEMS.length })
     : T.summary_empty;
+
+  const prioBtn = document.getElementById("triage-priority-btn");
+  if (prioBtn) {
+    const basePrio = english ? "Priority Review" : "Öncelikli İnceleme";
+    prioBtn.textContent = priorityCount > 0 ? `${basePrio} (${priorityCount})` : basePrio;
+    prioBtn.classList.toggle("is-empty", priorityCount === 0);
+  }
 
   document.querySelectorAll("#filter-buttons button[data-filter]").forEach((btn) => {
     const f = btn.dataset.filter;
@@ -1057,8 +1072,47 @@ function previewUnavailable(item) {
   if (!item.is_video) return T.no_preview;
   return english ? "Video · No local preview" : "Video · Yerel önizleme yok";
 }
+const lazyImgObserver = typeof IntersectionObserver !== "undefined"
+  ? new IntersectionObserver((entries, obs) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const img = entry.target;
+        const pendingSrc = img.dataset.src;
+        if (pendingSrc) {
+          img.src = pendingSrc;
+          delete img.dataset.src;
+        }
+        obs.unobserve(img);
+      }
+    }, { rootMargin: "250px 0px" })
+  : null;
+
+function assignLazyImage(img, src, eager) {
+  img.decoding = "async";
+  if (eager || !lazyImgObserver) {
+    img.loading = eager ? "eager" : "lazy";
+    if (eager) img.fetchPriority = "high";
+    img.src = src;
+  } else {
+    img.loading = "lazy";
+    img.dataset.src = src;
+    lazyImgObserver.observe(img);
+  }
+}
+
+function releaseContainerImages(container) {
+  if (!container) return;
+  const imgs = container.querySelectorAll("img");
+  for (const img of imgs) {
+    if (lazyImgObserver) lazyImgObserver.unobserve(img);
+    img.removeAttribute("src");
+    delete img.dataset.src;
+  }
+}
+
 function renderCovers(container, groups) {
   container.classList.add("cover-wall");
+  let coverIdx = 0;
   for (const group of groups) {
     const button = document.createElement("button");
     button.type = "button";
@@ -1070,14 +1124,14 @@ function renderCovers(container, groups) {
     // Sample the whole sequence, avoiding three adjacent frames from the same burst.
     const count = Math.min(3, pool.length);
     print.dataset.frames = count;
+    const eagerCover = coverIdx < 8;
     for (let i = 0; i < count; i++) {
       const img = new Image();
       img.alt = "";
-      img.loading = "lazy";
-      img.decoding = "async";
-      img.src = pool[Math.floor(i * pool.length / count)].img_src;
+      assignLazyImage(img, pool[Math.floor(i * pool.length / count)].img_src, eagerCover);
       print.append(img);
     }
+    coverIdx++;
     if (!count) {
       const missing = document.createElement("span");
       missing.className = "missing-cover";
@@ -1107,6 +1161,7 @@ function renderAll() {
   updateSummaryAndCounts();
   updateMultiSelectBar();
   const container = document.getElementById("main-container");
+  releaseContainerImages(container);
   container.textContent = "";
   container.classList.remove("cover-wall");
   folio.hidden = true;
@@ -1280,7 +1335,10 @@ function renderAll() {
 
     if (!isCollapsed) {
       const limit = groupVisibleLimits.get(grp.key) || PAGE_SIZE;
-      const shown = grp.items.slice(0, limit);
+      const orderedItems = activeTriageStep === "priority_review"
+        ? grp.items.slice().sort((a, b) => (a.silhouette_score ?? 0) - (b.silhouette_score ?? 0))
+        : grp.items;
+      const shown = orderedItems.slice(0, limit);
       const grid = document.createElement("div");
       grid.className = "photo-grid";
 
@@ -1297,14 +1355,7 @@ function renderAll() {
         frame.className = "photo-frame";
         if (it.img_src) {
           const img = document.createElement("img");
-          img.decoding = "async";
-          if (globalPos < 12) {
-            img.loading = "eager";
-            img.fetchPriority = "high";
-          } else {
-            img.loading = "lazy";
-          }
-          img.src = it.img_src;
+          assignLazyImage(img, it.img_src, globalPos < 12);
           img.alt = cleanCaption(it) || it.media_key;
           frame.appendChild(img);
         } else {
@@ -1366,9 +1417,20 @@ function renderAll() {
           ed.className = "card-edited-dot";
           ed.textContent = T.edited_badge;
           frame.appendChild(ed);
+        } else if (it.priority_review) {
+          const pr = document.createElement("span");
+          pr.className = "card-priority-badge";
+          const silTxt = typeof it.silhouette_score === "number" ? it.silhouette_score.toFixed(2) : "";
+          pr.textContent = english ? `Priority ${silTxt}` : `Öncelik ${silTxt}`;
+          if (it.nearest_alt_album) {
+            pr.title = english
+              ? `Closer album: ${it.nearest_alt_album}`
+              : `Daha yakın albüm: ${it.nearest_alt_album}`;
+          }
+          frame.appendChild(pr);
         }
 
-        frame.onclick = () => openLightbox(it, grp.items, itemPos);
+        frame.onclick = () => openLightbox(it, orderedItems, itemPos);
 
         const foot = document.createElement("div");
         foot.className = "card-foot";
@@ -2385,10 +2447,14 @@ if (SERVE_MODE) {
 
 const triageBar = document.getElementById("guided-triage-bar");
 if (triageBar) {
-  const labels = english ? ["All", "01  New albums", "02  Check matches", "03  Final selection"] :
-    ["Tümü", "01  Yeni albümler", "02  Eşleşmeleri incele", "03  Son seçim"];
+  const labelsByKey = english
+    ? { all: "All", priority_review: "Priority Review", step1_new: "01  New albums", step2_review: "02  Check matches", step3_summary: "03  Final selection" }
+    : { all: "Tümü", priority_review: "Öncelikli İnceleme", step1_new: "01  Yeni albümler", step2_review: "02  Eşleşmeleri incele", step3_summary: "03  Son seçim" };
   document.getElementById("triage-bar-label").textContent = english ? "Review" : "İnceleme";
-  triageBar.querySelectorAll("[data-triage]").forEach((el,i) => { el.textContent = labels[i]; });
+  triageBar.querySelectorAll("[data-triage]").forEach((el) => {
+    const k = el.dataset.triage || "";
+    if (labelsByKey[k]) el.textContent = labelsByKey[k];
+  });
   triageBar.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-triage]");
     if (!btn) return;

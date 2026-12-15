@@ -14,6 +14,7 @@ import secrets
 import threading
 import time
 import webbrowser
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from html import escape
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+import numpy as np
 from PIL import Image
 
 from src.album_rebalancer import (
@@ -32,6 +34,7 @@ from src.album_rebalancer import (
 from src.atomic_io import atomic_write_chunks, atomic_write_text
 from src.config import AppConfig
 from src.database import Database
+from src.embeddings import apply_abtt
 from src.job_runner import BackgroundJobManager, JobBusyError
 from src.maintenance import compute_library_health_score
 from src.models import PlanDocument
@@ -117,17 +120,129 @@ def _to_preview_img_src(thumb_path: str | None, html_dir: Path) -> str:
         return p.resolve().as_uri()
 
 
-def _embedded_preview(path: str | None, size: int) -> str:
+def _embedded_preview(path: str | None, size: int, *, quality: int = 72) -> str:
     if not path:
         return ""
     try:
         with Image.open(path) as image:
             image.thumbnail((size, size))
             buf = io.BytesIO()
-            image.convert("RGB").save(buf, format="JPEG", quality=78)
+            image.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
             return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
     except (OSError, ValueError, Image.DecompressionBombError):
         return ""
+
+
+def compute_plan_silhouette_scores(
+    doc: PlanDocument,
+    db: Database,
+) -> dict[str, tuple[float, str]]:
+    """Compute ABTT cosine silhouette scores for comparable album placements (read-only, zero auto-move).
+
+    Returns ``{media_key: (silhouette_score, nearest_alternative_album)}`` for items belonging to
+    planned memory albums (``add_to_existing`` / ``create_and_add``) that have >= 2 comparable items
+    across >= 2 albums. Items with ``silhouette_score < 0`` are flagged for Priority Review.
+    """
+    candidates = [
+        act
+        for act in doc.actions
+        if act.action_type in ("add_to_existing", "create_and_add")
+        and (act.target_album_title or "").strip()
+    ]
+    if len(candidates) < 4:
+        return {}
+
+    mkeys = [act.media_key for act in candidates]
+    emb_map: dict[str, np.ndarray] = {}
+    for start in range(0, len(mkeys), 500):
+        chunk = mkeys[start : start + 500]
+        ph = ",".join("?" for _ in chunk)
+        rows = db.conn.execute(
+            f"SELECT media_key, embedding_blob FROM vision_analyses "
+            f"WHERE media_key IN ({ph}) AND embedding_blob IS NOT NULL",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            blob = row["embedding_blob"]
+            if not blob:
+                continue
+            vec = np.frombuffer(blob, dtype=np.float32)
+            if vec.size > 0 and np.all(np.isfinite(vec)):
+                emb_map[str(row["media_key"])] = vec
+
+    if len(emb_map) < 4:
+        return {}
+
+    dom_dim = Counter(v.size for v in emb_map.values()).most_common(1)[0][0]
+    by_album: dict[str, list[tuple[str, np.ndarray]]] = defaultdict(list)
+    for act in candidates:
+        vec = emb_map.get(act.media_key)
+        if vec is not None and vec.size == dom_dim:
+            by_album[(act.target_album_title or "").strip()].append((act.media_key, vec))
+
+    valid_albums = {title: pairs for title, pairs in by_album.items() if len(pairs) >= 2}
+    if len(valid_albums) < 2:
+        return {}
+
+    album_names = sorted(valid_albums.keys())
+    keys: list[str] = []
+    labels: list[int] = []
+    vecs: list[np.ndarray] = []
+    for alb_idx, title in enumerate(album_names):
+        for mk, vec in valid_albums[title]:
+            keys.append(mk)
+            labels.append(alb_idx)
+            vecs.append(vec)
+
+    x_mat = np.vstack(vecs).astype(np.float32, copy=False)
+    if len(x_mat) >= 12 and x_mat.shape[1] >= 4:
+        x_mat, _ = apply_abtt(x_mat, n_components=1)
+    norms = np.linalg.norm(x_mat, axis=1, keepdims=True)
+    norms[norms == 0.0] = 1.0
+    x_norm = x_mat / norms
+    labels_arr = np.asarray(labels, dtype=np.int32)
+    n_items = len(keys)
+    n_albs = len(album_names)
+    out: dict[str, tuple[float, str]] = {}
+
+    if n_items <= 4000:
+        dist = np.clip(1.0 - (x_norm @ x_norm.T), 0.0, 2.0)
+        alb_masks = [labels_arr == c for c in range(n_albs)]
+        alb_counts = [int(m.sum()) for m in alb_masks]
+        for i in range(n_items):
+            c = int(labels_arr[i])
+            a_i = float(dist[i, alb_masks[c]].sum() - dist[i, i]) / max(alb_counts[c] - 1, 1)
+            best_b = float("inf")
+            best_alt = ""
+            for o in range(n_albs):
+                if o == c:
+                    continue
+                b_cand = float(dist[i, alb_masks[o]].mean())
+                if b_cand < best_b:
+                    best_b = b_cand
+                    best_alt = album_names[o]
+            denom = max(a_i, best_b, 1e-12)
+            s_i = (best_b - a_i) / denom
+            out[keys[i]] = (round(float(s_i), 4), best_alt)
+    else:
+        # Bounded-memory O(N * K) centroid silhouette for very large plans (>4K comparable items)
+        centroids = np.zeros((n_albs, x_norm.shape[1]), dtype=np.float32)
+        for c in range(n_albs):
+            mu = x_norm[labels_arr == c].mean(axis=0)
+            nrm = float(np.linalg.norm(mu))
+            centroids[c] = mu / nrm if nrm > 0.0 else mu
+        sim_to_c = x_norm @ centroids.T
+        for i in range(n_items):
+            c = int(labels_arr[i])
+            a_i = max(0.0, 1.0 - float(sim_to_c[i, c]))
+            row_sims = sim_to_c[i].copy()
+            row_sims[c] = -2.0
+            best_o = int(np.argmax(row_sims))
+            best_b = max(0.0, 1.0 - float(row_sims[best_o]))
+            denom = max(a_i, best_b, 1e-12)
+            s_i = (best_b - a_i) / denom
+            out[keys[i]] = (round(float(s_i), 4), album_names[best_o])
+    return out
 
 
 def _safe_json_for_script(payload: Any) -> str:
@@ -156,13 +271,21 @@ def generate_plan_preview_html(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     meta_map = db.get_photo_preview_metadata([a.media_key for a in doc.actions])
     html_dir = output_path.parent
-    preview_size = max(48, min(384, int((240_000_000 / max(len(doc.actions), 1)) ** 0.5)))
+    preview_size = max(96, min(320, int((55_000_000 / max(len(doc.actions), 1)) ** 0.5)))
+    preview_quality = 68 if len(doc.actions) > 300 else 76
     eff_lang = "en" if (language or "tr").strip().lower() == "en" else "tr"
+    silhouette_map: dict[str, tuple[float, str]] = {}
+    with contextlib.suppress(Exception):
+        silhouette_map = compute_plan_silhouette_scores(doc, db)
 
     def item_chunks() -> Iterator[bytes]:
         for idx, act in enumerate(doc.actions):
             meta = meta_map.get(act.media_key, {})
             orig_writable = act.action_type in _WRITABLE_ACTION_TYPES
+            sil_entry = silhouette_map.get(act.media_key)
+            sil_score = sil_entry[0] if sil_entry is not None else None
+            is_priority_review = bool(sil_score is not None and sil_score < 0.0)
+            nearest_alt = sil_entry[1] if (sil_entry is not None and is_priority_review) else ""
             item = {
                 "idx": idx,
                 "media_key": act.media_key,
@@ -171,12 +294,19 @@ def generate_plan_preview_html(
                 "target_album_title": act.target_album_title,
                 "target_album_key": act.target_album_key,
                 "similarity_score": act.similarity_score,
+                "silhouette_score": sil_score,
+                "priority_review": is_priority_review,
+                "nearest_alt_album": nearest_alt,
                 "reason": act.reason,
                 "score_breakdown": dict(act.score_breakdown or {}),
                 "candidate_albums": list(act.candidate_albums or []),
                 "orig_writable": orig_writable,
                 "included": orig_writable,
-                "img_src": _to_preview_img_src(meta.get("thumb_path"), html_dir) if serve_mode else _embedded_preview(meta.get("thumb_path"), preview_size),
+                "img_src": (
+                    _to_preview_img_src(meta.get("thumb_path"), html_dir)
+                    if serve_mode
+                    else _embedded_preview(meta.get("thumb_path"), preview_size, quality=preview_quality)
+                ),
                 "file_name": meta.get("file_name") or "",
                 "location_name": meta.get("location_name") or "",
                 "is_video": bool(meta.get("is_video")),

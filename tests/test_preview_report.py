@@ -8,6 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
+from patchright.sync_api import Error as BrowserError
+from patchright.sync_api import sync_playwright
 from PIL import Image
 
 from src.cluster_planner import pack_vector, run_plan
@@ -288,6 +291,139 @@ def test_preview_html_includes_ux_controls_sidebar_undo_and_lightbox_nav(tmp_pat
         "toast-container",
         "lb-prev",
         "lb-next",
+        "triage-priority-btn",
+        "releaseContainerImages",
+        "lazyImgObserver",
     ):
         assert required_token in html_text
 
+
+def test_priority_review_negative_silhouette_flag_without_auto_move(tmp_path: Path) -> None:
+    import numpy as np
+
+    from src.embeddings import pack_vector
+
+    cfg = _make_test_config(tmp_path)
+    # 2 albums: Album A near [1, 0, 0, 0], Album B near [0, 1, 0, 0], plus 1 outlier in A pointing to B
+    vectors = {
+        "A1": np.array([0.99, 0.05, 0.0, 0.0], dtype=np.float32),
+        "A2": np.array([0.98, 0.02, 0.0, 0.0], dtype=np.float32),
+        "A_OUT": np.array([0.05, 0.99, 0.0, 0.0], dtype=np.float32),  # closer to Album B!
+        "B1": np.array([0.02, 0.99, 0.0, 0.0], dtype=np.float32),
+        "B2": np.array([0.04, 0.98, 0.0, 0.0], dtype=np.float32),
+        "B3": np.array([0.01, 0.99, 0.0, 0.0], dtype=np.float32),
+    }
+    actions = [
+        PlanActionItem(
+            media_key=mk,
+            dedup_key=f"D_{mk}",
+            action_type="create_and_add",
+            target_album_title="Doğa Yürüyüşü" if mk.startswith("A") else "Deniz Kıyısı",
+            similarity_score=0.88,
+            reason="Küme",
+        )
+        for mk in vectors
+    ]
+    doc = PlanDocument(
+        plan_run_id="plan_sil_test",
+        generated_at="2026-12-15T20:00:00+00:00",
+        total_photos=len(actions),
+        actions=actions,
+    )
+    with Database(cfg.paths.db_path) as db:
+        db.upsert_photos_batch(
+            [
+                RpcLibraryItem(media_key=mk, dedup_key=f"D_{mk}", thumbnail_url=f"https://lh3/{mk}")
+                for mk in vectors
+            ]
+        )
+        for mk, vec in vectors.items():
+            db.conn.execute(
+                """
+                INSERT OR REPLACE INTO vision_analyses
+                    (media_key, visual_summary, theme, tags_json, suggested_album, confidence,
+                     embedding_blob, embedding_model, embedding_dim, model_used)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mk,
+                    "Test",
+                    "Test",
+                    '["test"]',
+                    "Doğa Yürüyüşü",
+                    0.9,
+                    pack_vector(vec),
+                    "test-embed",
+                    int(vec.size),
+                    "test",
+                ),
+            )
+        db.conn.commit()
+
+        out_html = generate_plan_preview_html(doc, db, Path(cfg.paths.plan_preview_path))
+
+    html_text = out_html.read_text(encoding="utf-8")
+    match = re.search(r"const ITEMS = (\[.*?\]);", html_text, flags=re.DOTALL)
+    assert match is not None
+    items = {it["media_key"]: it for it in json.loads(match.group(1))}
+
+    # Outlier is flagged for Priority Review WITHOUT being auto-moved
+    outlier = items["A_OUT"]
+    assert outlier["priority_review"] is True
+    assert outlier["silhouette_score"] is not None and outlier["silhouette_score"] < 0.0
+    assert outlier["nearest_alt_album"] == "Deniz Kıyısı"
+    assert outlier["target_album_title"] == "Doğa Yürüyüşü"
+    assert outlier["action_type"] == "create_and_add"
+
+    # Well-matched members are NOT flagged
+    assert items["A1"]["priority_review"] is False
+    assert items["B1"]["priority_review"] is False
+
+
+def test_priority_review_lightbox_follows_sorted_cards(tmp_path: Path) -> None:
+    doc = PlanDocument(plan_run_id="review", generated_at="2026-12-15", total_photos=0)
+    path = tmp_path / "review.html"
+    with Database(tmp_path / "catalog.db") as db:
+        generate_plan_preview_html(doc, db, path, language="en")
+
+    items = [
+        {
+            "media_key": key,
+            "dedup_key": key,
+            "visual_summary": caption,
+            "action_type": "create_and_add",
+            "target_album_title": "Trail walks",
+            "silhouette_score": score,
+            "priority_review": True,
+            "included": True,
+        }
+        for key, caption, score in (
+            ("light", "Forest path", -0.1),
+            ("strong", "Rocky summit", -0.7),
+        )
+    ]
+    html = path.read_text(encoding="utf-8")
+    path.write_text(html.replace("const ITEMS = [];", f"const ITEMS = {json.dumps(items)};"), encoding="utf-8")
+
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="chrome")
+        except BrowserError as exc:
+            if "distribution 'chrome' is not found" in str(exc):
+                pytest.skip("System Chrome is required for the offline browser regression test")
+            raise
+        try:
+            page = browser.new_page(offline=True)
+            page.set_default_timeout(5000)
+            page.goto(path.as_uri())
+            page.locator("#triage-priority-btn").click()
+            assert page.locator(".card-caption").all_text_contents() == ["Rocky summit", "Forest path"]
+            page.locator(".photo-frame").first.click()
+            image = page.locator("#lb-img")
+            assert image.get_attribute("alt") == "Rocky summit"
+            page.locator("#lb-next").click()
+            assert image.get_attribute("alt") == "Forest path"
+            page.locator("#lb-prev").click()
+            assert image.get_attribute("alt") == "Rocky summit"
+        finally:
+            browser.close()
