@@ -1,4 +1,8 @@
 .venv/
+.desktop/
+build/
+dist/
+Organizer.spec
 data/
 .env
 __pycache__/
