@@ -6,6 +6,15 @@
 
 **Dil / Language:** Türkçe | [English](README.en.md)
 
+## TL;DR (AI Hızlı Özet)
+Google Fotoğraflar kütüphanenizi tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve kişi/evcil hayvan temalı albümlere ayıran, GPU gerektirmeyen, yerel öncelikli Python CLI (**25 komut**) + yerel Web Kontrol Paneli (**12 API ucu**) + salt-okunur MCP sunucusu (**3 araç**) platformudur.
+SQLite WAL (**14 tablo + FTS5**), allowlist korumalı yıkıcı-olmayan `batchexecute` RPC (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planlayıcı ve **241 çevrimdışı test** (48 dosya) ile çalışır.
+Bağımsız, açık kaynaklı (MIT) bir üçüncü parti araçtır; Google LLC ile ilişkisi yoktur.
+
+**Bağımlı/İlgili Dosyalar:** [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/README.md](docs/README.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [kaynakca/README.md](kaynakca/README.md)
+
+---
+
 Google Fotoğraflar kütüphanenizi **"Ocak 2026"** gibi tarih klasörleri yerine **konu, mekân, seyahat, kişi ve etkinlik odaklı tematik albümlere** ayıran, kaldığı yerden devam edebilen (resumable), tamamen yerel bilgisayarınızda çalışan Python + Web Kontrol Paneli aracıdır.
 
 Google Photos Library API'nin 31 Mart 2025 sonrası `photoslibrary.readonly` kısıtlamasına takılmaz; kendi Chrome oturumunuz ve ücretsiz Google AI Studio (Gemini / Gemma) API anahtarınızla (veya yerel Ollama / çevrimdışı `local_tfidf` embedding ile) çalışır.
@@ -270,6 +279,28 @@ albums:
 
 ---
 
+## Masaüstü ve yerel arşiv
+
+Windows’ta [Organizer.cmd](Organizer.cmd) dosyasını çift tıklayın. Kaynaktan ilk çalıştırma Python 3.11+ ve bağımlılık kurulumu için internet gerektirir. [Paketleme iş akışı](.github/workflows/desktop.yml) Windows, macOS ve Linux için Python içeren klasörler üretir. Arşivin tamamını çıkarıp Organizer’ı açın. Konsolu kapatınca panel durur. Masaüstü profili Windows’ta yerel uygulama verilerindeki, diğer sistemlerde ana dizindeki GooglePhotosAIOrganizer klasöründedir. CLI ile aynı verileri kullanmak için komutları bu klasörde çalıştırın.
+
+Yerel analiz için çalışan Ollama ve yapılandırılmış görsel model gerekir. Sağlayıcı bayrağı yalnız o komutta geçerlidir. Kalıcı seçim için `vision.provider: ollama` kullanın. Varsayılan Gemini buluta veri gönderir. Yerel sağlayıcıyla plan, aksi seçilmedikçe TF-IDF kullanır ve bulut üzerinden isimlendirme yapmaz.
+
+```shell
+gphotos run --backend local --root ./Photos --provider ollama --limit 500
+gphotos import-takeout ./Takeout --no-skip-videos
+gphotos analyze --provider ollama --no-skip-videos
+gphotos plan --provider ollama --no-skip-videos
+gphotos smart-albums rule.json -o selection.json
+```
+
+`rule.json`
+
+```json
+{"album_title":"Forest trails","predicate":{"field":"theme","op":"contains","value":"forest"}}
+```
+
+Panelde **Akıllı albüm aç** ile selection.json dosyasını seçin. Yalnızca mevcut plandaki eşleşmeler görünür. Yerel ve Takeout kayıtları Google’a yazılamaz. Katalog aynı dosya yolunu tekrar içe aktarmaz. MP4/MOV kareleri için sistemde ffmpeg gerekir. Varsayılan hassas içerik denetimi dosya adını ve açıklamayı tarar, görüntüden OCR yapmaz. Çevrimdışı HTML küçük resimleri içerir ve kişisel veri olarak korunmalıdır.
+
 ## CLI Komut Referansı
 
 | Komut | Açıklama | Önemli Seçenekler |
@@ -288,6 +319,9 @@ albums:
 | `execute` | Faz 4: `plan.json` işlemlerini önizler; `--execute` verildiğinde otomatik SQLite yedeği alıp Google Fotoğraflar'a uygular (`--only-album` ile seçili albümler uygulanabilir). | `--plan`, `--execute`, `--limit-actions`, `--only-album`, `--config` |
 | `run` | Uçtan uca güvenli dry-run orkestratörü: sırasıyla `scan -> analyze -> plan -> preview` çalıştırır (`execute` çağırmaz). | `--limit / -n`, `--resume / --no-resume`, `--cluster-algo`, `--embedding-provider`, `--auto-cached-fallback`, `--open`, `--config` |
 | `estimate` | API çağrısı yapmadan bekleyen Vision, Embedding ve Taxonomy istek sayısını tahmin eder. | `--skip-in-albums`, `--skip-videos`, `--embedding-provider`, `--config` |
+| `export` | Analiz ve konum verilerini PII-temiz olarak ISO 16684-1 `.xmp` sidecar, RFC 7946 `.geojson`, RFC 8493 BagIt arşivi veya SQLite `VACUUM INTO` biçiminde dışa aktarır. | `--format`, `--output / -o`, `--config` |
+| `verify-archive` | `export` ile üretilen RFC 8493 BagIt arşivinin SHA-256 bütünlüğünü çevrimdışı doğrular. | `ARCHIVE_DIR` |
+| `mcp` | Yerel kütüphaneye yalnızca salt-okunur erişim sunan JSON-RPC MCP sunucusunu (`search_photos`, `list_albums`, `get_library_stats`) başlatır. | `--config` |
 | `compare-plans` | İki farklı `plan.json` dosyasını kapsam, inceleme adedi ve benzerlik açısından yan yana kıyaslar. | `PLAN_A`, `PLAN_B` |
 | `backfill-metadata` | Eski DB kayıtlarında dosya adından `taken_at_ms` ve `source_hint` alanlarını çevrimdışı kurtarır. | `--config` |
 | `backfill-taxonomy` | Eski `vision_analyses` kayıtlarının `primary_domain`, `social_context` ve `activity_label` alanlarını metin modeliyle doldurur (0 Vision kotası). | `--limit / -n`, `--batch-size`, `--config` |
@@ -329,7 +363,7 @@ albums:
   - `canonical_album_map: {}`, `album_item_limit: 20000`, `write_batch_size: 250`.
 * **`vision`**:
   - `language: "tr"` (`"tr"` | `"en"`), `skip_videos: true`.
-  - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_provider: "gemini"` (`"gemini"` | `"ollama"` | `"local_tfidf"`), `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: null`, `ollama_base_url: "http://127.0.0.1:11434"`, `ollama_embedding_model: "bge-m3"`.
+  - `model: "gemini-3.5-flash-lite"`, `fallback_model: "gemma-4-31b-it"`, `text_model: "gemma-4-31b-it"`, `embedding_provider: "gemini"` (`"gemini"` | `"ollama"` | `"local_tfidf"`), `embedding_model: "gemini-embedding-001"`, `embedding_output_dim: 768`, `ollama_base_url: "http://127.0.0.1:11434"`, `ollama_embedding_model: "bge-m3"`.
   - `mode: "contact_sheet"`, `grid_rows: 3`, `grid_cols: 3`, `contact_sheet_resolution: "HIGH"`, `single_image_resolution: "LOW"`, `low_confidence_threshold: 0.65`, `skip_in_albums: true`.
   - `enable_filename_prefilter: true`, `enable_screen_aspect_prefilter: true`, `screen_aspect_ui_flatness_threshold: 0.22`, `enable_blur_prefilter: true`, `blur_laplacian_threshold: 28.0`, `enable_blur_block_guard: true`, `blur_block_threshold: 60.0`.
   - `enrich_existing_albums: true`, `auto_clean_contact_sheets: true`, `max_retries: 5`, `request_delay_sec: 0.0`, `noise_policy: "separate_albums"` (`"separate_albums"` | `"skip"`).
@@ -396,125 +430,65 @@ Tüm kritik korumalar [src/safety.py](src/safety.py) içinde kod seviyesinde zor
 5. **ABTT + CSLS + Çok Görünümlü Graf + Medoid İsimlendirme & Geri Bildirim Döngüsü:** Anizotropi giderme (`ABTT`), hub önleyici yerel ölçekleme (`CSLS`), PhotoTOC adaptif log-gap + 2 km sıçramalı olay/gezi segmentasyonu (`MOM_*`, `TRIP_*`), uzak şehirler arası `cannot-link`, `Agglomerative` / `HDBSCAN` / `FINCH`, medoid + çeşitlilik örneklemesiyle küme isimlendirme, 4 albüm arketipi (`travel_destination`, `event_celebration`, `people_pets`, `ongoing_theme`), `Cohesion Guard`, **45 dk / 500 m** oturum düzeltmesi (`apply_session_smoothing`) ve Web UI düzeltmelerinden beslenen `user_feedback` hafızası uygular.
 6. **Fotoğraf-Öncelikli Yerel Web Kontrol Paneli:** `.\gphotos.cmd ui` ile tüm kararları görsel olarak inceleyebilir, toplu taşıyabilir ve pipeline komutlarını canlı loglarla yönetebilirsiniz.
 
-### 4 Aşamalı Pipeline Mimarisi
+### 4 Aşamalı Pipeline ve Kurumsal Mimari
 
 Kırılgan DOM kaydırma ve tıklama otomasyonu yerine, açık Patchright Chrome oturumu içinden `fetch(..., { credentials: 'include' })` ile doğrudan Google Fotoğraflar'ın `batchexecute` RPC endpoint'ine istek atılır.
 
-```text
-[0. Oturum Açma: init-login]
-  Patchright (Kalıcı Chrome Profili / CDP) ──► script[data-id="_gd"] -> SNlM0e & FdrFJe
-
-[1. İndeksleme, Delta Senkron & Denetim: scan / sync-albums / audit-albums / geo-enrich / sync-people]
-  (Salt-Okunur RPC: Z5xsfc, snAcKc, lcxiM, EWgK9e, EzkLib)
-  ├── Artımlı (Delta) senkron: item_count, örnekler ve modified_ts_ms değişmeyenlerde snAcKc atlanır
-  ├── Z5xsfc start_ts_ms/end_ts_ms ile dar aralıklı eski etkinlik albümleri otomatik dondurulur
-  ├── Gürültü albümleri örnekleme havuzundan izole edilir; aktif tematik albümlerden 5'er örnek alınır
-  ├── scan --resume imleciyle 500'lü sayfalarla tarar; EzkLib ile sunucu Screenshots/Receipts ipuçlarını alır
-  └── =w512-h512-no thumbnail, kayan pencereli 64-bit dHash burst, E7->WGS84 konum ve GeoNames çözümlemesi kaydedilir
-
-[2. Görsel Analiz: analyze]  (Yerel Ön Filtreler + Çoklu Model VLM)
-  ├── Yerel ön filtre: EzkLib sunucu ipucu + çok dilli dosya adı + ekran oranı/UI düzlük + Laplacian bulanıklık
-  ├── Yalnızca aktif tematik (is_thematic_eligible=1, gürültü dışı) albümleri R1..R3 şeritleriyle profiller
-  ├── Temsilcileri kronolojik sırayla 3x3 (A1..C3) contact-sheet ile analiz eder (429 kotada fallback_model'e geçer)
-  ├── Güven < 0.65 veya eksik hücreleri tekil (MEDIA_RESOLUTION_LOW) yeniden doğrular
-  └── Analiz sonuçlarını seri çekim (burst) kopyalarına tekrar API çağrısı yapmadan aktarır
-
-[3. Planlama & Web Kontrol Paneli: plan / ui / preview]
-  ├── Hedef albüm centroid vektörlerini hesaplar (SQLite'ta cache'lenir); canonical_album_map ve user_feedback uygular
-  ├── ABTT + CSLS ile mevcut albümlere eşleştirir; sınırda kalanları Gemma 4 LLM ile doğrular (14.400 RPD)
-  ├── Kalanları çok görünümlü graf + Agglomerative / HDBSCAN / FINCH ile kümeler; Cohesion Guard ile dağınık kümeleri ayırır
-  ├── Medoid + çeşitlilik örneklemesi ve Gemma 4 ile albüm başlıkları üretir; Tarih Yasağı + Oturum Düzeltmesi uygular
-  └── data/plan.json + etkileşimli Web Kontrol Paneli / plan_preview.html dosyasını üretir
-
-[4. Uygulama: execute --execute]  (Allowlist Yazma RPC: OXvT9d, E1Cajb)
-  ├── --execute verilmeden tarayıcı açmaz ve değişiklik yapmaz; uygulama öncesi otomatik SQLite yedeği alır
-  ├── Dondurulmuş (is_thematic_eligible=0) veya paylaşılan albümlere yazmayı engeller
-  ├── Yeni albümleri OXvT9d ile oluşturur (20.000 öğe sınırında otomatik böler)
-  └── 250'şerli partiler + apply_with_bisection hata izolasyonu + jitter ile ekleyip checkpoint yazar
+```mermaid
+flowchart LR
+    F0["0. init-login\n(Chrome / CDP)"] --> F1["1. scan / sync-albums / geo-enrich\n(Salt-Okunur RPC + dHash + GeoNames)"]
+    F1 --> F2["2. analyze\n(Yerel Ön Filtre + 3x3 Contact-Sheet VLM)"]
+    F2 --> F3["3. plan / ui\n(ABTT+CSLS + PhotoTOC + HDBSCAN/FINCH + HITL)"]
+    F3 -- "user_feedback" --> F3
+    F3 -- "execute --execute\n(Otomatik Yedek)" --> F4["4. OXvT9d & E1Cajb\n(Allowlist Yazma + Bisection)"]
+    F3 --> DB[("SQLite WAL v4\n14 Tablo + FTS5")]
+    DB --> PORT["export (XMP/GeoJSON/BagIt) & mcp (Read-Only)"]
 ```
 
 <details>
-<summary>Proje Yapısı ve SQLite WAL Veritabanı Şeması</summary>
+<summary>Proje Yapısı ve SQLite WAL Veritabanı Şeması (14 Tablo)</summary>
 
 ### Proje Yapısı
 
 ```text
 Google-Photos-AI-Organizer/
-├── main.py                      # Typer + Rich CLI giriş noktası (20 komut)
+├── main.py                      # Typer + Rich CLI giriş noktası (25 komut)
 ├── gphotos.cmd                  # Windows için .venv kısayol çalıştırıcısı
-├── config.yaml                  # Model, dil, ön filtre, ABTT/CSLS, HDBSCAN ve oturum ayarları
-├── pyproject.toml               # Pytest + Ruff linter yapılandırması
+├── AGENTS.md / STATUS.md        # AI Master Router ve canlı oturum hafızası
+├── CONTRIBUTING.md / SECURITY.md / CHANGELOG.md
+├── config.yaml                  # Model, dil, ön filtre, MRL 768, ABTT/CSLS, HDBSCAN ve oturum ayarları
+├── pyproject.toml               # Paket, opsiyonel usearch, Pytest + Ruff yapılandırması
 ├── LICENSE                      # MIT Lisansı
 ├── .github/workflows/ci.yml     # Python 3.11 & 3.13 çevrimdışı Ruff + Pytest CI
-├── requirements.txt             # Bağımlılıklar (patchright, google-genai, scikit-learn, scipy, ruff vb.)
-├── .env.example                 # GEMINI_API_KEY şablonu (gerçek anahtar .env içinde tutulur)
-├── .gitignore                   # .venv/, data/, .env ve geçici dosyaları hariç tutar
-├── kaynakca/                    # Araştırma ve kaynakça bilgi veritabanı
-│   ├── README.md                # Kaynakça kullanım kılavuzu ve iş akışı
-│   ├── KATALOG.md               # Tüm makale/doküman kaynaklarının merkezi indeksi
-│   ├── ARASTIRMA_KONULARI.md    # Projeyle ilgili 252 araştırma konusunun sistematik haritası
-│   ├── SABLON_KAYNAK.md         # Yeni kaynak ekleme şablonu
-│   ├── makaleler/               # Akademik makale özetleri
-│   ├── dokumanlar/              # API, model ve kütüphane dokümantasyon notları
-│   ├── notlar/                  # Literatür taramaları ve mimari tasarım notları
-│   └── benchmarklar/            # Deney günlükleri ve metrik karşılaştırmaları
-├── src/
-│   ├── __init__.py
-│   ├── config.py                # Pydantic tabanlı config.yaml yükleyici ve doğrulayıcı
-│   ├── db_schema.py             # SQLite WAL tablo tanımları (10 tablo) ve idempotent şema/E7 göçleri
-│   ├── database.py              # SQLite WAL bağlantısı, geri bildirim hafızası, API günlüğü, konum tamamlama ve checkpoint
-│   ├── models.py                # RPC, Structured Output (Vision, Judge, Naming) ve PlanDocument şemaları
-│   ├── safety.py                # RPC allowlist, tarih/tekil etkinlik yasağı ve albüm uygunluk kontrolleri
-│   ├── gphotos_rpc.py           # Sayfa içi batchexecute RPC istemcisi (EzkLib dahil) + bisection hata izolasyonu
-│   ├── contact_sheet.py         # =w512-h512-no URL, dHash burst, Laplacian keskinlik, UI düzlük, A1..C3 & R1..R3
-│   ├── metadata_utils.py        # Çok dilli başlık/tarih ve dosya adı yardımcıları
-│   ├── geo_intelligence.py      # Çevrimdışı GeoNames + cKDTree ev üssü / gezi çözümleyici ve E7 normalizasyonu
-│   ├── event_segmenter.py       # PhotoTOC olay/gezi segmentasyonu ve albüm arketip yardımcıları
-│   ├── embeddings.py            # ABTT (randomized_svd), CSLS ve Gemini/Ollama/local_tfidf sağlayıcıları
-│   ├── clustering.py            # Vektörize multi-view graf, FINCH, HDBSCAN (precomputed), cohesion guard ve smoothing
-│   ├── auth_and_scraper.py      # Faz 1: Kalıcı Chrome/CDP oturumu, delta senkron, video eleme ve scan --resume
-│   ├── vision_analyzer.py       # Faz 2: Yerel ön filtreler, albüm profilleme, VLM + fallback + backfill-taxonomy
-│   ├── cluster_planner.py       # Faz 3: Dry-run albüm eşleştirme, kümeleme, medoid isimlendirme ve plan üretici
-│   ├── job_runner.py            # Web Kontrol Paneli için allowlist korumalı arka plan CLI iş koşucu
-│   ├── preview_report.py        # Faz 3b: İnteraktif HTML önizleme üretici + loopback Web Kontrol Paneli sunucusu
-│   ├── templates/               # Modüler HTML/CSS/JS arayüz şablonları (tr/en I18N, SVG ikonlar, İşlemler sekmesi)
-│   │   ├── preview.html
-│   │   ├── preview.css
-│   │   └── preview.js
-│   ├── album_auditor.py         # Çevrimdışı albüm denetimi ve config.yaml --apply birleştirici
-│   ├── maintenance.py           # Çevrimdışı setup, estimate, compare-plans, doctor, cleanup ve backfill-metadata
-│   └── executor.py              # Faz 4: --execute kilitli, otomatik yedekli, allowlist korumalı, checkpoint'li yürütücü
-├── tests/                       # Çevrimdışı pytest test paketi (143 test, 26 dosya)
-└── data/                        # Yerel çalışma verileri (.gitignore'da)
-    ├── organizer.db             # SQLite WAL durum veritabanı
-    ├── plan.json                # Faz 3'te üretilen dry-run aksiyon planı
-    ├── plan_preview.html        # İnteraktif HTML önizleme
-    ├── logs/                    # Faz 4 çalışma günlükleri (execute_*.log)
-    ├── .browser_profile/        # Patchright kalıcı Chrome profili
-    └── .cache/
-        ├── thumbnails/          # =w512-h512-no fotoğraf thumbnail cache'i
-        ├── album_samples/       # Mevcut albümlerden 5'er örnek thumbnail
-        ├── contact_sheets/      # Geçici A1..C3 ve R1..R3 analiz ızgaraları
-        └── geo/                 # Çevrimdışı GeoNames cities15000 önbelleği
+├── docs/                        # Kurumsal dokümantasyon merkezi (00-agents..04-ai-context)
+├── kaynakca/                    # Birleşik RAG/LLM araştırma bilgi havuzu (87 alan, 288 konu, K-001–K-187)
+├── src/                         # 40 Python çekirdek modülü + 3 Web UI şablonu (preview.{html,css,js})
+│   ├── backends/                # Pluggable Local FS ve Google Takeout arka uç adaptörleri
+│   └── templates/               # Çevrimdışı uyumlu, tr/en i18n, Light/Dark Web Kontrol Paneli
+├── tests/                       # Çevrimdışı pytest test paketi (241 test, 48 dosya) + fixtures/baseline_metrics.json
+└── data/                        # Yerel çalışma verileri (.gitignore'da: organizer.db, plan.json, .cache/, .browser_profile/)
 ```
 
-### SQLite WAL Veritabanı Şeması
+### SQLite WAL Veritabanı Şeması (Şema v4 — 14 Tablo, 11 İndeks, 3 FTS5 Tetikleyici)
 
-`data/organizer.db` veritabanı `PRAGMA journal_mode=WAL;` ile çalışır ve otomatik idempotent şema/veri göçleriyle yönetilen **10 tablo** içerir:
+`data/organizer.db` veritabanı `PRAGMA journal_mode=WAL;` ve `PRAGMA user_version` sürüm kapılı göç yöneticisiyle yönetilen **14 tablo** içerir:
+`albums`, `album_photos`, `photos`, `vision_analyses`, `plan_actions`, `scan_state`, `people_clusters`, `photo_people`, `user_feedback`, `api_usage_log`, `llm_decision_cache`, `pending_micro_clusters`, `library_health_snapshots` ve `vision_fts` (Türkçe karakter katlamalı harici içerikli FTS5 tam metin indeksi).
 
-* **`albums`**: Kişisel ve paylaşılan albümler (`album_media_key`, `title`, `url`, `item_count`, `is_shared`, `is_thematic_eligible`, `auth_key`, `source`, `description_enriched`, `centroid_blob`, `embedding_model`, `embedding_dim`, `start_ts_ms`, `end_ts_ms`, `modified_ts_ms`). Başlık değiştiğinde `centroid_blob` sıfırlanır.
-* **`album_photos`**: Tüm albümlerdeki öğelerin `dedup_key` indeksi ve aktif tematik albümler için seçilen en fazla 5 örnek (`is_sample`, `sample_thumb_path`, `taken_at_ms`).
-* **`photos`**: Taranan kütüphane öğeleri (`media_key` ve `dedup_key` ayrı sütunlarda; `thumb_path`, `phash`, `burst_group_id`, `is_burst_rep`, `file_name`, `description`, `location_name`, `taken_at_ms`, `timezone_offset_ms`, `filename_parsed_ts_ms`, `geo_lat`, `geo_lon`, `geo_city`, `geo_admin1`, `geo_country_code`, `geo_country_name`, `distance_from_home_km`, `mobility_state`, `res_width`, `res_height`, `is_video`, `video_duration_ms`, `sharpness_score`, `source_hint`, `in_existing_album`, `server_noise_hint`, `status`). Yeniden taramalarda `analyzed` / `planned` / `organized` durumları korunur; videolar `skipped_video` işaretlenir.
-* **`vision_analyses`**: Faz 2 görsel analiz çıktıları (`visual_summary`, `primary_domain`, `social_context`, `activity_label`, `theme`, `tags_json`, `suggested_album`, `matched_existing_album`, `is_noise`, `noise_type`, `confidence`, `embedding_blob`, `embedding_model`, `embedding_dim`, `model_used`).
-* **`plan_actions`**: Faz 3'te üretilen ve Faz 4'te adım adım `completed` / `failed` olarak işaretlenen işlem ve geçmiş kayıtları (`plan_run_id`, `executed_at`).
-* **`scan_state`**: Son tarama/senkronizasyon zamanı ve kaldığı yerden devam eden `library_scan_cursor:<source>` imleci.
-* **`people_clusters`** & **`photo_people`**: `sync-people` ile salt-okunur indekslenen anonim kişi/evcil hayvan kümeleri (`alias_code`: `PERSON_XX` / `PET_XX`) ve fotoğraf eşleşmeleri.
-* **`user_feedback`**: Web Kontrol Paneli'nde kullanıcının yaptığı albüm taşıma/reddetme düzeltmelerini saklayan geri bildirim hafızası.
-* **`api_usage_log`**: Faz, işlem ve model bazında API istek/öğe/fallback kullanım kayıtları (`status` çıktısında son 24 saat özetlenir).
-
-> **Neden hem `media_key` hem `dedup_key`?** Google Fotoğraflar'da aynı fotoğrafın ana kütüphanedeki `media_key` değeri ile bir albüm içindeki `album_item_media_key` değeri farklıdır; iki tarafı eşleştiren ortak kimlik `dedup_key`'dir. Albüme ekleme (`E1Cajb`) RPC çağrısı ise ana kütüphane `media_key` değerini bekler.
+> **Detaylı Mimari & Modül Rehberi:** [docs/02-architecture/system-architecture.md](docs/02-architecture/system-architecture.md) · [docs/02-architecture/codebase-guide.md](docs/02-architecture/codebase-guide.md)
 
 </details>
+
+---
+
+## Kurumsal Dokümantasyon Haritası (`docs/` & `kaynakca/`)
+
+| Alan | Dosya | İçerik |
+| :--- | :--- | :--- |
+| **AI İşletim Sistemi** | [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/04-ai-context/MASTER-PROMPT.md](docs/04-ai-context/MASTER-PROMPT.md) | Görev → dosya yönlendirme, 8 departmanlı ajan SOP'leri (`docs/00-agents/`) ve minimum tokenlı bağlam |
+| **Ürün & Tasarım** | [docs/01-product/project-overview.md](docs/01-product/project-overview.md) · [brand-and-design-system.md](docs/01-product/brand-and-design-system.md) | Ürün tezi, personalar, dürüst rakip analizi, HEX/RGBA Light/Dark tasarım sistemi |
+| **Teknik Mimari** | [docs/02-architecture/system-architecture.md](docs/02-architecture/system-architecture.md) · [adr-log.md](docs/02-architecture/adr-log.md) | Katmanlı mimari, 14 tablolu ERD, 25 CLI / 12 API / 3 MCP rehberi, ADR-001..009 |
+| **Hukuk & Gizlilik** | [SECURITY.md](SECURITY.md) · [docs/03-legal-and-compliance/data-privacy-and-kvkk.md](docs/03-legal-and-compliance/data-privacy-and-kvkk.md) | KVKK/GDPR veri envanteri, Google ToS sınırları, ticari Go-Live kontrol listesi |
+| **Araştırma & RAG** | [kaynakca/README.md](kaynakca/README.md) · [kaynakca/KATALOG.md](kaynakca/KATALOG.md) | 87 alan, 288 konu (`K-001`–`K-187`), 3 kademeli kaynak güvenilirliği ve YAML şablonları |
 
 ---
 
@@ -524,7 +498,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 - [kaynakca/README.md](kaynakca/README.md): Yeni kaynak ekleme, dosya adlandırma ve durum takibi (`planlandı` → `inceleniyor` → `uygulandı`) kılavuzu.
 - [kaynakca/KATALOG.md](kaynakca/KATALOG.md): Kod tabanında halihazırda uygulanan (PhotoTOC, FINCH, ABTT, CSLS, HDBSCAN, GeoNames, dHash, Laplacian vb.) ve araştırılacak aday kaynakların merkezi indeksi.
-- [kaynakca/ARASTIRMA_KONULARI.md](kaynakca/ARASTIRMA_KONULARI.md): VLM maliyet optimizasyonundan çok görünümlü kümelemeye, kişisel çok modlu bellek (RAG), GraphRAG, MCP sunucusu, medya türleri, HTR fiziksel arşiv, sıfır-bilgi şifreleme/CRDT, AIFR/Re-ID, yerel ses/ASR, WCAG 2.2 ortak kürasyon, HDR/kodekler, 360°/derinlik, kaos/regresyon testleri, dijital bit-rot koruması, QR/filigran adli analizi, vektör göçü, kavram kayması, açık kelime nesne tespiti, geri basınçlı I/O, XAI, akıllı kırpma, semantik önbellek, eklenti mimarisi, ikili kuantizasyon/DiskANN, çoklu kamera saat onarımı, ThumbHash, çapraz dilli başlık kanonikleştirme, HMM gezi birleştirme, SBOM/SLSA, CLI ergonomisi, sadık başlık üretimi/halüsinasyon önleme, uzun-kuyruk mikro-küme konsolidasyonu, yerel Web Kontrol Paneli güvenliği, SQLite 200K+ optimizasyonu, çok modlu görsel prompt enjeksiyonu, çevrimdışı altın-set değerlendirme hattı, tekrarlayan yaşam olayları, küçük VLM damıtma/hibrit yönlendirme ve karar yorgunluğu triyaj UX'ine kadar **84 ana alanda 279 araştırma konusunun** haritası.
+- [kaynakca/ARASTIRMA_KONULARI.md](kaynakca/ARASTIRMA_KONULARI.md): VLM maliyet optimizasyonundan çok görünümlü kümelemeye, kişisel çok modlu bellek (RAG), GraphRAG, MCP sunucusu, medya türleri, HTR fiziksel arşiv, sıfır-bilgi şifreleme/CRDT, AIFR/Re-ID, yerel ses/ASR, WCAG 2.2 ortak kürasyon, HDR/kodekler, 360°/derinlik, kaos/regresyon testleri, dijital bit-rot koruması, QR/filigran adli analizi, vektör göçü, kavram kayması, açık kelime nesne tespiti, geri basınçlı I/O, XAI, akıllı kırpma, semantik önbellek, eklenti mimarisi, ikili kuantizasyon/DiskANN, çoklu kamera saat onarımı, ThumbHash, çapraz dilli başlık kanonikleştirme, HMM gezi birleştirme, SBOM/SLSA, CLI ergonomisi, sadık başlık üretimi/halüsinasyon önleme, uzun-kuyruk mikro-küme konsolidasyonu, yerel Web Kontrol Paneli güvenliği, SQLite 200K+ optimizasyonu, çok modlu görsel prompt enjeksiyonu, çevrimdışı altın-set değerlendirme hattı, tekrarlayan yaşam olayları, küçük VLM damıtma/hibrit yönlendirme, karar yorgunluğu triyaj UX'i, SKOS/IPTC taksonomi evrimi, yapısal günlükleme/PII redaksiyonu ve süreçler arası kilit/checkpoint mimarisine kadar **87 ana alanda 288 araştırma konusunun** haritası.
 - [kaynakca/GELISTIRME_ONERILERI.md](kaynakca/GELISTIRME_ONERILERI.md): Araştırmalardan türetilen önceliklendirilmiş (`P0`/`P1`/`P2`) geliştirme önerileri ve doküman–kod tutarsızlık takibi.
 - [kaynakca/SABLON_KAYNAK.md](kaynakca/SABLON_KAYNAK.md): Edindiğimiz yeni makale, dokümantasyon ve benchmark notlarını standart biçimde eklemek için şablon.
 
@@ -534,7 +508,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **143 birim ve entegrasyon testi** (`pytest`, 26 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **241 birim ve entegrasyon testi** (`pytest`, 48 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

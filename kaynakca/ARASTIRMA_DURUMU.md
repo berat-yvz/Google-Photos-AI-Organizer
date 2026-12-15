@@ -1,9 +1,9 @@
 # Araştırma Durumu Takip Çizelgesi (`kaynakca/`)
 
-Bu belge, **Google Photos AI Organizer** projesinin araştırma bilgi veritabanındaki tüm ana alanların (Alan 01–84) tamamlanma durumunu, K-ID aralığını ve bir sonraki çalıştırma için önerilen kapsamı izler.
+Bu belge, **Google Photos AI Organizer** projesinin araştırma bilgi veritabanındaki tüm ana alanların (Alan 01–87) tamamlanma durumunu, K-ID aralığını ve bir sonraki çalıştırma için önerilen kapsamı izler.
 
 **Son Güncelleme:** 2026-12-13  
-**Toplam Durum:** **84 Ana Alan** · **279 Alt Konu** · **K-001 – K-178**
+**Toplam Durum:** **87 Ana Alan** · **288 Alt Konu** · **K-001 – K-187**
 
 ---
 
@@ -22,10 +22,13 @@ Bu belge, **Google Photos AI Organizer** projesinin araştırma bilgi veritaban�
 | **Alan 82** | `✅` | `K-170` – `K-172` | Konu 271–273 | Tekrarlayan Yaşam Olayları ve Mevsimsellik Örüntü Madenciliği (`makaleler/82-...md`). |
 | **Alan 83** | `✅` | `K-173` – `K-175` | Konu 274–276 | Küçük VLM Damıtma ve Hibrit Bulut–Yerel Yönlendirme (`notlar/83-...md`). |
 | **Alan 84** | `✅` | `K-176` – `K-178` | Konu 277–279 | Karar Yorgunluğu ve Progresif Açıklama Triyaj UX (`notlar/84-...md`). |
+| **Alan 85** | `✅` | `K-179` – `K-181` | Konu 280–282 | Hiyerarşik Taksonomi Evrimi ve Kullanıcı-Tanımlı Ontoloji (`makaleler/85-...md`). |
+| **Alan 86** | `✅` | `K-182` – `K-184` | Konu 283–285 | Yapısal Günlükleme ve Gizlilik-Temiz Yerel Telemetri (`dokumanlar/86-...md`). |
+| **Alan 87** | `✅` | `K-185` – `K-187` | Konu 286–288 | Eşzamanlılık Kilitleri ve Kesinti-Dayanıklı Checkpoint Mimarisi (`dokumanlar/87-...md`). |
 
 ---
 
-## Alan 76–84 Detaylı İşlem Kaydı
+## Alan 76–87 Detaylı İşlem Kaydı
 
 | Alan | Başlık | Belge | K-ID | Konular | Durum | Öneriler |
 | :---: | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -38,11 +41,14 @@ Bu belge, **Google Photos AI Organizer** projesinin araştırma bilgi veritaban�
 | **82** | Tekrarlayan Yaşam Olayları ve Mevsimsellik Örüntü Madenciliği | [82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md) | `K-170`–`K-172` | 271–273 | `✅` | `GO-031`–`GO-035` |
 | **83** | Küçük VLM Damıtma ve Hibrit Bulut–Yerel Yönlendirme | [83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md) | `K-173`–`K-175` | 274–276 | `✅` | `GO-036`–`GO-040` |
 | **84** | Karar Yorgunluğu ve Progresif Açıklama Triyaj UX | [84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) | `K-176`–`K-178` | 277–279 | `✅` | `GO-041`–`GO-045` |
+| **85** | Hiyerarşik Taksonomi Evrimi ve Kullanıcı-Tanımlı Ontoloji | [85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md](makaleler/85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md) | `K-179`–`K-181` | 280–282 | `✅` | `GO-046`–`GO-050` |
+| **86** | Yapısal Günlükleme ve Gizlilik-Temiz Yerel Telemetri | [86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md](dokumanlar/86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md) | `K-182`–`K-184` | 283–285 | `✅` | `GO-051`–`GO-055` |
+| **87** | Eşzamanlılık Kilitleri ve Kesinti-Dayanıklı Checkpoint Mimarisi | [87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md](dokumanlar/87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md) | `K-185`–`K-187` | 286–288 | `✅` | `GO-056`–`GO-060` |
 
 ---
 
 ## Sonraki Çalıştırma İçin Önerilen KAPSAM
 
-- **Alan 85:** *Kişisel Fotoğraf Arşivlerinde Hiyerarşik Taksonomi Evrimi ve Kullanıcı-Tanımlı Ontoloji Uyarlaması*
-- **Alan 86:** *Gözlemlenebilirlik, Yapısal Günlükleme (Structured Logging) ve Gizlilik-Temiz Yerel Telemetri*
-- **Alan 87:** *Çoklu İşlem / Eşzamanlılık Kilitleri, Windows/POSIX Dosya Sistemi Farkları ve Kesinti-Dayanıklı Checkpoint Mimarisi*
+- **Alan 88:** *Öneri Uygulama Yol Haritası — P0/P1 Mühendislik Sentezi, Bağımlılık Grafı ve Faz Bazlı Uygulama Stratejisi*
+- **Alan 89:** *Google Fotoğraflar Alternatif/Tamamlayıcı Ekosistem Göçü — Immich, PhotoPrism, Apple Photos ve Standart Dışa Aktarım Kıyaslaması*
+- **Alan 90:** *Kişisel Fotoğraf Arşivlerinde Çok-Dilli Doğal Dil Sorgu Ayrıştırma (Neuro-Symbolic Query Parsing) ve Yerel Arama UX*

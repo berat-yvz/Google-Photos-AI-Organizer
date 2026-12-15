@@ -1,12 +1,12 @@
 # Kaynakça Kataloğu (Merkezi İndeks)
 
-Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **84 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **1.000+ akademik/teknik kaynağı** tek bir indeks altında toplar.
+Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **87 ana araştırma dosyasını**, kod tabanında halihazırda uygulanan temel referansları ve derinlemesine literatür taramasıyla çıkarılan **1.000+ akademik/teknik kaynağı** tek bir indeks altında toplar.
 
 **Durum Kodları:** `uygulandı` · `inceleniyor` · `planlandı` · `reddedildi` · `arşiv`
 
 ---
 
-## 1. Kapsamlı Araştırma Dosyaları (84 Ana Alan / 279 Alt Konu)
+## 1. Kapsamlı Araştırma Dosyaları (87 Ana Alan / 288 Alt Konu)
 
 | Alan | Araştırma Dosyası | Kapsanan Alt Konular | Öne Çıkan Öncelikli Bulgular | İlgili `src/` Modülleri |
 | :---: | :--- | :---: | :--- | :--- |
@@ -94,6 +94,9 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **8
 | **82** | [82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md](makaleler/82-tekrarlayan-yasam-olaylari-ve-mevsimsellik-oruntu-madenciligi.md) | 3 | *Stopwatch HMM*, dairesel *Von Mises* ($\bar{R}$) yıllık döngü tespiti ve *PELT* $O(N)$ yaşam evresi sınırları (tarih yasağı korunarak) | `event_segmenter.py`, `cluster_planner.py`, `clustering.py`, `safety.py` |
 | **83** | [83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md](notlar/83-kucuk-vlm-damitma-ve-hibrit-bulut-yerel-yonlendirme.md) | 3 | *SmolVLM* (`<1 GB`), *MobileCLIP-S2* (2,3× hızlı), *Hybrid LLM* (%40 API tasarrufu) ve `scikit-learn` kişisel CPU öğrenci damıtması | `vision_analyzer.py`, `embeddings.py`, `cluster_planner.py`, `config.yaml` |
 | **84** | [84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) | 3 | NN/g *Progressive/Staged Disclosure* (3 adımlı Hızlı Triyaj), Top-3 albüm seçici, *CHI 2019* öğrenme bildirimi ve `localStorage` auto-draft | `templates/preview.html`, `templates/preview.js`, `templates/preview.css`, `preview_report.py` |
+| **85** | [85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md](makaleler/85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md) | 3 | *TaxoExpan*/*TnT-LLM* alt-taksonomi keşfi, W3C *SKOS* (`taxonomy.yaml`) kullanıcı ontolojisi ve *IPTC 2025.1* `CV-Term` taşınabilirlik | `models.py`, `vision_analyzer.py`, `cluster_planner.py`, `config.py` |
+| **86** | [86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md](dokumanlar/86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md) | 3 | *OWASP Logging* & *OpenTelemetry* JSONL günlükleme, merkezi `PrivacyRedactionFilter` (PII/token/e-posta) ve `RotatingFileHandler` + `gzip` | `executor.py`, `job_runner.py`, `maintenance.py`, `database.py` |
+| **87** | [87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md](dokumanlar/87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md) | 3 | Çapraz-platform çekirdek `.pipeline.lock`, `BEGIN IMMEDIATE`, `os.fsync`+retry `atomic_write_text` ve Faz 4 zarif durdurma (drain) | `executor.py`, `job_runner.py`, `preview_report.py`, `database.py` |
 
 ---
 
@@ -115,7 +118,7 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **8
 
 ---
 
-## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-178`)
+## 3. Araştırılan ve İncelenen Yüksek Öncelikli Kaynaklar (`K-012` – `K-187`)
 
 *(Her bir kaynağın detaylı analizi ve tüm alt referansları ilgili alan dosyasında yer alır.)*
 
@@ -288,3 +291,12 @@ Bu katalog, **Google Photos AI Organizer** projesinin bilgi veritabanındaki **8
 | **K-176** | Nielsen Norman Group — *Minimize Cognitive Load* & *Simplicity vs. Choice* | 84 | `inceleniyor` | Top-3 albüm taşıma seçicisi ve 2-seviyeli kart dışsal bilişsel yük temizliği | [Alan 84](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) · [NN/g Cognitive Load](https://www.nngroup.com/articles/minimize-cognitive-load/) |
 | **K-177** | Nielsen Norman Group — *Progressive Disclosure & Staged Disclosure* | 84 | `inceleniyor` | 3 adımlı "Hızlı Triyaj" (Staged Focus) akışıyla inceleme süresini %70+ kısaltma | [Alan 84](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) · [NN/g Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/) |
 | **K-178** | Amershi et al. (ACM CHI 2019) — *Guidelines for Human-AI Interaction* | 84 | `inceleniyor` | `user_feedback` öğrenme geri bildirim bandı, hızlı klavye triyajı ve `localStorage` auto-draft | [Alan 84](notlar/84-karar-yorgunlugu-ve-progresif-aciklama-triyaj-ux.md) · [Microsoft CHI 2019](https://www.microsoft.com/en-us/research/publication/guidelines-for-human-ai-interaction/) |
+| **K-179** | Shen et al. (WWW 2020) — *TaxoExpan* & Wan et al. (KDD 2024) — *TnT-LLM* | 85 | `inceleniyor` | `other`/`hobby_tech` özetlerinden iki aşamalı kişisel alt-taksonomi keşfi | [Alan 85](makaleler/85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md) · [arXiv:2403.12173](https://arxiv.org/abs/2403.12173) |
+| **K-180** | W3C — *SKOS Simple Knowledge Organization System Reference* | 85 | `inceleniyor` | `prefLabel`/`altLabel`/`broader` uyumlu isteğe bağlı `taxonomy.yaml` ontolojisi | [Alan 85](makaleler/85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md) · [W3C SKOS](https://www.w3.org/TR/skos-reference/) |
+| **K-181** | IPTC — *Photo Metadata Standard (2025.1 TechReference & CV-Term)* | 85 | `inceleniyor` | 13 `PrimaryDomain` → IPTC `CV-Term`/XMP eşleme ve SKOS S14 bütünlük testi | [Alan 85](makaleler/85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md) · [IPTC Standard](https://iptc.org/standards/photo-metadata/iptc-standard/) |
+| **K-182** | OWASP — *Logging Cheat Sheet* & OpenTelemetry — *Logs Data Model* | 86 | `inceleniyor` | CRLF enjeksiyonunu (CWE-93/117) kesen standart JSONL yapısal günlükleyici | [Alan 86](dokumanlar/86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md) · [OWASP Logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html) |
+| **K-183** | Python 3 — *Logging Cookbook (`Filter` & `contextvars`)* | 86 | `inceleniyor` | Merkezi `PrivacyRedactionFilter` (PII/token/e-posta maskeleme) ve `run_id` korelasyonu | [Alan 86](dokumanlar/86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md) · [Python Logging](https://docs.python.org/3/howto/logging-cookbook.html) |
+| **K-184** | Python 3 — *`RotatingFileHandler` + `gzip`* & Yerel Telemetri | 86 | `inceleniyor` | 5 MiB × 5 `.gz` günlük döndürme, 30 gün `cleanup` ve sıfır-ağ `status --verbose` | [Alan 86](dokumanlar/86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md) · [Python Logging](https://docs.python.org/3/howto/logging-cookbook.html) |
+| **K-185** | SQLite — *Transaction (`BEGIN IMMEDIATE`)* & *Atomic Commit (§3.2, §9.1)* | 87 | `inceleniyor` | Çapraz-platform çekirdek `.pipeline.lock` ve `SQLITE_BUSY` deadlock önleyici yazma bağlamı | [Alan 87](dokumanlar/87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md) · [sqlite.org/lang_transaction](https://www.sqlite.org/lang_transaction.html) |
+| **K-186** | Python 3 — *`os.replace` & `os.fsync` (Windows `_commit` / POSIX)* | 87 | `inceleniyor` | `flush` + `os.fsync` + Windows `PermissionError` retry'lı `atomic_write_text` | [Alan 87](dokumanlar/87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md) · [Python os.replace](https://docs.python.org/3/library/os.html#os.replace) |
+| **K-187** | SQLite — *Atomic Commit (§9.5 Hot Journals)* & Zarif Durdurma | 87 | `inceleniyor` | Faz 4 `SIGINT` parti drain checkpoint'i ve `doctor` hot-WAL/lock denetimi | [Alan 87](dokumanlar/87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md) · [sqlite.org/atomiccommit](https://www.sqlite.org/atomiccommit.html) |

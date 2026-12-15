@@ -786,3 +786,30 @@ Her konu başlığı için ilgili kod modülleri (`src/`) ve somut araştırma s
 277. **İçsel vs. Dışsal Bilişsel Yük ve Seçim Aşırı Yükü:** Top-3 semantik önerili albüm taşıma seçicisi ve 2-seviyeli kart dışsal yük temizliği.
 278. **Progresif ve Aşamalı Açıklama (*Progressive vs. Staged Disclosure*):** 3 adımlı "Hızlı Triyaj" (Staged Focus) akışıyla dikkati yeni başlıklara ve düşük güvenli %10–20 kareye odaklama.
 279. **İnsan–Yapay Zekâ Etkileşim İlkeleri (*ACM CHI 2019*):** `user_feedback` öğrenme geri bildirim bandı, tek tuşlu Lightbox triyajı (`A`/`X`/`M`/`→`) ve `localStorage` otomatik taslak kurtarma.
+
+---
+
+## 85. Hiyerarşik Taksonomi Evrimi ve Kullanıcı-Tanımlı Ontoloji
+*İlgili modüller:* `src/models.py`, `src/vision_analyzer.py`, `src/cluster_planner.py`, `src/config.py`, `config.yaml` · *Rapor:* [85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md](makaleler/85-hiyerarsik-taksonomi-evrimi-ve-kullanici-tanimli-ontoloji.md)
+
+280. **Öz-Denetimli Taksonomi Genişletme ve LLM Tabanlı Taksonomi Üretimi:** *TaxoExpan* ve *TnT-LLM* ile `other`/`hobby_tech` özetlerinden iki aşamalı kişisel alt-taksonomi keşfi.
+281. **W3C SKOS Veri Modeli ile Kullanıcı-Tanımlı Kişisel Ontoloji:** `prefLabel`/`altLabel`/`broader` uyumlu isteğe bağlı `taxonomy.yaml` ve eş anlamlı genişletmeli eşleştirme.
+282. **IPTC Photo Metadata 2025.1 Kontrollü Sözlük Taşınabilirliği:** 13 `PrimaryDomain` → IPTC `CV-Term`/XMP eşleme ve çevrimdışı SKOS S14 bütünlük doğrulaması.
+
+---
+
+## 86. Yapısal Günlükleme ve Gizlilik-Temiz Yerel Telemetri
+*İlgili modüller:* `src/executor.py`, `src/job_runner.py`, `src/maintenance.py`, `src/database.py`, `src/vision_analyzer.py` · *Rapor:* [86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md](dokumanlar/86-yapisal-gunlukleme-ve-gizlilik-temiz-yerel-telemetri.md)
+
+283. **JSONL Yapısal Günlükleme ve Log Injection (CWE-93/117) Koruması:** *OWASP Logging* ve *OpenTelemetry Logs Data Model* uyumlu standart kütüphane JSONL günlükleyici.
+284. **Merkezi PII / Sır Redaksiyon Filtresi ve Gizlilik Kalkanı:** `PrivacyRedactionFilter` (`logging.Filter`) ile API anahtarı, token, e-posta ve yerel kullanıcı yollarının maskelenmesi + `contextvars` `run_id` korelasyonu.
+285. **Sınırlı Disk Kullanımı, Döndürme (Rotation) ve Yerel Telemetri:** `RotatingFileHandler` + `gzip` arşivleme, 30 günlük `cleanup` saklama ve sıfır-dış-ağ `status --verbose` performans özeti.
+
+---
+
+## 87. Eşzamanlılık Kilitleri ve Kesinti-Dayanıklı Checkpoint Mimarisi
+*İlgili modüller:* `src/executor.py`, `src/job_runner.py`, `src/preview_report.py`, `src/database.py`, `src/cluster_planner.py` · *Rapor:* [87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md](dokumanlar/87-eszamanlilik-kilitleri-ve-kesinti-dayanikli-checkpoint-mimarisi.md)
+
+286. **Süreçler Arası (Cross-Process) İş Kilidi ve `BEGIN IMMEDIATE`:** Çapraz-platform çekirdek kilidi (`data/.pipeline.lock`) ve `SQLITE_BUSY` deadlock önleyen `BEGIN IMMEDIATE` yazma bağlamı.
+287. **Windows / POSIX Atomik Dosya Yazımı ve `fsync` Dayanıklılığı:** `flush` + `os.fsync` + Windows `PermissionError` yeniden denemeli `atomic_write_text` yardımcısı.
+288. **Kesinti-Dayanıklı (Crash-Consistent) Faz 4 Checkpoint Mimarisi:** `SIGINT`/`SIGTERM` zarif durdurma (mevcut parti drain + checkpoint) ve `doctor` hot-WAL/kilit/checkpoint denetimi.

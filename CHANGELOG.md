@@ -1,0 +1,45 @@
+# CHANGELOG.md — Değişiklik Günlüğü
+
+## TL;DR (AI Hızlı Özet)
+Bu dosya [Keep a Changelog](https://keepachangelog.com/) ve Semantic Versioning düzeninde projenin doğrulanmış Git geçmişini ve güncel çalışma ağacı eklentilerini izler.
+`1.0.0` sürümü tam 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tablolu SQLite WAL + FTS5 şeması, 25 CLI komutu, 3 salt-okunur MCP aracı ve 241 çevrimdışı testi kapsar.
+
+**Bağımlı/İlgili Dosyalar:** [STATUS.md](STATUS.md) · [README.md](README.md) · [docs/02-architecture/adr-log.md](docs/02-architecture/adr-log.md)
+
+---
+
+## [Unreleased] — Çalışma Ağacı (WP-4.x & Kurumsal Dokümantasyon)
+
+### Added
+- Kapak galerisi, çevrimdışı gömülü önizleme, akıllı albüm filtresi ve [masaüstü başlatıcı](desktop.py).
+- Yerel ve Takeout içe aktarımı, video kareleri, VLM seçimi, hassas metadata karantinası ve yerel kayıtlar için yazma engeli.
+- En yakın açık gruba atama, sınırlı bellekle komşu arama ve 100 bin sentetik vektör regresyon testi.
+- **AI-Native Şirket İşletim Sistemi & Kurumsal Dokümantasyon:** `AGENTS.md`, `STATUS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `.github/` PR/Issue şablonları, `docs/00-agents/` (8 departman ajanı SOP), `docs/01-product/`, `docs/02-architecture/`, `docs/03-legal-and-compliance/`, `docs/04-ai-context/` ve `kaynakca/` RAG/YAML şablonları.
+- **Veri Taşınabilirliği & Taksonomi (`WP-4.1`):** `src/exporters.py` (ISO 16684-1 XMP, RFC 7946 GeoJSON, RFC 8493 BagIt, SQLite `VACUUM INTO`), `src/taxonomy.py` (SKOS/IPTC eşleme), `export` ve `verify-archive` CLI komutları.
+- **Salt-Okunur MCP Sunucusu (`WP-4.2`):** `src/mcp_server.py` (`search_photos`, `list_albums`, `get_library_stats`) ve `mcp` CLI komutu.
+- **Yeniden Dengeleme, Değerlendirme & Dayanıklılık:** `src/album_rebalancer.py`, `src/offline_eval.py` (+ `tests/fixtures/baseline_metrics.json`), `src/atomic_io.py`, `src/logging_utils.py`, `src/privacy_shield.py`, `src/cli_ui.py`, `src/exit_codes.py`.
+- **SQLite WAL Şema v4:** `llm_decision_cache`, `pending_micro_clusters`, `library_health_snapshots`, `vision_fts` (FTS5 harici içerikli indeks + 3 senkron tetikleyici + Türkçe katlama).
+- **Yeni Çekirdek Modüller (CLI entegrasyonu tamamlandı — `WP-4.3` / `WP-4.4`):** `src/local_vlm.py`, `src/sensitive_shield.py`, `src/smart_albums.py`, `src/video_keyframes.py`, `src/backends/` (`base.py`, `local_fs.py`, `takeout_importer.py`).
+- **Kaynakça Genişlemesi:** Alan 85–87 (`kaynakca/makaleler/85-...`, `kaynakca/dokumanlar/86-...`, `87-...`).
+
+### Changed
+- Seyrek graf üzerinde gruplar arası ortalama kosinüs eşiği, zayıf bağlantılar üzerinden zincirleme birleşmeyi sınırlar.
+- Çevrimdışı rapor, görselleri tek tek geçici dosyaya yazıp tamamlandığında atomik olarak yayımlar. Önbellekte karesi olmayan videolar kapakta ve büyük görünümde belirtilir.
+- `README.md`, `README.en.md` ve `tests/test_i18n_and_public_packaging.py` canlı kod metrikleriyle (25 CLI komutu, 14 SQLite tablosu, 241 test / 48 dosya, MRL `768`) senkronize edildi.
+- `pyproject.toml` bağımlılık sürümleri `requirements.txt` ile eşitlendi; eksik `pytest-asyncio>=0.24.0` dev grubuna eklendi.
+- `src/cluster_planner.py` (`I001`) ve `src/clustering.py` (`SIM118` güvenli `dict(v).get(...)`) Ruff bulguları giderildi.
+
+### Removed
+- Yanlışlıkla oluşmuş `.github/modernize/` VS Code eklenti artıkları (~18 KB, yerel yol sızıntısı içeren `telemetrySender.path` dahil).
+- Dolu klasörlerdeki 4 boş `.gitkeep` dosyası (`kaynakca/*/.gitkeep`).
+- `pyproject.toml` içindeki 0 kullanımlı `parquet = ["duckdb>=1.1.0"]` opsiyonel bağımlılığı.
+
+---
+
+## [1.0.0] — 2026-12-13 (Doğrulanmış Git Geçmişi)
+
+### Added
+- **4 Aşamalı Yıkıcı-Olmayan Pipeline:** Patchright `batchexecute` RPC istemcisi, `EzkLib` sunucu gürültü indeksi, dHash burst, çevrimdışı GeoNames + `cKDTree`, `sync-people`, 3×3 contact-sheet VLM analizi, ABTT + CSLS + PhotoTOC + Agglomerative/HDBSCAN/FINCH + Cohesion Guard + oturum düzeltmesi.
+- **Fotoğraf-Öncelikli Yerel Web Kontrol Paneli (`ui`):** SVG ikonlu arayüz, sabit (sticky) albüm başlıkları, önerilen sonraki adım göstergesi, canlı UTF-8 log akışlı İşlemler sekmesi, `Shift+Tık` toplu taşıma ve `user_feedback` hafızası (`458fb2e`..`af89eb5`).
+- **Kaynakça Bilgi Havuzu (`kaynakca/`):** Alan 01–84 araştırmaları (`K-001`–`K-178`), `KATALOG.md`, `ARASTIRMA_KONULARI.md`, `ARASTIRMA_DURUMU.md`, `GELISTIRME_ONERILERI.md`, `KAYNAK_ENVANTERI.md` (`cbe2a48`..`206fb24`).
+- **Çevrimdışı CI:** `.github/workflows/ci.yml` üzerinde Python `3.11` & `3.13` (`ubuntu-latest` + `windows-latest`) Ruff + Pytest doğrulaması.

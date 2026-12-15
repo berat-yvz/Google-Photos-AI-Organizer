@@ -1,14 +1,22 @@
 # Geliştirme Önerileri ve Doküman–Kod Tutarsızlıkları
 
-Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-045`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
+## TL;DR (AI Hızlı Özet)
+Bu belge `kaynakca/` araştırma havuzundan üretilen **60 kaynaklı geliştirme önerisini (`GO-001`–`GO-060`)** ve doküman–kod mutabakat notlarını tutar.
+**2026-12-15 Canlı Kod Senkron Notu:** Aşağıdaki tablodaki pek çok `P0`/`P1` öneri (ör. `GO-001/004/005` sadık başlık & toponim kalkanı, `GO-006/008/009` mikro-küme tamponu, `GO-011..014` Web UI güvenlik sertleştirmesi, `GO-016..020` SQLite v4 + FTS5, `GO-021..025` prompt-injection savunması, `GO-026..029` altın-set eval, `GO-047..050` SKOS/IPTC + `exporters.py`, `GO-051..060` JSONL PII redaksiyonu + `atomic_io.py` + lock/drain) çalışma ağacında uygulanıp test edilmiştir; tek tek satır bazlı statü güncellemesi [STATUS.md](../STATUS.md) ve `07_KNOWLEDGE_CURATOR` takibindedir.
 
-**Proje Kuralları Uyumu:** Tüm öneriler yıkıcı-olmayan garanti (`src/safety.py`), deterministik tarih/dönem yasağı (`validate_thematic_album_title`), gizlilik varsayılanı (`send_person_names_to_llm: false`), loopback-only Web UI (`127.0.0.1`) ve sıfır canlı API'li `pytest` ilkelerine harfiyen uygundur.
-
-**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 45 (`P0`: 12 · `P1`: 18 · `P2`: 15)
+**Bağımlı/İlgili Dosyalar:** [kaynakca/README.md](README.md) · [kaynakca/KATALOG.md](KATALOG.md) · [STATUS.md](../STATUS.md) · [docs/02-architecture/performance-and-status.md](../docs/02-architecture/performance-and-status.md)
 
 ---
 
-## 1. Öneri Kayıtları (`GO-001` – `GO-045`)
+Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kaynaklı geliştirme önerilerini (`GO-001`–`GO-060`)** ve kod tabanıyla dokümantasyon arasındaki doğrulanmış tutarsızlıkları tek merkezde toplar.
+
+**Proje Kuralları Uyumu:** Tüm öneriler yıkıcı-olmayan garanti (`src/safety.py`), deterministik tarih/dönem yasağı (`validate_thematic_album_title`), gizlilik varsayılanı (`send_person_names_to_llm: false`), loopback-only Web UI (`127.0.0.1`) ve sıfır canlı API'li `pytest` ilkelerine harfiyen uygundur.
+
+**Son Güncelleme:** 2026-12-13 · **Toplam Kayıtlı Öneri:** 60 (`P0`: 14 · `P1`: 25 · `P2`: 21)
+
+---
+
+## 1. Öneri Kayıtları (`GO-001` – `GO-060`)
 
 | ID | Öneri Adı | Öncelik | İlgili K-ID | Etkilenen Dosya / Modül | Durum |
 | :---: | :--- | :---: | :---: | :--- | :---: |
@@ -57,6 +65,21 @@ Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kay
 | **GO-043** | 3 Adımlı "Hızlı Triyaj" (Staged Focus) Modu (Önce Başlıklar & Düşük Güven) | **P0** | `K-177` | `src/templates/preview.html`, `src/templates/preview.js` | Önerildi |
 | **GO-044** | `user_feedback` Öğrenme Geri Bildirim Bandı ve Hızlı Klavye Triyajı (`A`/`X`/`M`) | **P1** | `K-178` | `src/templates/preview.js` | Önerildi |
 | **GO-045** | `plan_run_id` Anahtarlı `localStorage` Otomatik Taslak Kurtarma (Auto-Draft) | **P2** | `K-178` | `src/templates/preview.js` | Önerildi |
+| **GO-046** | `other` / `hobby_tech` Yığılması İçin TnT-LLM İki Aşamalı Alt-Taksonomi Keşfi | **P1** | `K-179` | `src/vision_analyzer.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-047** | SKOS-Uyumlu İsteğe Bağlı `taxonomy.yaml` Kullanıcı Ontolojisi | **P1** | `K-180` | `src/config.py`, `src/models.py` | Önerildi |
+| **GO-048** | `altLabel` ve `broader` Destekli Semantik Eşleştirme & Denetim | **P2** | `K-180` | `src/album_auditor.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-049** | 13 `PrimaryDomain` → IPTC `CV-Term` / XMP Hiyerarşik Eşleme Tablosu | **P2** | `K-181` | `src/database.py`, `src/maintenance.py` | Önerildi |
+| **GO-050** | Çevrimdışı SKOS Bütünlük Doğrulayıcısı (Döngü / S14 / Tarih Yasağı) | **P2** | `K-181` | `src/maintenance.py`, `tests/` | Önerildi |
+| **GO-051** | Standart Kütüphane Tabanlı Merkezi JSONL Günlükleyici (`src/logging_utils.py`) | **P1** | `K-182` | `src/executor.py`, `main.py` | Önerildi |
+| **GO-052** | Merkezi `PrivacyRedactionFilter` (`logging.Filter` — PII/Token/E-posta Maskeleme) | **P0** | `K-183` | `src/executor.py`, `src/vision_analyzer.py`, `src/gphotos_rpc.py` | Önerildi |
+| **GO-053** | `contextvars` Tabanlı `run_id` / `phase` Korelasyon Kimliği | **P2** | `K-183` | `main.py`, `src/job_runner.py` | Önerildi |
+| **GO-054** | `RotatingFileHandler` + `gzip` Arşivleme ve 30 Günlük `cleanup` Saklama | **P1** | `K-184` | `src/executor.py`, `src/maintenance.py` | Önerildi |
+| **GO-055** | Sıfır-Dış-Ağ Yerel Performans Telemetrisi Özeti (`status --verbose`) | **P2** | `K-184` | `main.py`, `src/database.py` | Önerildi |
+| **GO-056** | Çapraz-Platform Süreçler Arası Yazma Kilidi (`data/.pipeline.lock`) | **P0** | `K-185` | `main.py`, `src/job_runner.py`, `src/executor.py` | Önerildi |
+| **GO-057** | Yazma İşlemlerinde `BEGIN IMMEDIATE` Bağlam Yöneticisi | **P1** | `K-185` | `src/database.py` | Önerildi |
+| **GO-058** | `atomic_write_text`: `flush` + `os.fsync` + Windows `PermissionError` Retry | **P1** | `K-186` | `src/preview_report.py`, `src/album_auditor.py`, `src/cluster_planner.py` | Önerildi |
+| **GO-059** | Faz 4 Zarif Durdurma (Graceful Shutdown Drain) ve Parti Checkpoint'i | **P1** | `K-187` | `src/executor.py` | Önerildi |
+| **GO-060** | `doctor` İçinde Hot-WAL / Yarım Kalmış Checkpoint ve Lock Denetimi | **P2** | `K-187` | `src/maintenance.py` | Önerildi |
 
 ---
 
@@ -467,6 +490,141 @@ Bu belge, araştırma bilgi veritabanından (`kaynakca/`) üretilen **somut, kay
 - **Etkilenen Dosya/Modül:** `src/templates/preview.js`.
 - **Riskler:** Eski `plan_run_id` taslaklarının çakışması — `plan_run_id` eşleşmesiyle izole edilir.
 
+#### `GO-046` — TnT-LLM İki Aşamalı Alt-Taksonomi Keşfi (`P1`)
+- **Çözdüğü Problem:** Kullanıcının kişisel hobilerinin 13 sabit `PrimaryDomain` içinde `other`/`hobby_tech` altında yığılması.
+- **Kullanıcıya Faydası:** Kütüphaneye özgü 3–8 alt-kategori önerisi (ör. `3d_printing`, `cycling`).
+- **Bilimsel/Teknik Dayanak:** TaxoExpan (2020) ve TnT-LLM (Microsoft Research, 2024) (`K-179`).
+- **Gerekli Veri:** `vision_analyses` (`visual_summary`, `tags_json`).
+- **Algoritma / Teknoloji:** `gemma-4-31b-it` tek çağrılık alt-taksonomi önerisi + kullanıcı onayı.
+- **Etkilenen Dosya/Modül:** `src/vision_analyzer.py`, `src/cluster_planner.py`.
+- **Riskler:** Aşırı parçalanma — üst sınır (maks. 8 alt-kavram) ile dengelenir.
+
+#### `GO-047` — SKOS-Uyumlu İsteğe Bağlı `taxonomy.yaml` (`P1`)
+- **Çözdüğü Problem:** Kullanıcıların kendi kavram hiyerarşisini ve eş anlamlılarını tanımlayamaması.
+- **Kullanıcıya Faydası:** Çekirdek 13 sınıf bozulmadan 2. seviye kişisel ontoloji.
+- **Bilimsel/Teknik Dayanak:** W3C SKOS Reference (`prefLabel`, `altLabel`, `broader`, S14) (`K-180`).
+- **Gerekli Veri:** Opsiyonel yerel `taxonomy.yaml`.
+- **Algoritma / Teknoloji:** Pydantic doğrulamalı SKOS kavram şeması.
+- **Etkilenen Dosya/Modül:** `src/config.py`, `src/models.py`.
+- **Riskler:** Hatalı kullanıcı YAML'ı — `GO-050` doğrulayıcısıyla engellenir.
+
+#### `GO-048` — `altLabel` ve `broader` Destekli Eşleştirme (`P2`)
+- **Çözdüğü Problem:** Eş anlamlı/alt kavramlı mevcut albümlerin düz başlık eşleşmesinde kaçması.
+- **Kullanıcıya Faydası:** Daha isabetli mevcut albüm eşleştirmesi ve `audit-albums` tekilleştirme.
+- **Bilimsel/Teknik Dayanak:** W3C SKOS §5 & §8 (`K-180`).
+- **Gerekli Veri:** `taxonomy.yaml` + `albums.title`.
+- **Algoritma / Teknoloji:** Eş anlamlı genişletmeli eşleştirme.
+- **Etkilenen Dosya/Modül:** `src/album_auditor.py`, `src/cluster_planner.py`.
+- **Riskler:** Düşük.
+
+#### `GO-049` — IPTC `CV-Term` / XMP Hiyerarşik Eşleme (`P2`)
+- **Çözdüğü Problem:** Proje-içi etiketlerin dış fotoğraf yöneticilerine standart taşınamaması.
+- **Kullanıcıya Faydası:** Lightroom/Immich/DigiKam uyumlu kayıpsız dışa aktarım.
+- **Bilimsel/Teknik Dayanak:** IPTC Photo Metadata 2025.1 & ISO 16684 XMP (`K-181`).
+- **Gerekli Veri:** `PrimaryDomain` + `taxonomy.yaml`.
+- **Algoritma / Teknoloji:** Deterministik `CV-Term` / `lr:hierarchicalSubject` eşleme tablosu.
+- **Etkilenen Dosya/Modül:** `src/database.py`, `src/maintenance.py`.
+- **Riskler:** Yok.
+
+#### `GO-050` — Çevrimdışı SKOS Bütünlük Doğrulayıcısı (`P2`)
+- **Çözdüğü Problem:** Kullanıcı ontolojisinde döngüsel üst-kavram veya tarihli başlık riski.
+- **Kullanıcıya Faydası:** Anında `doctor` ve `pytest` doğrulaması.
+- **Bilimsel/Teknik Dayanak:** W3C SKOS S13–S14 bütünlük koşulları (`K-181`).
+- **Gerekli Veri:** `taxonomy.yaml`.
+- **Algoritma / Teknoloji:** Graf döngü kontrolü + `validate_thematic_album_title`.
+- **Etkilenen Dosya/Modül:** `src/maintenance.py`, `tests/`.
+- **Riskler:** Yok.
+
+#### `GO-051` — Merkezi JSONL Yapısal Günlükleyici (`P1`)
+- **Çözdüğü Problem:** Düz metin `execute_*.log` dosyalarının CRLF enjeksiyonuna açık olması ve diğer fazlarda kalıcı yapısal günlük bulunmaması.
+- **Kullanıcıya Faydası:** Makine-okunabilir, güvenli ve tek tip sorun giderme günlüğü.
+- **Bilimsel/Teknik Dayanak:** OWASP Logging Cheat Sheet (CWE-93/117) & OpenTelemetry Logs Data Model (`K-182`).
+- **Gerekli Veri:** Tüm fazların olay kayıtları.
+- **Algoritma / Teknoloji:** Python `logging` + JSONL formatter (sıfır dış bağımlılık).
+- **Etkilenen Dosya/Modül:** `src/executor.py`, `main.py`.
+- **Riskler:** Yok.
+
+#### `GO-052` — Merkezi `PrivacyRedactionFilter` (`P0`)
+- **Çözdüğü Problem:** `src/executor.py` satır 256'daki `gdata.account` (e-posta) veya API istisnalarındaki token/anahtarların ham olarak `data/logs/` dosyasına yazılması.
+- **Kullanıcıya Faydası:** Günlük paylaşımında sıfır PII, e-posta, token veya yerel kullanıcı yolu sızıntısı.
+- **Bilimsel/Teknik Dayanak:** OWASP Logging Cheat Sheet & Python Logging Cookbook `Filter` (`K-183`).
+- **Gerekli Veri:** Tüm `LogRecord` mesaj ve argümanları.
+- **Algoritma / Teknoloji:** Deterministik regex redaksiyon filtresi + `pytest` canary testleri.
+- **Etkilenen Dosya/Modül:** `src/executor.py`, `src/vision_analyzer.py`, `src/gphotos_rpc.py`.
+- **Riskler:** Yok.
+
+#### `GO-053` — `contextvars` Tabanlı `run_id` / `phase` Korelasyonu (`P2`)
+- **Çözdüğü Problem:** Çok aşamalı çalıştırmalarda hata zincirinin tek kimlikle izlenememesi.
+- **Kullanıcıya Faydası:** Tek `run_id` ile uçtan uca teşhis.
+- **Bilimsel/Teknik Dayanak:** Python Logging Cookbook `contextvars` (`K-183`).
+- **Gerekli Veri:** `plan_run_id` / `job_id`.
+- **Algoritma / Teknoloji:** `contextvars.ContextVar` + `logging.Filter`.
+- **Etkilenen Dosya/Modül:** `main.py`, `src/job_runner.py`.
+- **Riskler:** Yok.
+
+#### `GO-054` — `RotatingFileHandler` + `gzip` ve 30 Günlük Saklama (`P1`)
+- **Çözdüğü Problem:** `data/logs/` klasörünün sınırsız büyümesi ve çoklu handler çakışması.
+- **Kullanıcıya Faydası:** Sınırlı disk kullanımı ve Windows'ta kilit hatasız döndürme.
+- **Bilimsel/Teknik Dayanak:** Python Logging Cookbook `RotatingFileHandler` + `gzip` (`K-184`).
+- **Gerekli Veri:** `data/logs/*.jsonl`.
+- **Algoritma / Teknoloji:** `maxBytes=5 MiB`, `backupCount=5`, `.gz` sıkıştırma, `cleanup` 30 gün kuralı.
+- **Etkilenen Dosya/Modül:** `src/executor.py`, `src/maintenance.py`.
+- **Riskler:** Yok.
+
+#### `GO-055` — Yerel Performans Telemetrisi Özeti (`status --verbose`) (`P2`)
+- **Çözdüğü Problem:** Faz hızları ve sıfır-token eleme tasarrufunun tek özette görülememesi.
+- **Kullanıcıya Faydası:** Tamamen yerel (sıfır dış ağ) verimlilik raporu.
+- **Bilimsel/Teknik Dayanak:** Yerel gözlemlenebilirlik (`K-184`).
+- **Gerekli Veri:** `api_usage_log` ve yerel JSONL süre kayıtları.
+- **Algoritma / Teknoloji:** Rich özet tablosu.
+- **Etkilenen Dosya/Modül:** `main.py`, `src/database.py`.
+- **Riskler:** Yok.
+
+#### `GO-056` — Çapraz-Platform Süreçler Arası Yazma Kilidi (`P0`)
+- **Çözdüğü Problem:** Web UI ve ayrı bir terminalden aynı anda yazıcı fazların (`scan`/`analyze`/`plan`/`execute`) çalışıp SQLite/JSON yarışına girmesi.
+- **Kullanıcıya Faydası:** İki süreç asla birbirinin verisini bozamaz; çökmede çekirdek kilidi otomatik açılır.
+- **Bilimsel/Teknik Dayanak:** SQLite Atomic Commit §3.2 & §9.1 (`K-185`).
+- **Gerekli Veri:** `data/.pipeline.lock`.
+- **Algoritma / Teknoloji:** `msvcrt.locking` (Windows) / `fcntl.flock` (POSIX) çekirdek kilidi.
+- **Etkilenen Dosya/Modül:** `main.py`, `src/job_runner.py`, `src/executor.py`.
+- **Riskler:** Ağ paylaşımı (SMB/NFS) üzerinde zayıf kilit — `doctor` yerel disk uyarısı verir.
+
+#### `GO-057` — Yazma İşlemlerinde `BEGIN IMMEDIATE` Bağlamı (`P1`)
+- **Çözdüğü Problem:** Varsayılan `DEFERRED` işlemde eşzamanlı okuma→yazma yükseltmesinin anında `SQLITE_BUSY` deadlock üretmesi.
+- **Kullanıcıya Faydası:** Web UI + CLI eşzamanlı kullanımında sıfır beklenmedik kilit hatası.
+- **Bilimsel/Teknik Dayanak:** SQLite Transaction §2.2 (`K-185`).
+- **Gerekli Veri:** SQLite yazma bağlantısı.
+- **Algoritma / Teknoloji:** `with db.write_transaction():` (`BEGIN IMMEDIATE`).
+- **Etkilenen Dosya/Modül:** `src/database.py`.
+- **Riskler:** Yok.
+
+#### `GO-058` — `atomic_write_text` (`fsync` + Windows Retry) (`P1`)
+- **Çözdüğü Problem:** `plan.json` / `config.yaml` yazımında elektrik kesintisinde 0-bayt dosya ve Windows'ta geçici `PermissionError`.
+- **Kullanıcıya Faydası:** Kesintiye ve Windows antivirüs taramalarına dayanıklı yapılandırma/plan dosyaları.
+- **Bilimsel/Teknik Dayanak:** Python `os.fsync` (`_commit`) & `os.replace` (`K-186`).
+- **Gerekli Veri:** JSON / HTML / YAML çıktıları.
+- **Algoritma / Teknoloji:** `.tmp` → `flush()` + `os.fsync()` → 3× retry'lı `os.replace()`.
+- **Etkilenen Dosya/Modül:** `src/preview_report.py`, `src/album_auditor.py`, `src/cluster_planner.py`.
+- **Riskler:** Yok.
+
+#### `GO-059` — Faz 4 Zarif Durdurma (Graceful Shutdown Drain) (`P1`)
+- **Çözdüğü Problem:** `execute --execute` ortasında `Ctrl+C` basıldığında aktif partinin yerel SQLite checkpoint'i yazılmadan kesilmesi.
+- **Kullanıcıya Faydası:** Aktif parti güvenle tamamlanıp checkpoint kaydedildikten sonra temiz çıkış.
+- **Bilimsel/Teknik Dayanak:** Kesinti-dayanıklı idempotent checkpoint (`K-187`).
+- **Gerekli Veri:** `SIGINT`/`SIGTERM` sinyali ve aktif parti durumu.
+- **Algoritma / Teknoloji:** Sinyal bayrağı + mevcut `apply_with_bisection` partisi bitince durma.
+- **Etkilenen Dosya/Modül:** `src/executor.py`.
+- **Riskler:** Çift `Ctrl+C` ile zorunlu çıkış seçeneği korunur.
+
+#### `GO-060` — `doctor` İçinde Hot-WAL / Checkpoint / Lock Denetimi (`P2`)
+- **Çözdüğü Problem:** Kesinti sonrası yarım kalmış `plan_actions` veya kilit durumunun kullanıcıya tek komutta raporlanmaması.
+- **Kullanıcıya Faydası:** Tek `doctor` komutuyla tam kurtarma durumu görünürlüğü.
+- **Bilimsel/Teknik Dayanak:** SQLite Atomic Commit §9.5 (`K-187`).
+- **Gerekli Veri:** `.pipeline.lock`, `PRAGMA quick_check`, `plan_actions`.
+- **Algoritma / Teknoloji:** Salt-okunur tanı raporu.
+- **Etkilenen Dosya/Modül:** `src/maintenance.py`.
+- **Riskler:** Yok.
+
 ---
 
 ## 2. Doküman–Kod Tutarsızlıkları (Doğrulanmış Bulgular)
@@ -476,8 +634,9 @@ Aşağıdaki tutarsızlıklar 2026-12-13 tarihinde gerçek kod tabanı (`src/`, 
 | No | Dosya / Konum | Dokümanda Yazan | Gerçek Kod / Depo Durumu | Durum / Aksiyon |
 | :---: | :--- | :--- | :--- | :--- |
 | **DK-01** | `README.en.md` (satır 440) | *"with 6 automatically migrated tables"* | `src/db_schema.py` içinde **10 tablo** tanımlıdır (`albums`, `album_photos`, `photos`, `vision_analyses`, `plan_actions`, `scan_state`, `people_clusters`, `photo_people`, `user_feedback`, `api_usage_log`). `README.md` ise 10 tablo olarak günceldir. | Bu çalışmada `README.en.md` güncel 10 tablo bilgisine çekildi. |
-| **DK-02** | `kaynakca/README.md` & `kaynakca/KATALOG.md` (Bölüm 1) | *"60 Ana Alan / 207 Alt Konu"* | `kaynakca/ARASTIRMA_KONULARI.md` ve `KATALOG.md` Bölüm 3'te Alan 61–75 (252 alt konu, `K-151`) zaten mevcuttu; üst özet tablo ve `kaynakca/README.md` geride kalmıştı. | Bu çalışmada tüm indeksler **78 Ana Alan / 261 Alt Konu / `K-160`** olarak senkronize edildi. |
+| **DK-02** | `kaynakca/README.md` & `kaynakca/KATALOG.md` (Bölüm 1) | *"60 Ana Alan / 207 Alt Konu"* | `kaynakca/ARASTIRMA_KONULARI.md` ve `KATALOG.md` Bölüm 3'te Alan 61–87 zaten mevcuttu; üst özet tablo ve `kaynakca/README.md` geride kalmıştı. | Tüm indeksler **87 Ana Alan / 288 Alt Konu / `K-187`** olarak senkronize edildi (`✅`). |
 | **DK-03** | `README.md` (satır 219) | *"yalnızca sıkı allowlist içindeki CLI aksiyonlarına izin verir"* | Doğru (`src/job_runner.py` `build_allowlisted_cli_args` sıkı allowlist uygular); **ancak** `src/preview_report.py` `do_POST` içinde `Host`, `Origin`, `Sec-Fetch-Site`, `Content-Type` ve `X-CSRF-Token` doğrulaması henüz yoktur. | Alan 78 (`GO-011`, `GO-012`, `GO-014`) ile P0 olarak kayıt altına alındı. |
 | **DK-04** | `README.md` (satır 487 & 536) | *"143 test, 26 dosya"* | `pytest --collect-only` ile **143 test** birebir doğrulandı. | Tutarlı (`✅`). |
 | **DK-05** | `src/db_schema.py` & `src/database.py` | *"otomatik idempotent şema/veri göçleriyle yönetilen 10 tablo"* | Doğru; **ancak** `PRAGMA user_version` kapısı olmadığı için `apply_schema_migrations` içindeki iki `UPDATE photos` sorgusu her `Database(...)` açılışında (her `GET /api/status` dahil) tam tablo taraması yapar. | Alan 79 (`GO-020`) ile P0 olarak kayıt altına alındı. |
 | **DK-06** | `src/vision_analyzer.py` (`sanitize_hint_text`) | *"Remove camera timestamp/date patterns from metadata hints"* | Tarih/kamera ön eki temizleniyor; **ancak** çok satırlı kontrol karakterleri ve Spotlighting sınır etiketleri yok. | Alan 80 (`GO-023`) ile P0 olarak kayıt altına alındı. |
+| **DK-07** | `src/executor.py` (satır 256) | Gizlilik odaklı yerel günlükleme | `logger.info("Executing plan %s as account %s", doc.plan_run_id, gdata.account)` satırı kullanıcının Google hesap e-postasını maskelemeden `data/logs/execute_*.log` dosyasına yazıyor. | Alan 86 (`GO-052`) ile P0 olarak kayıt altına alındı. |

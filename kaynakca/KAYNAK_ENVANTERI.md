@@ -3,11 +3,11 @@
 Bu belge, bilgi veritabanına eklenen birincil kaynakların doğrudan erişilerek doğrulanan URL, yayın türü ve kanıt güven derecesi envanterini tutar.
 
 **Son Güncelleme:** 2026-12-13  
-**Katalog Kapsamı:** `K-001` – `K-178` (Bu envanter Alan 76–84 oturumlarında tek tek açılıp okunarak doğrulanan **39 birincil kaynağı** listeler; `K-001`–`K-151` detayları [KATALOG.md](KATALOG.md) ve ilgili alan belgelerindedir.)
+**Katalog Kapsamı:** `K-001` – `K-187` (Bu envanter Alan 76–87 oturumlarında tek tek açılıp okunarak doğrulanan **49 birincil kaynağı** listeler; `K-001`–`K-151` detayları [KATALOG.md](KATALOG.md) ve ilgili alan belgelerindedir.)
 
 ---
 
-## Doğrulanmış Birincil Kaynaklar (Alan 76–84 · `K-152` – `K-178`)
+## Doğrulanmış Birincil Kaynaklar (Alan 76–87 · `K-152` – `K-187`)
 
 | # | Katalog ID | Alan | Yazar / Kurum ve Eser | Yayın Türü | Kanıt Güven Derecesi | Doğrulama Tarihi | Bağlantı |
 | :---: | :---: | :---: | :--- | :--- | :---: | :---: | :--- |
@@ -50,14 +50,24 @@ Bu belge, bilgi veritabanına eklenen birincil kaynakların doğrudan erişilere
 | 37 | `K-176` | 84 | Nielsen Norman Group (NN/g) — *Simplicity Wins over Abundance of Choice* | Uzman UX Araştırma Yayını | 6 (Uzman Teknik Yayını) | 2026-12-13 | [NN/g Simplicity vs Choice](https://www.nngroup.com/articles/simplicity-vs-choice/) |
 | 38 | `K-176` | 84 | Nielsen Norman Group (NN/g) — *Minimize Cognitive Load to Maximize Usability* | Uzman UX Araştırma Yayını | 6 (Uzman Teknik Yayını) | 2026-12-13 | [NN/g Minimize Cognitive Load](https://www.nngroup.com/articles/minimize-cognitive-load/) |
 | 39 | `K-178` | 84 | Amershi et al. (2019) — *Guidelines for Human-AI Interaction* | Hakemli Makale (ACM CHI 2019 Honorable Mention) | 1 (Hakemli) | 2026-12-13 | [Microsoft Research CHI 2019](https://www.microsoft.com/en-us/research/publication/guidelines-for-human-ai-interaction/) |
+| 40 | `K-179` | 85 | Shen et al. (2020) — *TaxoExpan: Self-supervised Taxonomy Expansion with Position-Enhanced GNN* | Hakemli Makale (WWW 2020 / arXiv) | 1 (Hakemli) | 2026-12-13 | [arXiv:2001.09522](https://arxiv.org/abs/2001.09522) |
+| 41 | `K-179` | 85 | Wan et al. (2024) — *TnT-LLM: Text Mining at Scale with Large Language Models* | Hakemli Makale (Microsoft Research / KDD 2024) | 1 (Hakemli) | 2026-12-13 | [arXiv:2403.12173](https://arxiv.org/abs/2403.12173) |
+| 42 | `K-180` | 85 | W3C — *SKOS Simple Knowledge Organization System Reference* | Resmî Standart (W3C Recommendation) | 3 (Resmî Standart) | 2026-12-13 | [W3C SKOS Reference](https://www.w3.org/TR/skos-reference/) |
+| 43 | `K-181` | 85 | IPTC — *Photo Metadata Standard (Core & Extension 2025.1 TechReference)* | Resmî Endüstri Standardı (IPTC / ISO 16684) | 3 (Resmî Standart) | 2026-12-13 | [IPTC Photo Metadata](https://iptc.org/standards/photo-metadata/iptc-standard/) |
+| 44 | `K-182`, `K-183` | 86 | OWASP Foundation — *Logging Cheat Sheet* | Resmî Güvenlik Rehberi (OWASP) | 3 (Resmî Standart/Rehber) | 2026-12-13 | [OWASP Logging Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html) |
+| 45 | `K-183`, `K-184` | 86 | Python Software Foundation — *Logging Cookbook* | Resmî Dil Dokümantasyonu (Python 3) | 4 (Resmî Doküman) | 2026-12-13 | [Python Logging Cookbook](https://docs.python.org/3/howto/logging-cookbook.html) |
+| 46 | `K-182` | 86 | OpenTelemetry — *Logs Data Model Specification* | Resmî Açık Standart (CNCF) | 3 (Resmî Standart) | 2026-12-13 | [OpenTelemetry Logs Spec](https://opentelemetry.io/docs/specs/otel/logs/data-model/) |
+| 47 | `K-185` | 87 | SQLite Consortium — *Transaction* (§2.2 `DEFERRED`/`IMMEDIATE`/`EXCLUSIVE`) | Resmî Ürün Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [sqlite.org/lang_transaction](https://www.sqlite.org/lang_transaction.html) |
+| 48 | `K-185`, `K-187` | 87 | SQLite Consortium — *Atomic Commit In SQLite* | Resmî Ürün Dokümantasyonu | 4 (Resmî Doküman) | 2026-12-13 | [sqlite.org/atomiccommit](https://www.sqlite.org/atomiccommit.html) |
+| 49 | `K-186` | 87 | Python Software Foundation — *`os` Module (`os.replace`, `os.fsync`)* | Resmî Dil Dokümantasyonu (Python 3) | 4 (Resmî Doküman) | 2026-12-13 | [Python os.replace](https://docs.python.org/3/library/os.html#os.replace) |
 
 ---
 
-## Kanıt Güven Derecesi Dağılımı (Alan 76–84 · 39 Kaynak)
+## Kanıt Güven Derecesi Dağılımı (Alan 76–87 · 49 Kaynak)
 
-- **Derece 1 (Hakemli Makale / Derleme):** 19 kaynak (%48,7)
-- **Derece 3 (Resmî Standart / Güvenlik Rehberi):** 5 kaynak (%12,8)
-- **Derece 4 (Resmî Ürün / Kütüphane Dokümantasyonu):** 7 kaynak (%17,9)
-- **Derece 5 (Teknik Ön Baskı / Kurumsal Rapor):** 5 kaynak (%12,8)
-- **Derece 6 (Uzman Teknik / UX Yayını):** 3 kaynak (%7,7)
+- **Derece 1 (Hakemli Makale / Derleme):** 21 kaynak (%42,9)
+- **Derece 3 (Resmî Standart / Güvenlik Rehberi):** 9 kaynak (%18,4)
+- **Derece 4 (Resmî Ürün / Dil / Kütüphane Dokümantasyonu):** 11 kaynak (%22,4)
+- **Derece 5 (Teknik Ön Baskı / Kurumsal Rapor):** 5 kaynak (%10,2)
+- **Derece 6 (Uzman Teknik / UX Yayını):** 3 kaynak (%6,1)
 - **Forum / Blog (Derece 7):** 0 kaynak (%0,0)
