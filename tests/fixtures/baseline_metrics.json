@@ -1,0 +1,138 @@
+{
+  "max_allowed_drop": 0.02,
+  "seed": 42,
+  "stability_floors": {
+    "order_invariance_ari": 0.95,
+    "incremental_stability_ari": 0.85
+  },
+  "profiles": {
+    "balanced_4_archetypes": {
+      "agglomerative": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 1.0
+      },
+      "hdbscan": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 1.0
+      },
+      "finch": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 1.0
+      }
+    },
+    "long_tail_imbalanced_noise": {
+      "agglomerative": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 0.8548
+      },
+      "hdbscan": {
+        "ari": 0.8921,
+        "ami": 0.8728,
+        "homogeneity": 0.8231,
+        "completeness": 1.0,
+        "v_measure_05": 0.8746,
+        "fmi": 0.9289,
+        "bcubed_f1": 0.922,
+        "coverage": 0.9355
+      },
+      "finch": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 0.8548
+      }
+    },
+    "anisotropic_768d_trips": {
+      "agglomerative": {
+        "ari": 0.6977,
+        "ami": 0.6811,
+        "homogeneity": 1.0,
+        "completeness": 0.634,
+        "v_measure_05": 0.8387,
+        "fmi": 0.7746,
+        "bcubed_f1": 0.7805,
+        "coverage": 0.725
+      },
+      "hdbscan": {
+        "ari": 0.6977,
+        "ami": 0.8463,
+        "homogeneity": 0.75,
+        "completeness": 1.0,
+        "v_measure_05": 0.8182,
+        "fmi": 0.8018,
+        "bcubed_f1": 0.8571,
+        "coverage": 1.0
+      },
+      "finch": {
+        "ari": 0.8219,
+        "ami": 0.7659,
+        "homogeneity": 1.0,
+        "completeness": 0.7066,
+        "v_measure_05": 0.8784,
+        "fmi": 0.866,
+        "bcubed_f1": 0.8732,
+        "coverage": 0.75
+      }
+    },
+    "missing_gps_multi_people": {
+      "agglomerative": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 1.0
+      },
+      "hdbscan": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 1.0
+      },
+      "finch": {
+        "ari": 1.0,
+        "ami": 1.0,
+        "homogeneity": 1.0,
+        "completeness": 1.0,
+        "v_measure_05": 1.0,
+        "fmi": 1.0,
+        "bcubed_f1": 1.0,
+        "coverage": 1.0
+      }
+    }
+  }
+}

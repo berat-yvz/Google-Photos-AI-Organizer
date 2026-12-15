@@ -8,7 +8,12 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 
-from src.cluster_planner import apply_session_smoothing, haversine_meters, run_plan
+from src.cluster_planner import (
+    apply_session_smoothing,
+    haversine_meters,
+    match_videos_by_session,
+    run_plan,
+)
 from src.config import AppConfig
 from src.contact_sheet import compute_laplacian_sharpness
 from src.database import Database
@@ -28,6 +33,7 @@ def _make_test_config(tmp_path: Path) -> AppConfig:
     cfg.paths.album_samples_dir = str(tmp_path / "album_samples")
     cfg.paths.contact_sheets_dir = str(tmp_path / "contact_sheets")
     cfg.paths.plan_path = str(tmp_path / "plan.json")
+    cfg.paths.plan_preview_path = str(tmp_path / "plan_preview.html")
     cfg.paths.logs_dir = str(tmp_path / "logs")
     cfg.browser.profile_dir = str(tmp_path / "profile")
     cfg.ensure_directories()
@@ -388,3 +394,65 @@ def test_session_smoothing_promotes_unassigned_stray_and_respects_geo_and_judge(
     assert by_key["S1_JUDGE_REJECTED"].action_type == "unassigned_review"
     # Far-GPS photo broke into new session and stays unassigned_review
     assert by_key["S2_FAR_GEO"].action_type == "unassigned_review"
+
+
+def test_match_videos_by_session_temporal_and_gps():
+    base_ts = 1_700_000_000_000
+    anchors = [
+        {
+            "taken_at_ms": base_ts,
+            "geo_lat": 41.0082,
+            "geo_lon": 28.9784,
+            "action_type": "add_to_existing",
+            "target_album_key": "ALB_IST",
+            "target_album_title": "İstanbul",
+        },
+        {
+            "taken_at_ms": base_ts + 5 * 60_000,
+            "geo_lat": 41.0085,
+            "geo_lon": 28.9786,
+            "action_type": "add_to_existing",
+            "target_album_key": "ALB_IST",
+            "target_album_title": "İstanbul",
+        },
+    ]
+    videos = [
+        {
+            "media_key": "VID_MATCH",
+            "dedup_key": "D_VM",
+            "file_name": "VID_001.mp4",
+            "taken_at_ms": base_ts + 3 * 60_000,
+            "geo_lat": 41.0083,
+            "geo_lon": 28.9785,
+        },
+        {
+            "media_key": "VID_FAR_GPS",
+            "dedup_key": "D_VF",
+            "file_name": "VID_002.mp4",
+            "taken_at_ms": base_ts + 3 * 60_000,
+            "geo_lat": 39.9334,  # Ankara (~350km away)
+            "geo_lon": 32.8597,
+        },
+        {
+            "media_key": "VID_FAR_TIME",
+            "dedup_key": "D_VT",
+            "file_name": "VID_003.mp4",
+            "taken_at_ms": base_ts + 180 * 60_000,  # 3 hours later
+            "geo_lat": 41.0083,
+            "geo_lon": 28.9785,
+        },
+    ]
+
+    matched = match_videos_by_session(
+        videos,
+        anchors,
+        max_gap_minutes=45,
+        max_distance_meters=500.0,
+        min_anchor_support=2,
+        majority_ratio=0.70,
+    )
+    assert len(matched) == 1
+    assert matched[0].media_key == "VID_MATCH"
+    assert matched[0].action_type == "add_to_existing"
+    assert matched[0].target_album_key == "ALB_IST"
+    assert "Video zaman-konum eşleşmesi" in (matched[0].reason or "")

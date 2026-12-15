@@ -295,11 +295,11 @@ def test_preview_report_2_embeds_available_albums_and_interactive_controls(tmp_p
     assert "bulk-move-select" in html_text
     assert "Başlığı Düzenle" in html_text
     assert "Mevcut Seyahat</script>" not in html_text
-    assert "Mevcut Seyahat<\\/script>" in html_text
+    assert "Mevcut Seyahat\\u003c/script\\u003e" in html_text
 
     m = re.search(r"const AVAILABLE_ALBUMS = (\[.*?\]);", html_text, flags=re.DOTALL)
     assert m is not None
-    avail = json.loads(m.group(1).replace("<\\/", "</").replace("<\\!--", "<!--"))
+    avail = json.loads(m.group(1))
     titles = {a["title"] for a in avail}
     assert "Mevcut Seyahat</script>" in titles
     assert "Doğa Yürüyüşleri" in titles

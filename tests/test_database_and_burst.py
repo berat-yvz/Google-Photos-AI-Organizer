@@ -85,8 +85,18 @@ def test_database_schema_and_skip_in_albums_and_rescan_idempotency(tmp_path: Pat
         assert stats["total_albums"] == 2
         assert stats["owned_albums"] == 1
         assert stats["shared_albums"] == 1
+        assert stats["existing_eligible_albums"] == 1
+        assert stats["created_eligible_albums"] == 0
         assert stats["albumed_dedup_keys"] == 1
         assert stats["album_samples_cached"] == 1
+
+        overview = db.list_albums_overview()
+        assert len(overview) == 2
+        assert db.set_album_thematic_eligible("ALB_OWNED", False) is True
+        assert db.set_album_thematic_eligible("NON_EXISTENT", True) is False
+        stats_after = db.get_pipeline_stats()
+        assert stats_after["eligible_owned_albums"] == 0
+        assert stats_after["frozen_owned_albums"] == 1
 
 
 def test_dhash_and_burst_grouping(tmp_path: Path):

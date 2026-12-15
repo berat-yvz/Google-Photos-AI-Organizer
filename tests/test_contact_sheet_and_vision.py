@@ -211,7 +211,7 @@ def test_run_analyze_end_to_end_with_mocked_gemini(tmp_path: Path):
                 )
                 return SimpleNamespace(parsed=parsed, text=parsed.model_dump_json())
 
-            prompt_text = contents[1]
+            prompt_text = "\n".join(c for c in contents if isinstance(c, str))
             if 'cell: "SINGLE"' in prompt_text:
                 calls.append("single")
                 parsed = ContactSheetResponse(

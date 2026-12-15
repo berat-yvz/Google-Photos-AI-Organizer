@@ -102,17 +102,18 @@ def test_generate_plan_preview_html_paths_escaping_and_groups(tmp_path: Path) ->
     assert result_path.exists()
     html_text = result_path.read_text(encoding="utf-8")
 
-    # Relative POSIX path used and tag breakout strings are escaped inside embedded JSON
-    assert "thumbs/sample_1.jpg" in html_text
+    # Relative POSIX path used and OWASP script-breakout characters are escaped inside embedded JSON
+    assert "thumbs/sample_1.jpg" not in html_text
     assert "</script><img" not in html_text
-    assert "<\\/script>" in html_text
+    assert "\\u003c/script\\u003e" in html_text
+    assert "getSafeExternalUrl(it.url || it.google_photos_url" in html_text
 
     match = re.search(r"const ITEMS = (\[.*?\]);", html_text, flags=re.DOTALL)
     assert match is not None
-    raw_items = match.group(1).replace("<\\/", "</").replace("<\\!--", "<!--")
-    parsed_items = json.loads(raw_items)
+    parsed_items = json.loads(match.group(1))
+    assert parsed_items[0]["visual_summary"] == xss_summary
     assert len(parsed_items) == 2
-    assert parsed_items[0]["img_src"] == "thumbs/sample_1.jpg"
+    assert parsed_items[0]["img_src"].startswith("data:image/jpeg;base64,")
     assert parsed_items[0]["included"] is True
     assert parsed_items[1]["is_video"] is True
     assert parsed_items[1]["included"] is False

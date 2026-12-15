@@ -95,6 +95,7 @@ def test_rpc_normalizes_epoch_seconds_and_nested_timeline_ts_and_db_heals_legacy
         )
     raw = sqlite3.connect(str(db_path))
     raw.execute("UPDATE photos SET taken_at_ms = 1747200000 WHERE media_key = 'MK_REAL'")
+    raw.execute("PRAGMA user_version = 0")
     raw.commit()
     raw.close()
 

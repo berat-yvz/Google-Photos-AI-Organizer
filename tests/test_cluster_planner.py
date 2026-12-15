@@ -85,6 +85,7 @@ def test_run_plan_full_consolidation_and_cache_and_safe_merge(tmp_path: Path):
     cfg.paths.album_samples_dir = str(tmp_path / "album_samples")
     cfg.paths.contact_sheets_dir = str(tmp_path / "contact_sheets")
     cfg.paths.plan_path = str(tmp_path / "plan.json")
+    cfg.paths.plan_preview_path = str(tmp_path / "plan_preview.html")
     cfg.paths.logs_dir = str(tmp_path / "logs")
     cfg.browser.profile_dir = str(tmp_path / "profile")
     cfg.clustering.min_album_size = 3

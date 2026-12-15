@@ -497,7 +497,10 @@ def test_preview_en_i18n_multiselect_and_http_save_server(tmp_path: Path) -> Non
         post_req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/save-plan",
             data=good_doc.model_dump_json().encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "X-CSRF-Token": server.csrf_token,
+            },
             method="POST",
         )
         with urllib.request.urlopen(post_req, timeout=5) as r:

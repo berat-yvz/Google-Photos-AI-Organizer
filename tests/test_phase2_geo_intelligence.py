@@ -285,9 +285,10 @@ def test_e7_microdegree_gps_normalization_and_db_migration(tmp_path: Path):
                 for i in range(4)
             ]
         )
-    # Inject E7 rows directly via raw sqlite to simulate pre-fix DB state
+    # Inject E7 rows directly via raw sqlite and reset user_version=0 to simulate pre-fix DB state
     raw_conn = sqlite3.connect(str(db_path))
     raw_conn.execute("UPDATE photos SET geo_lat = 410217830.0, geo_lon = 288935596.0")
+    raw_conn.execute("PRAGMA user_version = 0")
     raw_conn.commit()
     raw_conn.close()
 
