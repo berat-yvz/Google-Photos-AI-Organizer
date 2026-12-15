@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import random
 import urllib.parse
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -64,6 +65,10 @@ def safe_get(obj: Any, *keys: int | str, default: Any = None) -> Any:
     return default if cur is None else cur
 
 
+RETRYABLE_GRPC_CODES: frozenset[int] = frozenset({4, 8, 13, 14})  # DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, INTERNAL, UNAVAILABLE
+AUTH_GRPC_CODES: frozenset[int] = frozenset({16})  # UNAUTHENTICATED
+
+
 def _envelope_error_code(envelope: list[Any]) -> int | None:
     if len(envelope) <= 5:
         return None
@@ -72,8 +77,24 @@ def _envelope_error_code(envelope: list[Any]) -> int | None:
     return code if isinstance(code, int) else None
 
 
+def _parse_retry_after_seconds(raw_header: Any) -> float | None:
+    """Parse HTTP Retry-After numeric seconds header (clamped to [0.5, 60.0])."""
+    if raw_header is None:
+        return None
+    s = str(raw_header).strip()
+    if not s:
+        return None
+    try:
+        secs = float(s)
+    except ValueError:
+        return None
+    if secs <= 0:
+        return None
+    return max(0.5, min(60.0, secs))
+
+
 def parse_wrb_fr_response(response_body: str, rpcid: str) -> Any:
-    """Parse batchexecute response text and extract the wrb.fr JSON payload."""
+    """Parse batchexecute response text by scanning all wrb.fr lines for the matching rpcid envelope."""
     if not response_body or not response_body.strip():
         raise RuntimeError("Empty response body from batchexecute")
 
@@ -81,8 +102,27 @@ def parse_wrb_fr_response(response_body: str, rpcid: str) -> Any:
     if not json_lines:
         raise RuntimeError("No wrb.fr envelope found in response")
 
-    parsed_line = json.loads(json_lines[0])
-    envelope = parsed_line[0] if isinstance(parsed_line, list) and parsed_line else None
+    matched_envelope: list[Any] | None = None
+    fallback_envelope: list[Any] | None = None
+    for line in json_lines:
+        try:
+            parsed_line = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed_line, list):
+            continue
+        for item in parsed_line:
+            if not isinstance(item, list) or not item or item[0] != "wrb.fr":
+                continue
+            if fallback_envelope is None:
+                fallback_envelope = item
+            if len(item) > 1 and item[1] == rpcid:
+                matched_envelope = item
+                break
+        if matched_envelope is not None:
+            break
+
+    envelope = matched_envelope if matched_envelope is not None else fallback_envelope
     if not isinstance(envelope, list):
         raise RuntimeError("Malformed wrb.fr envelope")
 
@@ -90,11 +130,12 @@ def parse_wrb_fr_response(response_body: str, rpcid: str) -> Any:
     if payload is None or payload == "":
         code = _envelope_error_code(envelope)
         if code is not None:
+            is_retryable = code in RETRYABLE_GRPC_CODES or code in AUTH_GRPC_CODES
             raise ApiRequestError(
                 f"Google API error {code} for {rpcid}",
                 rpcid=rpcid,
                 code=code,
-                retryable=False,
+                retryable=is_retryable,
             )
         raise MissingPayloadError("Missing payload in wrb.fr response")
 
@@ -332,8 +373,7 @@ async def apply_with_bisection(
         return BisectionOutcome(applied_items=[], failed_items=[])
     try:
         await rpc_fn(chunk)
-        if is_split:
-            active_stats.applied += len(chunk)
+        active_stats.applied += len(chunk)
         return BisectionOutcome(applied_items=list(chunk), failed_items=[])
     except ApiRequestError as exc:
         if exc.retryable:
@@ -382,7 +422,8 @@ async ({ url, body, timeoutMs }) => {
             signal: controller.signal,
         });
         const text = await response.text();
-        return { ok: response.ok, status: response.status, statusText: response.statusText, text };
+        const retryAfter = response.headers ? response.headers.get('retry-after') : null;
+        return { ok: response.ok, status: response.status, statusText: response.statusText, text, retryAfter };
     } finally {
         clearTimeout(timer);
     }
@@ -398,6 +439,7 @@ class GPhotosRpcClient:
 
     MAX_RETRIES = 3
     RETRY_BASE_DELAY_SEC = 2.0
+    RETRY_MAX_DELAY_SEC = 30.0
 
     def __init__(
         self,
@@ -406,11 +448,13 @@ class GPhotosRpcClient:
         allow_writes: bool = False,
         allow_shared_writes: bool = False,
         timeout_ms: int = 60_000,
+        sleep_fn: Callable[[float], Awaitable[Any]] | None = None,
     ) -> None:
         self.page = page
         self.allow_writes = allow_writes
         self.allow_shared_writes = allow_shared_writes
         self.timeout_ms = timeout_ms
+        self._sleep_fn = sleep_fn or asyncio.sleep
         self._global_data: WizGlobalData | None = None
 
     async def extract_wiz_global_data(self, *, force_refresh: bool = False) -> WizGlobalData:
@@ -524,6 +568,7 @@ class GPhotosRpcClient:
                 params["rapt"] = gdata.rapt
 
             url = f"https://photos.google.com{gdata.path}data/batchexecute?{urllib.parse.urlencode(params)}"
+            retry_after_sec: float | None = None
 
             try:
                 resp = await self.page.evaluate(
@@ -531,6 +576,7 @@ class GPhotosRpcClient:
                     {"url": url, "body": body, "timeoutMs": self.timeout_ms},
                 )
                 status = int(resp.get("status") or 0)
+                retry_after_sec = _parse_retry_after_seconds(resp.get("retryAfter"))
                 if status in (401, 403) and not reloaded_for_auth:
                     reloaded_for_auth = True
                     self._global_data = None
@@ -543,9 +589,16 @@ class GPhotosRpcClient:
 
                 return parse_wrb_fr_response(resp.get("text") or "", rpcid)
             except ApiRequestError as exc:
-                if not exc.retryable:
+                if exc.code in AUTH_GRPC_CODES and not reloaded_for_auth:
+                    reloaded_for_auth = True
+                    self._global_data = None
+                    await self.page.reload(wait_until="domcontentloaded")
+                    await self.extract_wiz_global_data(force_refresh=True)
+                    last_error = exc
+                elif not exc.retryable:
                     raise
-                last_error = exc
+                else:
+                    last_error = exc
             except MissingPayloadError as exc:
                 missing_payload_attempts += 1
                 last_error = exc
@@ -555,7 +608,9 @@ class GPhotosRpcClient:
                 last_error = exc
 
             if attempt < self.MAX_RETRIES:
-                await asyncio.sleep(self.RETRY_BASE_DELAY_SEC * attempt)
+                cap = min(self.RETRY_MAX_DELAY_SEC, self.RETRY_BASE_DELAY_SEC * (2 ** (attempt - 1)))
+                delay = retry_after_sec if retry_after_sec is not None else random.uniform(0.0, cap)
+                await self._sleep_fn(delay)
 
         raise ApiRequestError(
             f"{rpcid} request failed after {self.MAX_RETRIES} attempts: {last_error}",

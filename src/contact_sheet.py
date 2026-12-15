@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
 import re
+import warnings
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +17,32 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 _LH3_SUFFIX_RE = re.compile(r"=[^/?#]+$")
+MAX_SAFE_IMAGE_PIXELS = 89_478_485  # ~89.5 MP (~256 MB uncompressed RGB)
+_ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP", "MPO", "HEIF", "AVIF", "BMP", "GIF"})
+
+
+@contextlib.contextmanager
+def safe_open_image(
+    image_path: Path | str,
+    *,
+    max_pixels: int = MAX_SAFE_IMAGE_PIXELS,
+) -> Iterator[Image.Image]:
+    """Safely open an image with decompression-bomb enforcement and format allowlisting."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        img = Image.open(image_path)
+        try:
+            w, h = img.size
+            if w <= 0 or h <= 0 or (w * h) > max_pixels:
+                raise Image.DecompressionBombError(
+                    f"Image dimensions {w}x{h} exceed safe limit ({max_pixels} pixels)."
+                )
+            fmt = (img.format or "").upper()
+            if fmt and fmt not in _ALLOWED_IMAGE_FORMATS:
+                raise ValueError(f"Unsupported or disallowed image format: {fmt}")
+            yield img
+        finally:
+            img.close()
 
 
 def build_sized_thumbnail_url(raw_url: str, size_param: str = "w512-h512-no") -> str:
@@ -24,9 +54,79 @@ def build_sized_thumbnail_url(raw_url: str, size_param: str = "w512-h512-no") ->
     return f"{cleaned}={size_param}"
 
 
+def resolve_sharded_thumb_path(
+    thumbs_dir: Path,
+    media_key: str,
+    *,
+    ext: str = ".jpg",
+) -> Path:
+    """Return 256-bucket sharded thumbnail path: thumbs_dir/<sha1[:2]>/<media_key><ext>."""
+    bucket = hashlib.sha1(media_key.encode("utf-8")).hexdigest()[:2]
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    return thumbs_dir / bucket / f"{media_key}{norm_ext}"
+
+
+def find_existing_thumb_path(thumbs_dir: Path, media_key: str) -> Path | None:
+    """Locate an existing thumbnail in either 256-bucket sharded or legacy flat layout."""
+    for ext in (".webp", ".jpg", ".jpeg", ".png"):
+        sharded = resolve_sharded_thumb_path(thumbs_dir, media_key, ext=ext)
+        if sharded.exists() and sharded.stat().st_size > 0:
+            return sharded
+        flat = thumbs_dir / f"{media_key}{ext}"
+        if flat.exists() and flat.stat().st_size > 0:
+            return flat
+    return None
+
+
+def compute_thumb_metrics_from_bytes(
+    raw_bytes: bytes,
+    *,
+    hash_size: int = 8,
+    compute_sharpness: bool = True,
+) -> tuple[str, float | None]:
+    """Decode thumbnail bytes once in memory to compute both 64-bit dHash and Laplacian sharpness."""
+    buf = io.BytesIO(raw_bytes)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        img = Image.open(buf)
+        try:
+            w, h = img.size
+            if w <= 0 or h <= 0 or (w * h) > MAX_SAFE_IMAGE_PIXELS:
+                raise Image.DecompressionBombError(
+                    f"Image dimensions {w}x{h} exceed safe limit ({MAX_SAFE_IMAGE_PIXELS} pixels)."
+                )
+            fmt = (img.format or "").upper()
+            if fmt and fmt not in _ALLOWED_IMAGE_FORMATS:
+                raise ValueError(f"Unsupported or disallowed image format: {fmt}")
+            rgb_img = img.convert("RGB")
+            dhash_hex = str(imagehash.dhash(rgb_img, hash_size=hash_size))
+            sharpness: float | None = None
+            if compute_sharpness:
+                arr = np.asarray(rgb_img.convert("L"), dtype=np.float32)
+                ih, iw = arr.shape[:2]
+                if ih >= 3 and iw >= 3:
+                    if ih >= 64 and iw >= 64:
+                        my = max(1, int(ih * 0.10))
+                        mx = max(1, int(iw * 0.10))
+                        arr = arr[my : ih - my, mx : iw - mx]
+                    lap = (
+                        -4.0 * arr[1:-1, 1:-1]
+                        + arr[:-2, 1:-1]
+                        + arr[2:, 1:-1]
+                        + arr[1:-1, :-2]
+                        + arr[1:-1, 2:]
+                    )
+                    sharpness = float(lap.var())
+                else:
+                    sharpness = 0.0
+            return dhash_hex, sharpness
+        finally:
+            img.close()
+
+
 def compute_dhash_hex(image_path: Path | str, hash_size: int = 8) -> str:
     """Compute a 64-bit difference hash (16 hex characters) for an image file."""
-    with Image.open(image_path) as img:
+    with safe_open_image(image_path) as img:
         rgb_img = img.convert("RGB")
         h = imagehash.dhash(rgb_img, hash_size=hash_size)
     return str(h)
@@ -34,7 +134,7 @@ def compute_dhash_hex(image_path: Path | str, hash_size: int = 8) -> str:
 
 def compute_laplacian_sharpness(image_path: Path | str) -> float:
     """Compute discrete 3x3 Laplacian variance on grayscale pixels (inner 80% crop when >= 64px) as a blur metric."""
-    with Image.open(image_path) as img:
+    with safe_open_image(image_path) as img:
         arr = np.asarray(img.convert("L"), dtype=np.float32)
     h, w = arr.shape[:2]
     if h < 3 or w < 3:
@@ -65,7 +165,7 @@ def compute_blockwise_sharpness(
     shots, or subjects against a smooth sky score low even though a region is tack-sharp. Pooling only the
     sharpest blocks keeps those frames while still flagging uniformly blurry ones.
     """
-    with Image.open(image_path) as img:
+    with safe_open_image(image_path) as img:
         arr = np.asarray(img.convert("L"), dtype=np.float32)
     h, w = arr.shape[:2]
     g = max(1, int(grid))
@@ -94,7 +194,7 @@ def compute_blockwise_sharpness(
 
 def compute_ui_flatness_ratio(image_path: Path | str, *, diff_threshold: float = 2.0) -> float:
     """Compute fraction of adjacent grayscale pixel pairs that are nearly identical (UI/chat backgrounds)."""
-    with Image.open(image_path) as img:
+    with safe_open_image(image_path) as img:
         arr = np.asarray(img.convert("L"), dtype=np.float32)
     h, w = arr.shape[:2]
     if h < 2 or w < 2:
@@ -306,7 +406,7 @@ def build_contact_sheet(
 
             # Image cell
             try:
-                with Image.open(thumb_path) as img:
+                with safe_open_image(thumb_path) as img:
                     fitted = ImageOps.pad(img.convert("RGB"), (cell_size, cell_size), color=(38, 42, 52))
                 canvas.paste(fitted, (x0, y0 + header_height))
             except Exception:
@@ -372,7 +472,7 @@ def build_album_sample_sheet(
             draw.text((x0 + 8, y0 + 4), f"{row_id}-{s_idx + 1}", fill=(203, 213, 225), font=sub_font)
             if s_idx < len(sample_paths):
                 try:
-                    with Image.open(sample_paths[s_idx]) as img:
+                    with safe_open_image(sample_paths[s_idx]) as img:
                         fitted = ImageOps.pad(img.convert("RGB"), (thumb_size, thumb_size), color=(38, 42, 52))
                     canvas.paste(fitted, (x0, y0 + row_header_h))
                 except Exception:

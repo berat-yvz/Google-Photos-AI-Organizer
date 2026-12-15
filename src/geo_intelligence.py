@@ -245,6 +245,8 @@ class HomeBase:
     photo_count: int
     dominant_tz_offset_ms: int | None = None
     is_primary: bool = True
+    valid_from_ms: int | None = None
+    valid_to_ms: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -253,8 +255,9 @@ class HomeBase:
 def normalize_wgs84_coords(lat: Any, lon: Any) -> tuple[float, float] | None:
     """
     Normalize WGS84 latitude/longitude pairs, automatically converting Google Photos
-    E7 fixed-point microdegree coordinates (scaled by 1e7) into decimal degrees.
-    Returns None when values are missing, non-finite, or out of valid WGS84 range.
+    E7 fixed-point microdegree coordinates (including unsigned 32-bit overflow) into
+    decimal degrees and filtering out Null Island (0, 0).
+    Returns None when values are missing, non-finite, Null Island, or out of valid WGS84 range.
     """
     if lat is None or lon is None:
         return None
@@ -266,9 +269,17 @@ def normalize_wgs84_coords(lat: Any, lon: Any) -> tuple[float, float] | None:
     if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
         return None
     if abs(lat_f) > 90.0 or abs(lon_f) > 180.0:
+        # Handle unsigned 32-bit E7 wrap-around for negative Western/Southern hemisphere coordinates
+        if lat_f >= 2_147_483_648.0 and lat_f <= 4_294_967_295.0:
+            lat_f -= 4_294_967_296.0
+        if lon_f >= 2_147_483_648.0 and lon_f <= 4_294_967_295.0:
+            lon_f -= 4_294_967_296.0
         lat_f /= 10_000_000.0
         lon_f /= 10_000_000.0
     if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+        return None
+    # Filter Null Island (0.0, 0.0) GPS initialization artifacts
+    if abs(lat_f) < 1e-4 and abs(lon_f) < 1e-4:
         return None
     return lat_f, lon_f
 
@@ -303,6 +314,149 @@ def _latlon_to_unit_xyz(lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
     )
 
 
+_TOPONYM_EXONYM_MAP: dict[str, tuple[str, ...]] = {
+    "viyana": ("vienna", "austria", "avusturya"),
+    "vienna": ("viyana", "austria", "avusturya"),
+    "roma": ("rome", "italy", "italya"),
+    "rome": ("roma", "italy", "italya"),
+    "atina": ("athens", "greece", "yunanistan"),
+    "athens": ("atina", "greece", "yunanistan"),
+    "prag": ("prague", "czechia", "çekya"),
+    "prague": ("prag", "czechia", "çekya"),
+    "budapeşte": ("budapest", "hungary", "macaristan"),
+    "budapest": ("budapeşte", "hungary", "macaristan"),
+    "selanik": ("thessaloniki", "greece", "yunanistan"),
+    "thessaloniki": ("selanik", "greece", "yunanistan"),
+    "saraybosna": ("sarajevo", "bosnia"),
+    "sarajevo": ("saraybosna", "bosnia"),
+    "londra": ("london", "united kingdom", "ingiltere"),
+    "london": ("londra", "united kingdom", "ingiltere"),
+    "brüksel": ("brussels", "belgium", "belçika"),
+    "brussels": ("brüksel", "belgium", "belçika"),
+    "zürih": ("zurich", "switzerland", "isviçre"),
+    "zurich": ("zürih", "switzerland", "isviçre"),
+    "cenevre": ("geneva", "switzerland", "isviçre"),
+    "geneva": ("cenevre", "switzerland", "isviçre"),
+    "floransa": ("florence", "italy", "italya"),
+    "florence": ("floransa", "italy", "italya"),
+    "venedik": ("venice", "italy", "italya"),
+    "venice": ("venedik", "italy", "italya"),
+    "moskova": ("moscow", "russia", "rusya"),
+    "moscow": ("moskova", "russia", "rusya"),
+    "kapadokya": ("cappadocia", "nevşehir", "göreme", "ürgüp"),
+    "cappadocia": ("kapadokya", "nevşehir", "göreme", "ürgüp"),
+    "avusturya": ("austria",),
+    "austria": ("avusturya",),
+    "almanya": ("germany",),
+    "germany": ("almanya",),
+    "fransa": ("france",),
+    "france": ("fransa",),
+    "italya": ("italy",),
+    "italy": ("italya",),
+    "ispanya": ("spain",),
+    "spain": ("ispanya",),
+    "portekiz": ("portugal",),
+    "portugal": ("portekiz",),
+    "yunanistan": ("greece",),
+    "greece": ("yunanistan",),
+    "hollanda": ("netherlands",),
+    "netherlands": ("hollanda",),
+    "belçika": ("belgium",),
+    "belgium": ("belçika",),
+    "isviçre": ("switzerland",),
+    "switzerland": ("isviçre",),
+    "ingiltere": ("united kingdom", "england"),
+    "macaristan": ("hungary",),
+    "hungary": ("macaristan",),
+    "çekya": ("czechia",),
+    "czechia": ("çekya",),
+    "polonya": ("poland",),
+    "poland": ("polonya",),
+    "japonya": ("japan",),
+    "japan": ("japonya",),
+    "gürcistan": ("georgia",),
+    "georgia": ("gürcistan",),
+    "azerbaycan": ("azerbaijan",),
+    "azerbaijan": ("azerbaycan",),
+    "mısır": ("egypt",),
+    "egypt": ("mısır",),
+    "fas": ("morocco",),
+    "morocco": ("fas",),
+    "türkiye": ("turkey", "turkiye"),
+    "turkey": ("türkiye", "turkiye"),
+    "istanbul": ("i̇stanbul", "ıstanbul", "istanbul"),
+    "izmir": ("i̇zmir", "ızmir", "izmir"),
+}
+
+_COMMON_WORD_TOPONYM_COLLISIONS: frozenset[str] = frozenset(
+    {
+        "van",
+        "bar",
+        "man",
+        "nice",
+        "side",
+        "split",
+        "bath",
+        "reading",
+        "mobile",
+        "orange",
+        "turkey",
+        "york",
+        "new",
+        "san",
+        "los",
+        "las",
+        "el",
+        "la",
+        "de",
+        "da",
+        "kaş",
+        "kas",
+    }
+)
+
+
+def _fold_toponym_key(text: str) -> str:
+    cleaned = (text or "").strip().replace("İ", "i").replace("I", "ı")
+    return cleaned.casefold().replace("\u0307", "")
+
+
+def expand_toponym_aliases(token: str) -> set[str]:
+    """Return normalized token along with known bilingual TR/EN exonym equivalents."""
+    key = _fold_toponym_key(token)
+    if not key:
+        return set()
+    aliases = {key}
+    for alt in _TOPONYM_EXONYM_MAP.get(key, ()):
+        aliases.add(_fold_toponym_key(alt))
+    return aliases
+
+
+def build_known_toponym_keys(
+    entries: list[tuple[float, float, str, str, str]] | None = None,
+) -> frozenset[str]:
+    """Build normalized set of known city/country/region names for fast ungrounded-toponym checks."""
+    src_entries = entries if entries is not None else list(_BUILTIN_SEED_CITIES)
+    keys: set[str] = set()
+    for _, _, city, admin1, cc in src_entries:
+        for raw in (city, admin1, _COUNTRY_NAMES.get(cc, "")):
+            k = _fold_toponym_key(raw)
+            if len(k) >= 3 and k not in _COMMON_WORD_TOPONYM_COLLISIONS:
+                keys.add(k)
+    for raw_k, alts in _TOPONYM_EXONYM_MAP.items():
+        k = _fold_toponym_key(raw_k)
+        if len(k) >= 3 and k not in _COMMON_WORD_TOPONYM_COLLISIONS:
+            keys.add(k)
+        for alt in alts:
+            ak = _fold_toponym_key(alt)
+            if len(ak) >= 3 and ak not in _COMMON_WORD_TOPONYM_COLLISIONS:
+                keys.add(ak)
+    return frozenset(keys)
+
+
+_DEFAULT_KNOWN_TOPONYM_KEYS: frozenset[str] = build_known_toponym_keys()
+
+
 class OfflineGeoResolver:
     """Fast MIT/BSD/CC-BY-4.0 offline reverse geocoder using 3D spherical SciPy cKDTree."""
 
@@ -314,6 +468,13 @@ class OfflineGeoResolver:
         lons = np.array([e[1] for e in entries], dtype=np.float64)
         self._xyz = _latlon_to_unit_xyz(lats, lons)
         self._tree = cKDTree(self._xyz)
+        self._toponym_keys_cache: frozenset[str] | None = None
+
+    def known_toponym_keys(self) -> frozenset[str]:
+        """Return cached normalized city/country/exonym keys from this resolver."""
+        if self._toponym_keys_cache is None:
+            self._toponym_keys_cache = build_known_toponym_keys(self._entries)
+        return self._toponym_keys_cache
 
     @classmethod
     def from_seed_only(cls) -> OfflineGeoResolver:
@@ -508,6 +669,16 @@ def infer_home_bases(
     if not geo_records:
         return []
 
+    # Sort deterministically so clustering is order-independent regardless of DB scan order
+    geo_records.sort(
+        key=lambda item: (
+            int(item[0].get("taken_at_ms") or 0),
+            round(item[1], 5),
+            round(item[2], 5),
+            str(item[0].get("media_key") or ""),
+        )
+    )
+
     clusters: list[dict[str, Any]] = []
     for rec, lat, lon in geo_records:
         ts = rec.get("taken_at_ms")
@@ -518,17 +689,20 @@ def infer_home_bases(
             local_day = local_ms // 86_400_000
 
         matched: dict[str, Any] | None = None
+        best_dist = radius_km + 1.0
         for cl in clusters:
-            if haversine_km(lat, lon, cl["lat"], cl["lon"]) <= radius_km:
+            d = haversine_km(lat, lon, cl["lat"], cl["lon"])
+            if d <= radius_km and d < best_dist:
                 matched = cl
-                break
+                best_dist = d
 
         if matched is None:
             matched = {
                 "lat": lat,
                 "lon": lon,
-                "lat_sum": 0.0,
-                "lon_sum": 0.0,
+                "x_sum": 0.0,
+                "y_sum": 0.0,
+                "z_sum": 0.0,
                 "count": 0,
                 "days": set(),
                 "cities": Counter(),
@@ -536,11 +710,18 @@ def infer_home_bases(
             }
             clusters.append(matched)
 
-        matched["lat_sum"] += lat
-        matched["lon_sum"] += lon
+        # Accumulate 3D spherical unit n-vector (antimeridian- & high-latitude-safe centroid)
+        lat_rad = math.radians(lat)
+        lon_rad = math.radians(lon)
+        cos_lat = math.cos(lat_rad)
+        matched["x_sum"] += cos_lat * math.cos(lon_rad)
+        matched["y_sum"] += cos_lat * math.sin(lon_rad)
+        matched["z_sum"] += math.sin(lat_rad)
         matched["count"] += 1
-        matched["lat"] = matched["lat_sum"] / matched["count"]
-        matched["lon"] = matched["lon_sum"] / matched["count"]
+        hyp = math.hypot(matched["x_sum"], matched["y_sum"])
+        if hyp > 1e-12 or abs(matched["z_sum"]) > 1e-12:
+            matched["lat"] = math.degrees(math.atan2(matched["z_sum"], hyp))
+            matched["lon"] = math.degrees(math.atan2(matched["y_sum"], matched["x_sum"]))
         if local_day is not None:
             matched["days"].add(local_day)
         city = (rec.get("geo_city") or "").strip()
@@ -623,10 +804,11 @@ def classify_mobility_state(
             return "day_trip", rounded
         return "domestic_trip", rounded
 
+    # DST-safe away timezone hint: require >= 2 hours (7_200_000 ms) offset difference
     if (
         timezone_offset_ms is not None
         and primary.dominant_tz_offset_ms is not None
-        and abs(int(timezone_offset_ms) - int(primary.dominant_tz_offset_ms)) >= 3_600_000
+        and abs(int(timezone_offset_ms) - int(primary.dominant_tz_offset_ms)) >= 7_200_000
     ):
         return "away_tz_hint", None
 

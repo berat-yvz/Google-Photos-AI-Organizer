@@ -14,10 +14,19 @@ from rich.table import Table
 
 from src.album_auditor import run_audit_albums
 from src.auth_and_scraper import run_init_login, run_scan, run_sync_albums, run_sync_people
+from src.cli_ui import create_cli_console, emit_json_stdout
 from src.cluster_planner import run_plan
 from src.config import load_config
 from src.database import Database
 from src.executor import run_execute
+from src.exit_codes import EX_DATAERR, EX_NOINPUT, map_exception_to_exit_code
+from src.exporters import (
+    backup_sqlite_database,
+    export_bagit_archive,
+    export_geojson,
+    export_xmp_sidecars,
+    verify_bagit_archive,
+)
 from src.geo_intelligence import OfflineGeoResolver
 from src.maintenance import (
     compare_plan_files,
@@ -27,8 +36,10 @@ from src.maintenance import (
     run_estimate,
     run_setup,
 )
+from src.mcp_server import ReadOnlyMcpServer
 from src.preview_report import build_preview_from_plan_file, serve_plan_preview
 from src.safety import SafetyViolationError
+from src.taxonomy import TaxonomyValidationError, load_taxonomy_yaml
 from src.vision_analyzer import (
     DailyQuotaExhaustedError,
     MissingApiKeyError,
@@ -45,7 +56,7 @@ app = typer.Typer(
     help="Google Fotoğraflar için tematik albüm düzenleyici (4 aşamalı RPC + Vision pipeline)",
     no_args_is_help=True,
 )
-console = Console()
+console = create_cli_console(stderr=False)
 
 
 @app.command("init-login")
@@ -84,8 +95,60 @@ def _print_missing_api_key_panel(exc: Exception, env_target: Path) -> None:
     )
 
 
+def _set_vision(config, provider: str | None, shield: bool | None) -> None:
+    if provider is not None:
+        if provider not in {"gemini", "ollama", "openai_compat"}:
+            raise typer.BadParameter("gemini | ollama | openai_compat")
+        config.vision.provider = provider
+    if shield is not None:
+        config.vision.sensitive_shield = shield
+
+
+def _import(config, backend: str, root: Path | None, limit: int | None, skip: bool | None) -> None:
+    from src.backends.ingest import import_library
+    if root is None or backend not in {"local", "takeout"}:
+        raise typer.BadParameter("--backend local|takeout --root DIR")
+    emit_json_stdout(import_library(config, backend, root, limit, skip))
+
+
+@app.command("import-takeout")
+def import_takeout(
+    root: Path = typer.Argument(..., exists=True, file_okay=False),
+    limit: int | None = typer.Option(None, "--limit", min=1),
+    skip_videos: bool | None = typer.Option(None, "--skip-videos/--no-skip-videos"),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c"),
+) -> None:
+    """Takeout arşivini tara / Import extracted Takeout."""
+    _import(load_config(config_path), "takeout", root, limit, skip_videos)
+
+
+@app.command("smart-albums")
+def smart_albums(
+    rule: Path = typer.Argument(..., exists=True, dir_okay=False),
+    output: Path | None = typer.Option(None, "--output", "-o", help="JSON → Panel / Gallery"),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c"),
+) -> None:
+    """Akıllı albüm kuralını sorgula / Preview a JSON rule without writes."""
+    from src.smart_albums import SmartAlbumRule, evaluate_smart_album_rule
+    config = load_config(config_path)
+    parsed = SmartAlbumRule.model_validate_json(rule.read_text(encoding="utf-8"))
+    with Database(config.resolve_path(config.paths.db_path)) as db:
+        result = evaluate_smart_album_rule(db, parsed)
+    if output:
+        import json
+
+        from src.atomic_io import atomic_write_text
+
+        if output.exists() or output.suffix.lower() != ".json":
+            raise typer.BadParameter("Choose a new .json file")
+        atomic_write_text(output, json.dumps(result, ensure_ascii=False))
+    emit_json_stdout(result)
+
+
 @app.command("scan")
 def scan(
+    backend: str = typer.Option("google", "--backend", help="google | local | takeout"),
+    root: Path | None = typer.Option(None, "--root", exists=True, file_okay=False),
     limit: int = typer.Option(200, "--limit", "-n", min=1, help="Kuyruğa alınacak hedef fotoğraf sayısı."),
     skip_in_albums: bool | None = typer.Option(
         None,
@@ -121,18 +184,21 @@ def scan(
 ) -> None:
     """Faz 1: Mevcut albümleri ve kütüphaneyi tarar, thumbnail ve dHash üretir."""
     config = load_config(config_path)
-    asyncio.run(
-        run_scan(
-            config,
-            limit=limit,
-            skip_in_albums=skip_in_albums,
-            skip_videos=skip_videos,
-            sync_albums=not skip_album_sync,
-            resume=resume,
-            reset_cursor=reset_cursor,
-            force_full_album_sync=force_full_album_sync,
+    if backend != "google" or root is not None:
+        _import(config, backend, root, limit, skip_videos)
+    else:
+        asyncio.run(
+            run_scan(
+                config,
+                limit=limit,
+                skip_in_albums=skip_in_albums,
+                skip_videos=skip_videos,
+                sync_albums=not skip_album_sync,
+                resume=resume,
+                reset_cursor=reset_cursor,
+                force_full_album_sync=force_full_album_sync,
+            )
         )
-    )
 
 
 @app.command("sync-albums")
@@ -242,6 +308,8 @@ def geo_enrich_cmd(
 
 @app.command("analyze")
 def analyze(
+    provider: str | None = typer.Option(None, "--provider", help="Vision: gemini | ollama | openai_compat"),
+    shield: bool | None = typer.Option(None, "--sensitive-shield/--no-sensitive-shield"),
     limit: int | None = typer.Option(
         None,
         "--limit",
@@ -270,6 +338,7 @@ def analyze(
 ) -> None:
     """Faz 2: Ön filtreleme ve Gemini Vision (3x3 contact-sheet) ile görselleri analiz eder."""
     config = load_config(config_path)
+    _set_vision(config, provider, shield)
     env_target = Path.cwd() / ".env"
     try:
         run_analyze(
@@ -288,6 +357,7 @@ def analyze(
 
 @app.command("plan")
 def plan(
+    provider: str | None = typer.Option(None, "--provider", help="gemini | ollama | openai_compat"),
     min_album_size: int | None = typer.Option(
         None, "--min-album-size", min=1, help="Yeni çatı albümler için minimum fotoğraf sayısı."
     ),
@@ -345,6 +415,7 @@ def plan(
 ) -> None:
     """Faz 3: Vektör kümeleme, albüm eşleştirme ve dry-run plan.json üretimi."""
     config = load_config(config_path)
+    _set_vision(config, provider, None)
     env_target = Path.cwd() / ".env"
     try:
         run_plan(
@@ -488,15 +559,17 @@ def execute(
         )
     except (FileNotFoundError, SafetyViolationError) as exc:
         console.print(f"[bold red]Hata:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+        raise typer.Exit(code=map_exception_to_exit_code(exc)) from None
 
 
 @app.command("status")
 def status(
+    as_json: bool = typer.Option(False, "--json", help="Çıktıyı saf UTF-8 JSON olarak stdout'a yazdır."),
+    profile: str | None = typer.Option(None, "--profile", help="İzole profil adı (data/profiles/<ad>/)."),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
     """SQLite veritabanındaki albüm indeksi ve pipeline durumunu gösterir."""
-    config = load_config(config_path)
+    config = load_config(config_path, profile=profile)
     config.ensure_directories()
     with Database(config.resolve_path(config.paths.db_path)) as db:
         db.recompute_album_eligibility(
@@ -515,6 +588,18 @@ def status(
         saved_cursor = (
             db.get_scan_state(f"library_scan_cursor:{config.scan.library_source}") or ""
         ).strip()
+
+    if as_json:
+        emit_json_stdout(
+            {
+                "profile": profile or "default",
+                "stats": stats,
+                "run_history": run_history,
+                "api_usage_24h": api_usage,
+                "has_saved_cursor": bool(saved_cursor),
+            }
+        )
+        return
 
     album_table = Table(title="Albüm İndeksi")
     album_table.add_column("Metrik", style="cyan")
@@ -652,10 +737,10 @@ def backfill_taxonomy_cmd(
         run_backfill_taxonomy(config, limit=limit, batch_size=batch_size)
     except MissingApiKeyError as exc:
         _print_missing_api_key_panel(exc, env_target)
-        raise typer.Exit(code=1) from None
+        raise typer.Exit(code=map_exception_to_exit_code(exc)) from None
     except DailyQuotaExhaustedError as exc:
         console.print(f"[bold red]Günlük kota doldu:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+        raise typer.Exit(code=map_exception_to_exit_code(exc)) from None
 
 
 @app.command("cleanup")
@@ -687,11 +772,44 @@ def cleanup_cmd(
 
 @app.command("doctor")
 def doctor_cmd(
+    eval_offline: bool = typer.Option(
+        False,
+        "--eval-offline",
+        help="Çevrimdışı 4-profilli altın-set kümeleme kıyaslamasını (agglomerative/hdbscan/finch) çalıştır.",
+    ),
+    backup_db: Path | None = typer.Option(
+        None,
+        "--backup-db",
+        help="SQLite veritabanını çevrimiçi VACUUM INTO ile belirtilen yola yedekler ve integrity_check doğrular.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Çıktıyı saf UTF-8 JSON olarak stdout'a yazdır."),
+    profile: str | None = typer.Option(None, "--profile", help="İzole profil adı (data/profiles/<ad>/)."),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
     """Yapılandırma, API anahtarı, Chrome profili, SQLite bütünlüğü ve bekleyen kuyrukların sağlığını kontrol eder."""
-    config = load_config(config_path)
-    run_doctor(config, config_path=config_path)
+    import src.maintenance as maint_mod
+
+    config = load_config(config_path, profile=profile)
+    orig_console = maint_mod.console
+    if as_json:
+        maint_mod.console = Console(stderr=True, quiet=True)
+    try:
+        diag = run_doctor(config, config_path=config_path, eval_offline=eval_offline)
+    finally:
+        maint_mod.console = orig_console
+
+    if backup_db is not None:
+        db_file = config.resolve_path(config.paths.db_path)
+        if not db_file.exists():
+            if as_json:
+                emit_json_stdout({"ok": False, "error": f"DB not found: {db_file}"})
+            else:
+                console.print(f"[bold red]Hata:[/bold red] Veritabanı bulunamadı: {db_file}")
+            raise typer.Exit(code=EX_NOINPUT)
+        diag["backup"] = backup_sqlite_database(db_file, backup_db)
+
+    if as_json:
+        emit_json_stdout(diag)
 
 
 @app.command("estimate")
@@ -705,20 +823,111 @@ def estimate_cmd(
     embedding_provider: str | None = typer.Option(
         None, "--embedding-provider", help="Tahmin için embedding sağlayıcısı: gemini, ollama veya local_tfidf."
     ),
+    as_json: bool = typer.Option(False, "--json", help="Çıktıyı saf UTF-8 JSON olarak stdout'a yazdır."),
+    profile: str | None = typer.Option(None, "--profile", help="İzole profil adı (data/profiles/<ad>/)."),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
     """API isteği göndermeden analyze/plan/backfill-taxonomy için tahmini çağrı sayısını hesaplar."""
-    config = load_config(config_path)
-    run_estimate(
-        config,
-        skip_in_albums=skip_in_albums,
-        skip_videos=skip_videos,
-        embedding_provider=embedding_provider,
-    )
+    import src.maintenance as maint_mod
+
+    config = load_config(config_path, profile=profile)
+    orig_console = maint_mod.console
+    if as_json:
+        maint_mod.console = Console(stderr=True, quiet=True)
+    try:
+        est = run_estimate(
+            config,
+            skip_in_albums=skip_in_albums,
+            skip_videos=skip_videos,
+            embedding_provider=embedding_provider,
+        )
+    finally:
+        maint_mod.console = orig_console
+    if as_json:
+        emit_json_stdout(est)
+
+
+@app.command("export")
+def export_cmd(
+    fmt: str = typer.Option("geojson", "--format", "-f", help="Dışa aktarım biçimi: xmp, geojson veya bagit."),
+    output: Path = typer.Option(..., "--output", "-o", help="Çıktı dosyası (geojson) veya klasörü (xmp/bagit)."),
+    taxonomy: Path | None = typer.Option(None, "--taxonomy", help="İsteğe bağlı SKOS taxonomy.yaml dosyası."),
+    as_json: bool = typer.Option(False, "--json", help="Çıktıyı saf UTF-8 JSON olarak stdout'a yazdır."),
+    profile: str | None = typer.Option(None, "--profile", help="İzole profil adı."),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Kütüphane metaverilerini açık standartlarda (ISO 16684-1 XMP, RFC 7946 GeoJSON, RFC 8493 BagIt) dışa aktarır."""
+    config = load_config(config_path, profile=profile)
+    concepts = None
+    if taxonomy is not None:
+        try:
+            concepts = load_taxonomy_yaml(taxonomy).concepts
+        except (FileNotFoundError, TaxonomyValidationError) as exc:
+            console.print(f"[bold red]Taksonomi hatası:[/bold red] {exc}")
+            raise typer.Exit(code=EX_DATAERR) from None
+
+    norm_fmt = fmt.strip().lower()
+    with Database(config.resolve_path(config.paths.db_path)) as db:
+        if norm_fmt == "xmp":
+            res = export_xmp_sidecars(db, output, concepts=concepts, language=config.vision.language)
+        elif norm_fmt == "geojson":
+            res = export_geojson(db, output)
+        elif norm_fmt == "bagit":
+            res = export_bagit_archive(
+                db,
+                output,
+                plan_path=config.resolve_path(config.paths.plan_path),
+                taxonomy_path=taxonomy,
+            )
+        else:
+            console.print(f"[bold red]Geçersiz format:[/bold red] '{fmt}'. xmp, geojson veya bagit kullanın.")
+            raise typer.Exit(code=EX_DATAERR)
+
+    if as_json:
+        emit_json_stdout(res)
+    else:
+        console.print(f"[bold green]Dışa aktarım tamamlandı ({norm_fmt}):[/bold green] {res}")
+
+
+@app.command("verify-archive")
+def verify_archive_cmd(
+    archive_dir: Path = typer.Argument(..., help="Doğrulanacak RFC 8493 BagIt arşiv dizini."),
+    as_json: bool = typer.Option(False, "--json", help="Çıktıyı saf UTF-8 JSON olarak stdout'a yazdır."),
+) -> None:
+    """RFC 8493 BagIt arşivinin SHA-256 manifest bütünlüğünü doğrular (bit-rot kontrolü)."""
+    res = verify_bagit_archive(archive_dir)
+    if as_json:
+        emit_json_stdout(res)
+    elif res["valid"]:
+        console.print(
+            f"[bold green]Arşiv doğrulandı:[/bold green] {res['checked_files']} dosya SHA-256 ile eşleşti."
+        )
+    else:
+        console.print(f"[bold red]Arşiv bütünlük hatası:[/bold red] {res['errors']}")
+    if not res["valid"]:
+        raise typer.Exit(code=EX_DATAERR)
+
+
+@app.command("mcp")
+def mcp_cmd(
+    profile: str | None = typer.Option(None, "--profile", help="İzole profil adı."),
+    config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
+) -> None:
+    """Salt-okunur yerel stdio MCP (JSON-RPC 2.0) sunucusunu başlatır (tüm loglar stderr'e yönlendirilir)."""
+    config = load_config(config_path, profile=profile)
+    db_path = config.resolve_path(config.paths.db_path)
+    if not db_path.exists():
+        print(f"SQLite database not found: {db_path}", file=sys.stderr)
+        raise typer.Exit(code=EX_NOINPUT)
+    ReadOnlyMcpServer(db_path).serve_stdio()
 
 
 @app.command("run")
 def run_pipeline_cmd(
+    backend: str = typer.Option("google", "--backend", help="google | local | takeout"),
+    root: Path | None = typer.Option(None, "--root", exists=True, file_okay=False),
+    provider: str | None = typer.Option(None, "--provider", help="Vision: gemini | ollama | openai_compat"),
+    shield: bool | None = typer.Option(None, "--sensitive-shield/--no-sensitive-shield"),
     limit: int = typer.Option(200, "--limit", "-n", min=1, help="Tarama adımında kuyruğa alınacak fotoğraf sayısı."),
     resume: bool = typer.Option(True, "--resume/--no-resume", help="Taramada kaldığı imleçten devam et."),
     skip_in_albums: bool | None = typer.Option(
@@ -745,18 +954,22 @@ def run_pipeline_cmd(
 ) -> None:
     """Güvenli uçtan uca dry-run orkestratörü: scan -> analyze -> plan -> preview (execute çalıştırmaz)."""
     config = load_config(config_path)
+    _set_vision(config, provider, shield)
     env_target = Path.cwd() / ".env"
 
     console.rule("[bold cyan]Adım 1/3 — Tarama (scan)[/bold cyan]")
-    asyncio.run(
-        run_scan(
-            config,
-            limit=limit,
-            skip_in_albums=skip_in_albums,
-            skip_videos=skip_videos,
-            resume=resume,
+    if backend != "google" or root is not None:
+        _import(config, backend, root, limit, skip_videos)
+    else:
+        asyncio.run(
+            run_scan(
+                config,
+                limit=limit,
+                skip_in_albums=skip_in_albums,
+                skip_videos=skip_videos,
+                resume=resume,
+            )
         )
-    )
 
     console.rule("[bold cyan]Adım 2/3 — Görsel Analiz (analyze)[/bold cyan]")
     try:

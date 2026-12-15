@@ -27,10 +27,18 @@ _WHATSAPP_FILENAME_RE = re.compile(
     r"^(?:IMG|VID)-(\d{8})-WA(\d+)(?:\.[A-Za-z0-9]{1,5})?$",
     re.IGNORECASE,
 )
-_MESSAGING_FILENAME_RE = re.compile(
-    r"^(?:(?:IMG|VID)-\d{8}-WA\d+|photo_\d{4}-\d{2}-\d{2}|signal-\d{4}-\d{2}-\d{2})",
+_WHATSAPP_MODERN_FILENAME_RE = re.compile(
+    r"^WhatsApp\s+(?:Image|Video)\s+(\d{4})-(\d{2})-(\d{2})\s+at\s+(\d{1,2})\.(\d{2})\.(\d{2})(?:\s*(AM|PM))?",
     re.IGNORECASE,
 )
+_MESSAGING_FILENAME_RE = re.compile(
+    r"^(?:(?:IMG|VID)-\d{8}-WA\d+|WhatsApp\s+(?:Image|Video)\s+\d{4}-\d{2}-\d{2}|photo_\d{4}-\d{2}-\d{2}|signal-\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+RAW_EXTENSIONS: frozenset[str] = frozenset(
+    {".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw"}
+)
+_PAIR_SUFFIX_RE = re.compile(r"(?:(?:-EDIT|_EDIT|\.MP|\.COVER|~\d+)|(?:\s*\(\d+\)))$", re.IGNORECASE)
 _CAMERA_FILENAME_RE = re.compile(
     r"^(?:PXL_|IMG_\d|VID_\d|DSC[_-]?\d|DCIM|MVIMG_|CAM_|20\d{6}[_-]\d{6})",
     re.IGNORECASE,
@@ -46,7 +54,7 @@ def _valid_datetime_ms(
     minute: int = 0,
     second: int = 0,
 ) -> int | None:
-    if not (1990 <= year <= 2039):
+    if not (1900 <= year <= 2039):
         return None
     try:
         dt = datetime(year, month, day, hour, minute, second, tzinfo=UTC)
@@ -98,6 +106,24 @@ def parse_date_from_filename(file_name: str | None) -> int | None:
     if not stem or _UUID_STEM_RE.match(stem) or _HEX_BLOB_STEM_RE.match(stem):
         return None
 
+    # Modern WhatsApp Desktop/iOS/Android: "WhatsApp Image 2025-05-14 at 18.30.05.jpeg" (incl. optional AM/PM)
+    wa_modern = _WHATSAPP_MODERN_FILENAME_RE.match(base)
+    if wa_modern:
+        year = int(wa_modern.group(1))
+        month = int(wa_modern.group(2))
+        day = int(wa_modern.group(3))
+        hour = int(wa_modern.group(4))
+        minute = int(wa_modern.group(5))
+        second = int(wa_modern.group(6))
+        ampm = (wa_modern.group(7) or "").upper()
+        if ampm == "PM" and 1 <= hour <= 11:
+            hour += 12
+        elif ampm == "AM" and hour == 12:
+            hour = 0
+        ts_ms = _valid_datetime_ms(year, month, day, hour, minute, second)
+        if ts_ms is not None:
+            return ts_ms
+
     sequences = [m.group(0) for m in _DIGIT_SEQ_RE.finditer(stem)]
     if not sequences:
         return None
@@ -125,7 +151,7 @@ def parse_date_from_filename(file_name: str | None) -> int | None:
                 return base_ms
 
         # Case 3: Separated components YYYY MM DD [HH [MM [SS]]]
-        if len(seq) == 4 and 1990 <= int(seq) <= 2039 and idx + 2 < len(sequences):
+        if len(seq) == 4 and 1900 <= int(seq) <= 2039 and idx + 2 < len(sequences):
             m_seq = sequences[idx + 1]
             d_seq = sequences[idx + 2]
             if len(m_seq) == 2 and len(d_seq) == 2:
@@ -185,7 +211,7 @@ def classify_media_source(
     base = Path((file_name or "").strip()).name
     if not base:
         return "other"
-    if _WHATSAPP_FILENAME_RE.match(base):
+    if _WHATSAPP_FILENAME_RE.match(base) or _WHATSAPP_MODERN_FILENAME_RE.match(base):
         return "whatsapp"
     if _MESSAGING_FILENAME_RE.match(base):
         return "messaging"
@@ -196,6 +222,22 @@ def classify_media_source(
     if _UUID_STEM_RE.match(stem) or _HEX_BLOB_STEM_RE.match(stem):
         return "social_dl"
     return "other"
+
+
+def is_raw_photo_filename(file_name: str | None) -> bool:
+    """Return True if filename has a known camera RAW extension (.dng, .cr2, .nef, .arw, etc.)."""
+    if not file_name:
+        return False
+    return Path(file_name.strip()).suffix.lower() in RAW_EXTENSIONS
+
+
+def normalize_pair_stem(file_name: str | None) -> str:
+    """Normalize filename stem for RAW+JPEG and Live Photo / edited-copy pairing."""
+    if not file_name:
+        return ""
+    stem = Path(file_name.strip()).stem
+    cleaned = _PAIR_SUFFIX_RE.sub("", stem).strip()
+    return cleaned.casefold()
 
 
 def compute_people_jaccard(set_a: set[str], set_b: set[str]) -> float:

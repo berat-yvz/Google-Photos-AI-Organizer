@@ -14,9 +14,11 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
+from src.atomic_io import atomic_write_text, inspect_pipeline_lock
 from src.config import AppConfig
 from src.database import Database
-from src.embeddings import resolve_effective_embedding_spec
+from src.embeddings import MRL_SUPPORTED_MODELS, resolve_effective_embedding_spec
+from src.logging_utils import prune_old_logs
 
 console = Console()
 
@@ -44,6 +46,54 @@ def run_backfill_metadata(config: AppConfig) -> dict[str, int]:
     tbl.add_row("Kalan taken_at_ms=NULL Kayıt", str(result["remaining_missing_taken_at"]))
     console.print(tbl)
     return result
+
+
+def evict_thumbnail_cache_lru(
+    thumbs_dir: Path,
+    max_mb: int,
+    *,
+    execute: bool = False,
+) -> tuple[int, int, int]:
+    """
+    Evict oldest-mtime thumbnail files when cache exceeds `max_mb` (LRU budget cap, WP-3.1).
+    Returns (candidate_count, candidate_bytes, deleted_count).
+    """
+    if max_mb <= 0 or not thumbs_dir.exists():
+        return 0, 0, 0
+
+    max_bytes = int(max_mb) * 1024 * 1024
+    entries: list[tuple[float, int, Path]] = []
+    total_bytes = 0
+    for p in thumbs_dir.rglob("*"):
+        if not p.is_file():
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        entries.append((st.st_mtime, st.st_size, p))
+        total_bytes += st.st_size
+
+    if total_bytes <= max_bytes:
+        return 0, 0, 0
+
+    # Oldest mtime first (LRU eviction)
+    entries.sort(key=lambda t: t[0])
+    to_evict: list[tuple[int, Path]] = []
+    reclaimed = 0
+    for _, sz, p in entries:
+        if total_bytes - reclaimed <= max_bytes:
+            break
+        to_evict.append((sz, p))
+        reclaimed += sz
+
+    deleted = 0
+    if execute:
+        for _, p in to_evict:
+            with contextlib.suppress(OSError):
+                p.unlink()
+                deleted += 1
+    return len(to_evict), reclaimed, deleted
 
 
 def run_cleanup(
@@ -103,7 +153,25 @@ def run_cleanup(
             with Database(db_path) as db:
                 db.clear_thumb_paths_for_keys(deleted_keys)
 
-    total_bytes = cs_bytes + thumb_bytes
+    logs_dir = config.resolve_path(config.paths.logs_dir)
+    stale_log_files, stale_log_bytes, deleted_stale_logs = prune_old_logs(
+        logs_dir,
+        retention_days=30,
+        execute=execute,
+    )
+    thumbs_dir = config.resolve_path(config.paths.thumbnails_dir)
+    lru_thumb_files, lru_thumb_bytes, deleted_lru_thumbs = evict_thumbnail_cache_lru(
+        thumbs_dir,
+        config.paths.thumbnail_cache_max_mb,
+        execute=execute,
+    )
+
+    fts_maintenance: dict[str, Any] = {"fts_integrity_ok": True, "error": ""}
+    if db_path.exists():
+        with Database(db_path) as db:
+            fts_maintenance = db.maintain_fts_index(merge_pages=200)
+
+    total_bytes = cs_bytes + thumb_bytes + stale_log_bytes + lru_thumb_bytes
     mode_label = "Uygulandı (--execute)" if execute else "Dry-Run Önizleme"
     tbl = Table(title=f"Önbellek Temizliği ({mode_label})")
     tbl.add_column("Kategori", style="cyan")
@@ -119,9 +187,28 @@ def run_cleanup(
         str(deleted_thumbs if execute else len(thumb_candidates)),
         f"{thumb_bytes / (1024 * 1024):.2f}",
     )
-    tbl.add_row("Toplam", str((deleted_cs + deleted_thumbs) if execute else (len(cs_files) + len(thumb_candidates))), f"{total_bytes / (1024 * 1024):.2f}")
+    tbl.add_row(
+        "Eski Günlük Dosyaları (>30 gün, logs/)",
+        str(deleted_stale_logs if execute else stale_log_files),
+        f"{stale_log_bytes / (1024 * 1024):.2f}",
+    )
+    if lru_thumb_files:
+        tbl.add_row(
+            f"Thumbnail LRU Bütçe Aşımı (>{config.paths.thumbnail_cache_max_mb} MB)",
+            str(deleted_lru_thumbs if execute else lru_thumb_files),
+            f"{lru_thumb_bytes / (1024 * 1024):.2f}",
+        )
+    tbl.add_row(
+        "Toplam",
+        str(
+            (deleted_cs + deleted_thumbs + deleted_stale_logs + deleted_lru_thumbs)
+            if execute
+            else (len(cs_files) + len(thumb_candidates) + stale_log_files + lru_thumb_files)
+        ),
+        f"{total_bytes / (1024 * 1024):.2f}",
+    )
     console.print(tbl)
-    if not execute and (cs_files or thumb_candidates):
+    if not execute and (cs_files or thumb_candidates or stale_log_files or lru_thumb_files):
         console.print("[dim]Silme işlemini onaylamak için `--execute` ekleyin.[/dim]")
 
     return {
@@ -132,7 +219,125 @@ def run_cleanup(
         "completed_thumb_files": len(thumb_candidates),
         "completed_thumb_bytes": thumb_bytes,
         "deleted_completed_thumbs": deleted_thumbs,
+        "stale_log_files": stale_log_files,
+        "stale_log_bytes": stale_log_bytes,
+        "deleted_stale_logs": deleted_stale_logs,
+        "lru_thumb_files": lru_thumb_files,
+        "lru_thumb_bytes": lru_thumb_bytes,
+        "deleted_lru_thumbs": deleted_lru_thumbs,
+        "fts_integrity_ok": bool(fts_maintenance.get("fts_integrity_ok", True)),
         "total_bytes": total_bytes,
+    }
+
+
+def compute_library_health_score(db: Database) -> dict[str, Any]:
+    """
+    Compute deterministic 0-100 composite Library Health Score + top 3 maintenance recipes (WP-3.2).
+    """
+    row = db.conn.execute(
+        """
+        SELECT COUNT(*) AS total,
+               SUM(CASE WHEN is_video = 0 THEN 1 ELSE 0 END) AS non_video,
+               SUM(CASE WHEN is_video = 0 AND (status = 'organized' OR in_existing_album = 1) THEN 1 ELSE 0 END) AS organized,
+               SUM(CASE WHEN is_video = 0 AND status IN ('analyzed', 'planned', 'organized') THEN 1 ELSE 0 END) AS analyzed_plus,
+               SUM(CASE WHEN taken_at_ms IS NOT NULL THEN 1 ELSE 0 END) AS has_ts,
+               SUM(CASE WHEN geo_city IS NOT NULL AND geo_city != '' THEN 1 ELSE 0 END) AS has_geo
+        FROM photos
+        """
+    ).fetchone()
+    total = int(row["total"] or 0) if row else 0
+    non_video = int(row["non_video"] or 0) if row else 0
+    organized = int(row["organized"] or 0) if row else 0
+    analyzed_plus = int(row["analyzed_plus"] or 0) if row else 0
+    has_ts = int(row["has_ts"] or 0) if row else 0
+    has_geo = int(row["has_geo"] or 0) if row else 0
+
+    va_row = db.conn.execute(
+        """
+        SELECT COUNT(*) AS va_total,
+               SUM(CASE WHEN is_noise = 0 AND embedding_blob IS NOT NULL THEN 1 ELSE 0 END) AS embedded,
+               SUM(CASE WHEN is_noise = 0 THEN 1 ELSE 0 END) AS non_noise,
+               SUM(CASE WHEN primary_domain != 'other' OR activity_label != '' THEN 1 ELSE 0 END) AS rich_tax
+        FROM vision_analyses
+        """
+    ).fetchone()
+    va_total = int(va_row["va_total"] or 0) if va_row else 0
+    embedded = int(va_row["embedded"] or 0) if va_row else 0
+    non_noise = int(va_row["non_noise"] or 0) if va_row else 0
+    rich_tax = int(va_row["rich_tax"] or 0) if va_row else 0
+
+    chk = db.conn.execute("PRAGMA quick_check").fetchone()
+    db_ok = bool(chk and str(chk[0]) == "ok")
+    fts_res = db.maintain_fts_index(merge_pages=64)
+    fts_ok = bool(fts_res.get("fts_integrity_ok", False))
+
+    if total == 0:
+        return {
+            "score": 100 if (db_ok and fts_ok) else 50,
+            "total_photos": 0,
+            "organized_ratio": 1.0,
+            "analyzed_ratio": 1.0,
+            "metadata_ratio": 1.0,
+            "embedding_ratio": 1.0,
+            "fts_integrity_ok": fts_ok,
+            "recommendations": ["Kütüphane henüz taranmadı; `python main.py scan` ile başlayın."],
+        }
+
+    denom_nv = max(1, non_video)
+    organized_ratio = organized / denom_nv
+    analyzed_ratio = analyzed_plus / denom_nv
+    ts_ratio = has_ts / max(1, total)
+    geo_ratio = has_geo / max(1, total)
+    metadata_ratio = 0.70 * ts_ratio + 0.30 * geo_ratio
+    embedding_ratio = (embedded / non_noise) if non_noise > 0 else 1.0
+    taxonomy_ratio = (rich_tax / va_total) if va_total > 0 else 1.0
+
+    score = int(
+        round(
+            30.0 * organized_ratio
+            + 25.0 * analyzed_ratio
+            + 20.0 * metadata_ratio
+            + 15.0 * (0.60 * embedding_ratio + 0.40 * taxonomy_ratio)
+            + (6.0 if db_ok else 0.0)
+            + (4.0 if fts_ok else 0.0)
+        )
+    )
+    score = max(0, min(100, score))
+
+    # Rank highest-impact concrete maintenance recipes and pick top 3
+    recs: list[tuple[float, str]] = []
+    if not db_ok or not fts_ok:
+        recs.append((100.0, "SQLite/FTS5 bütünlük uyarısı tespit edildi: `python main.py cleanup --execute` çalıştırın."))
+    pending_un = non_video - analyzed_plus
+    if pending_un > 0:
+        recs.append((25.0 * (1.0 - analyzed_ratio), f"{pending_un} fotoğraf analiz bekliyor: `python main.py analyze` çalıştırın."))
+    unembedded = max(0, non_noise - embedded)
+    if unembedded > 0:
+        recs.append((15.0 * (1.0 - embedding_ratio), f"{unembedded} analiz edilmiş fotoğraf vektör bekliyor: `python main.py plan` çalıştırın."))
+    missing_ts = max(0, total - has_ts)
+    if missing_ts > 0:
+        recs.append((14.0 * (1.0 - ts_ratio), f"{missing_ts} fotoğrafta `taken_at_ms` eksik: `python main.py backfill-metadata` çalıştırın."))
+    legacy_tax = max(0, va_total - rich_tax)
+    if legacy_tax > 0:
+        recs.append((10.0 * (1.0 - taxonomy_ratio), f"{legacy_tax} kayıt eski taksonomide: `python main.py backfill-taxonomy` çalıştırın."))
+    unorganized = max(0, non_video - organized)
+    if unorganized > 0:
+        recs.append((30.0 * (1.0 - organized_ratio), f"{unorganized} fotoğraf henüz bir albüme eklenmemiş: planı onaylayıp `execute` çalıştırın."))
+
+    recs.sort(key=lambda item: -item[0])
+    top3 = [msg for _, msg in recs[:3]]
+    if not top3:
+        top3 = ["Kütüphane sağlığı mükemmel; acil bakım gerekmiyor."]
+
+    return {
+        "score": score,
+        "total_photos": total,
+        "organized_ratio": round(organized_ratio, 4),
+        "analyzed_ratio": round(analyzed_ratio, 4),
+        "metadata_ratio": round(metadata_ratio, 4),
+        "embedding_ratio": round(embedding_ratio, 4),
+        "fts_integrity_ok": fts_ok,
+        "recommendations": top3,
     }
 
 
@@ -147,7 +352,12 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
-def run_doctor(config: AppConfig, *, config_path: Path = Path("config.yaml")) -> dict[str, Any]:
+def run_doctor(
+    config: AppConfig,
+    *,
+    config_path: Path = Path("config.yaml"),
+    eval_offline: bool = False,
+) -> dict[str, Any]:
     """Run offline configuration, environment, SQLite integrity, and backlog health checks."""
     load_dotenv(override=False)
     config.ensure_directories()
@@ -160,6 +370,7 @@ def run_doctor(config: AppConfig, *, config_path: Path = Path("config.yaml")) ->
     cs_dir = config.resolve_path(config.paths.contact_sheets_dir)
 
     sqlite_integrity = "missing"
+    schema_version = 0
     pending_count = 0
     unembedded_non_noise = 0
     missing_taken_at = 0
@@ -167,11 +378,40 @@ def run_doctor(config: AppConfig, *, config_path: Path = Path("config.yaml")) ->
     total_videos = 0
     skipped_videos = 0
     total_photos = 0
+    unfinished_plan_pending = 0
+    unfinished_plan_failed = 0
+    health_summary: dict[str, Any] = {
+        "score": 100,
+        "fts_integrity_ok": True,
+        "recommendations": [],
+    }
+    lock_info = inspect_pipeline_lock(db_path.parent / ".pipeline.lock")
+    wal_exists = Path(f"{db_path}-wal").exists()
 
     if db_path.exists():
         with Database(db_path) as db:
+            schema_version = db.schema_version
             chk_row = db.conn.execute("PRAGMA quick_check").fetchone()
             sqlite_integrity = str(chk_row[0]) if chk_row else "unknown"
+            health_summary = compute_library_health_score(db)
+            db.record_health_snapshot(
+                health_score=int(health_summary["score"]),
+                total_photos=int(health_summary.get("total_photos") or 0),
+                organized_ratio=float(health_summary.get("organized_ratio") or 0.0),
+                metadata_ratio=float(health_summary.get("metadata_ratio") or 0.0),
+                details={"recommendations": health_summary.get("recommendations") or []},
+            )
+            pa_row = db.conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN execution_status = 'pending' THEN 1 ELSE 0 END) AS p_cnt,
+                    SUM(CASE WHEN execution_status = 'failed' THEN 1 ELSE 0 END) AS f_cnt
+                FROM plan_actions
+                """
+            ).fetchone()
+            if pa_row is not None:
+                unfinished_plan_pending = int(pa_row["p_cnt"] or 0)
+                unfinished_plan_failed = int(pa_row["f_cnt"] or 0)
             row = db.conn.execute(
                 """
                 SELECT
@@ -224,7 +464,23 @@ def run_doctor(config: AppConfig, *, config_path: Path = Path("config.yaml")) ->
     tbl.add_row("Yapılandırma Dosyası", f"{config_path} ({'mevcut' if Path(config_path).exists() else 'varsayılan'})")
     tbl.add_row("GEMINI_API_KEY / .env", f"{'Tanımlı' if api_key_set else 'Eksik'} ('.env': {'var' if env_exists else 'yok'})")
     tbl.add_row("Chrome Oturum Profili", f"{'Hazır' if chrome_dir.exists() else 'Henüz oluşturulmadı'} ({chrome_dir})")
-    tbl.add_row("SQLite Bütünlüğü (quick_check)", f"[green]{sqlite_integrity}[/green]" if sqlite_integrity == "ok" else sqlite_integrity)
+    tbl.add_row(
+        "SQLite Bütünlüğü (quick_check)",
+        f"[green]{sqlite_integrity}[/green] (v{schema_version}, WAL: {'aktif' if wal_exists else 'kapalı'})"
+        if sqlite_integrity == "ok"
+        else sqlite_integrity,
+    )
+    tbl.add_row(
+        "Süreçler Arası Kilit (.pipeline.lock)",
+        f"[yellow]Kilitli (faz={lock_info['holder_phase']}, PID={lock_info['holder_pid']})[/yellow]"
+        if lock_info["locked"]
+        else "[green]Serbest[/green]",
+    )
+    if unfinished_plan_pending or unfinished_plan_failed:
+        tbl.add_row(
+            "Yarım Kalmış Plan Checkpoint'i",
+            f"pending={unfinished_plan_pending}, failed={unfinished_plan_failed}",
+        )
     tbl.add_row("Video Politikası (skip_videos)", f"{config.vision.skip_videos} (Toplam video: {total_videos}, Atlanan: {skipped_videos})")
     tbl.add_row("Aktif Embedding Sağlayıcısı", f"{config.vision.embedding_provider} ({config.clustering.algorithm})")
     if config.vision.embedding_provider == "gemini" and config.vision.embedding_output_dim is None:
@@ -233,14 +489,27 @@ def run_doctor(config: AppConfig, *, config_path: Path = Path("config.yaml")) ->
     tbl.add_row("Embedding Bekleyen (non-noise)", str(unembedded_non_noise))
     tbl.add_row("Eksik taken_at_ms", str(missing_taken_at))
     tbl.add_row("Eski Taksonomi (backfill-taxonomy)", str(legacy_taxonomy))
+    tbl.add_row(
+        "Kütüphane Sağlık Skoru",
+        f"[bold green]{health_summary['score']}/100[/bold green] (FTS5: {'ok' if health_summary.get('fts_integrity_ok') else 'uyarı'})",
+    )
     tbl.add_row("Disk Kullanımı", f"DB: {db_bytes / (1024 * 1024):.1f} MB · Thumbnails: {thumbs_bytes / (1024 * 1024):.1f} MB · Contact Sheets: {cs_bytes / (1024 * 1024):.1f} MB")
     console.print(tbl)
 
-    return {
+    result: dict[str, Any] = {
         "api_key_set": api_key_set,
         "env_exists": env_exists,
         "chrome_profile_exists": chrome_dir.exists(),
         "sqlite_integrity": sqlite_integrity,
+        "schema_version": schema_version,
+        "health_score": int(health_summary["score"]),
+        "fts_integrity_ok": bool(health_summary.get("fts_integrity_ok", True)),
+        "health_recommendations": list(health_summary.get("recommendations") or []),
+        "pipeline_locked": bool(lock_info["locked"]),
+        "pipeline_lock_pid": lock_info["holder_pid"],
+        "wal_exists": wal_exists,
+        "unfinished_plan_pending": unfinished_plan_pending,
+        "unfinished_plan_failed": unfinished_plan_failed,
         "total_photos": total_photos,
         "pending_count": pending_count,
         "unembedded_non_noise": unembedded_non_noise,
@@ -252,6 +521,30 @@ def run_doctor(config: AppConfig, *, config_path: Path = Path("config.yaml")) ->
         "thumbs_bytes": thumbs_bytes,
         "contact_sheets_bytes": cs_bytes,
     }
+    if eval_offline:
+        from src.offline_eval import run_offline_golden_eval
+
+        eval_results = run_offline_golden_eval()
+        eval_tbl = Table(title="Çevrimdışı Altın-Set Kıyaslama Özeti (--eval-offline)")
+        eval_tbl.add_column("Profil", style="cyan")
+        eval_tbl.add_column("Algoritma", style="white")
+        eval_tbl.add_column("ARI", justify="right", style="bold green")
+        eval_tbl.add_column("AMI", justify="right")
+        eval_tbl.add_column("B-Cubed F1", justify="right")
+        eval_tbl.add_column("Coverage", justify="right")
+        for prof_name, algos in eval_results.items():
+            for algo_name, metrics in algos.items():
+                eval_tbl.add_row(
+                    prof_name,
+                    algo_name,
+                    f"{metrics['ari']:.3f}",
+                    f"{metrics['ami']:.3f}",
+                    f"{metrics['bcubed_f1']:.3f}",
+                    f"{metrics['coverage']:.3f}",
+                )
+        console.print(eval_tbl)
+        result["offline_eval"] = eval_results
+    return result
 
 
 def run_estimate(
@@ -265,7 +558,7 @@ def run_estimate(
     config.ensure_directories()
     eff_skip_albums = config.vision.skip_in_albums if skip_in_albums is None else skip_in_albums
     eff_skip_videos = config.vision.skip_videos if skip_videos is None else skip_videos
-    eff_provider, eff_model, _ = resolve_effective_embedding_spec(
+    eff_provider, eff_model, eff_expected_dim = resolve_effective_embedding_spec(
         config, embedding_provider=embedding_provider
     )
 
@@ -305,6 +598,26 @@ def run_estimate(
                 else math.ceil(vision_needed / per_sheet)
             )
 
+            def _needs_remote_embed(blob: Any, stored_model: Any, stored_dim: Any) -> bool:
+                if eff_provider == "local_tfidf":
+                    return False
+                if not blob:
+                    return True
+                if stored_model is None:
+                    # Legacy untagged blob: treat as incompatible when switching away from gemini or dim mismatch
+                    if eff_provider != "gemini":
+                        return True
+                    if eff_expected_dim is not None and stored_dim is not None and int(stored_dim) != eff_expected_dim:
+                        return not (eff_model in MRL_SUPPORTED_MODELS and int(stored_dim) > eff_expected_dim)
+                    return False
+                if str(stored_model) != eff_model:
+                    return True
+                if eff_expected_dim is not None:
+                    actual_dim = int(stored_dim) if stored_dim is not None else (len(blob) // 4)
+                    if actual_dim != eff_expected_dim:
+                        return not (eff_model in MRL_SUPPORTED_MODELS and actual_dim > eff_expected_dim)
+                return False
+
             target_albums = db.get_target_albums_for_planning(
                 include_shared=config.albums.allow_shared_album_writes,
                 only_eligible=True,
@@ -312,8 +625,7 @@ def run_estimate(
             albums_need_emb = sum(
                 1
                 for a in target_albums
-                if eff_provider != "local_tfidf"
-                and (not a["centroid_blob"] or (a["embedding_model"] and a["embedding_model"] != eff_model))
+                if _needs_remote_embed(a["centroid_blob"], a["embedding_model"], a["embedding_dim"])
             )
             analyzed_rows = db.get_analyzed_photos_for_planning(
                 skip_in_albums=eff_skip_albums,
@@ -322,9 +634,8 @@ def run_estimate(
             photos_need_emb = sum(
                 1
                 for r in analyzed_rows
-                if eff_provider != "local_tfidf"
-                and not r["is_noise"]
-                and (not r["embedding_blob"] or (r["embedding_model"] and r["embedding_model"] != eff_model))
+                if not r["is_noise"]
+                and _needs_remote_embed(r["embedding_blob"], r["embedding_model"], r["embedding_dim"])
             )
             batch_lim = 100 if eff_provider == "gemini" else 32
             if eff_provider != "local_tfidf":
@@ -384,7 +695,7 @@ def _upsert_env_var(env_path: Path, key: str, value: str) -> None:
             new_lines.append(line)
     if not replaced:
         new_lines.append(f"{key}={value}")
-    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    atomic_write_text(env_path, "\n".join(new_lines) + "\n", encoding="utf-8")
 
 
 def run_setup(
@@ -446,7 +757,8 @@ def run_setup(
     vision_sec["skip_videos"] = eff_skip_vid
     scan_sec["skip_videos"] = eff_skip_vid
 
-    config_path.write_text(
+    atomic_write_text(
+        config_path,
         yaml.safe_dump(raw_cfg, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
@@ -516,6 +828,29 @@ def compare_plan_files(plan_a_path: Path, plan_b_path: Path) -> dict[str, Any]:
     sum_a = _summarize(doc_a)
     sum_b = _summarize(doc_b)
 
+    # Stability ARI and reassignment (churn) rate over overlapping media_keys
+    from sklearn.metrics import adjusted_rand_score
+
+    def _assign_map(doc: PlanDocument) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for act in doc.actions:
+            tgt = (act.target_album_title or "").strip().casefold()
+            out[act.media_key] = f"{act.action_type}:{tgt}"
+        return out
+
+    map_a = _assign_map(doc_a)
+    map_b = _assign_map(doc_b)
+    common_keys = sorted(set(map_a) & set(map_b))
+    if common_keys:
+        la = [map_a[k] for k in common_keys]
+        lb = [map_b[k] for k in common_keys]
+        stability_ari = float(adjusted_rand_score(la, lb))
+        changed = sum(1 for a_val, b_val in zip(la, lb, strict=True) if a_val != b_val)
+        reassignment_rate = changed / len(common_keys)
+    else:
+        stability_ari = 0.0
+        reassignment_rate = 0.0
+
     tbl = Table(title="Plan Karşılaştırması")
     tbl.add_column("Metrik", style="cyan")
     tbl.add_column(plan_a_path.name, justify="right", style="white")
@@ -531,9 +866,17 @@ def compare_plan_files(plan_a_path: Path, plan_b_path: Path) -> dict[str, Any]:
         ("İnceleme (unassigned_review)", str(sum_a["unassigned_review"]), str(sum_b["unassigned_review"]), f"{sum_b['unassigned_review'] - sum_a['unassigned_review']:+d}"),
         ("Farklı Hedef Albüm Sayısı", str(sum_a["distinct_albums"]), str(sum_b["distinct_albums"]), f"{sum_b['distinct_albums'] - sum_a['distinct_albums']:+d}"),
         ("Ortalama Benzerlik", f"{sum_a['avg_similarity']:.3f}", f"{sum_b['avg_similarity']:.3f}", f"{sum_b['avg_similarity'] - sum_a['avg_similarity']:+.3f}"),
+        ("Ortak Kararlılık (stability_ari)", "-", f"{stability_ari:.3f}", f"ortak={len(common_keys)}"),
+        ("Yeniden Atama Oranı (churn)", "-", f"{reassignment_rate:.1%}", "-"),
     ]
     for label, va, vb, diff in rows:
         tbl.add_row(label, va, vb, diff)
     console.print(tbl)
 
-    return {"plan_a": sum_a, "plan_b": sum_b}
+    return {
+        "plan_a": sum_a,
+        "plan_b": sum_b,
+        "common_photos": len(common_keys),
+        "stability_ari": round(stability_ari, 4),
+        "reassignment_rate": round(reassignment_rate, 4),
+    }

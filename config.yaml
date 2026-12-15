@@ -45,13 +45,19 @@ albums:
   write_batch_size: 250
 
 vision:
+  provider: "gemini"
+  sensitive_shield: true
   language: "tr"
   model: "gemini-3.5-flash-lite"
   fallback_model: "gemma-4-31b-it"
+  fallback_models:
+    - "gemini-2.5-flash-lite"
+    - "gemini-2.5-flash"
+    - "gemma-4-31b-it"
   text_model: "gemma-4-31b-it"
   embedding_provider: "gemini"
   embedding_model: "gemini-embedding-001"
-  embedding_output_dim: null
+  embedding_output_dim: 768
   ollama_base_url: "http://127.0.0.1:11434"
   ollama_embedding_model: "bge-m3"
   mode: "contact_sheet"
@@ -74,6 +80,8 @@ vision:
   max_retries: 5
   request_delay_sec: 0.0
   noise_policy: "separate_albums"
+  hybrid_router_threshold: 0.92
+  enable_llm_decision_cache: true
 
 clustering:
   algorithm: "agglomerative"
@@ -85,6 +93,12 @@ clustering:
   min_trip_album_size: 12
   min_event_album_size: 12
   min_people_album_size: 15
+  tail_aware_min_album_size: 18
+  tail_aware_cohesion_bonus: 0.12
+  enable_micro_cluster_consolidation: true
+  hysteresis_csls_margin: 0.04
+  enable_pending_micro_buffer: true
+  sparse_clustering_threshold: 5000
   multiview_moment_boost: 0.08
   multiview_trip_boost: 0.12
   multiview_people_boost: 0.10
@@ -104,6 +118,8 @@ clustering:
   csls_auto_match_threshold: 0.16
   csls_vision_confirm_threshold: 0.06
   csls_borderline_threshold: 0.04
+  csls_top2_margin_min: 0.04
+  enable_rocchio_tip_feedback: true
   abtt_cluster_min_similarity: 0.25
   enable_borderline_judge: true
   borderline_judge_batch_size: 25
@@ -125,3 +141,4 @@ paths:
   plan_path: "data/plan.json"
   plan_preview_path: "data/plan_preview.html"
   logs_dir: "data/logs"
+  thumbnail_cache_max_mb: 2048

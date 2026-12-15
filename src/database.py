@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import re
 import sqlite3
 from bisect import bisect_left
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from src.db_schema import CURRENT_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION
 from src.db_schema import SCHEMA_SQL as SCHEMA_SQL
-from src.db_schema import apply_schema_migrations
+from src.db_schema import apply_schema_migrations, fold_turkish_search_text
 from src.geo_intelligence import (
     OfflineGeoResolver,
     classify_mobility_state,
@@ -27,9 +32,13 @@ from src.models import (
     RpcLibraryItem,
     RpcPersonCluster,
 )
-from src.safety import is_existing_album_eligible, is_noise_album_title
+from src.safety import (
+    explain_existing_album_eligibility,
+    is_existing_album_eligible,
+    is_noise_album_title,
+)
 
-_PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized", "skipped", "skipped_video")
+_PROTECTED_RE_SCAN_STATUSES = ("analyzed", "planned", "organized", "skipped", "skipped_video", "sensitive_excluded")
 
 class Database:
     """Thread-safe SQLite WAL repository for pipeline state."""
@@ -42,15 +51,40 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA foreign_keys=ON;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
-        self.conn.executescript(SCHEMA_SQL)
+        self.conn.execute("PRAGMA busy_timeout=30000;")
+        self.conn.execute("PRAGMA temp_store=MEMORY;")
+        self.conn.execute("PRAGMA cache_size=-32000;")
         self._ensure_schema_migrations()
         self.conn.commit()
 
-    def _ensure_schema_migrations(self) -> None:
-        """Apply idempotent column migrations for existing databases."""
-        apply_schema_migrations(self.conn)
+    def _ensure_schema_migrations(self) -> bool:
+        """Apply version-gated idempotent schema/column migrations (fast-path when up to date)."""
+        return apply_schema_migrations(self.conn)
+
+    @property
+    def schema_version(self) -> int:
+        row = self.conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row else 0
+
+    @contextlib.contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Acquire a SQLite write lock up front with BEGIN IMMEDIATE to avoid WAL upgrade deadlocks."""
+        if self.conn.in_transaction:
+            yield self.conn
+            return
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.conn
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                self.conn.rollback()
+            raise
+        else:
+            self.conn.commit()
 
     def close(self) -> None:
+        with contextlib.suppress(sqlite3.Error):
+            self.conn.execute("PRAGMA optimize;")
         self.conn.close()
 
     def __enter__(self) -> Database:
@@ -109,7 +143,7 @@ class Database:
             )
             for a in album_list
         ]
-        with self.conn:
+        with self.write_transaction():
             if rows:
                 self.conn.executemany(
                     """
@@ -128,6 +162,14 @@ class Database:
                             WHEN albums.title != excluded.title THEN NULL
                             ELSE albums.centroid_blob
                         END,
+                        embedding_model = CASE
+                            WHEN albums.title != excluded.title THEN NULL
+                            ELSE albums.embedding_model
+                        END,
+                        embedding_dim = CASE
+                            WHEN albums.title != excluded.title THEN NULL
+                            ELSE albums.embedding_dim
+                        END,
                         auth_key = COALESCE(excluded.auth_key, albums.auth_key),
                         start_ts_ms = COALESCE(excluded.start_ts_ms, albums.start_ts_ms),
                         end_ts_ms = COALESCE(excluded.end_ts_ms, albums.end_ts_ms),
@@ -139,14 +181,19 @@ class Database:
             if prune_missing:
                 synced_keys = [a.album_media_key for a in album_list]
                 if synced_keys:
-                    placeholders = ",".join("?" for _ in synced_keys)
                     self.conn.execute(
-                        f"DELETE FROM album_photos WHERE album_media_key NOT IN ({placeholders})",
-                        synced_keys,
+                        "CREATE TEMP TABLE IF NOT EXISTS _synced_album_keys (k TEXT PRIMARY KEY)"
+                    )
+                    self.conn.execute("DELETE FROM _synced_album_keys")
+                    self.conn.executemany(
+                        "INSERT OR IGNORE INTO _synced_album_keys (k) VALUES (?)",
+                        [(k,) for k in synced_keys],
                     )
                     self.conn.execute(
-                        f"DELETE FROM albums WHERE album_media_key NOT IN ({placeholders})",
-                        synced_keys,
+                        "DELETE FROM album_photos WHERE album_media_key NOT IN (SELECT k FROM _synced_album_keys)"
+                    )
+                    self.conn.execute(
+                        "DELETE FROM albums WHERE album_media_key NOT IN (SELECT k FROM _synced_album_keys)"
                     )
                 else:
                     self.conn.execute("DELETE FROM album_photos")
@@ -223,6 +270,82 @@ class Database:
             """
         )
         return [(str(row["title"]), int(row["item_count"] or 0)) for row in cur.fetchall()]
+
+    def list_albums_overview(
+        self,
+        *,
+        exclude_dated: bool = True,
+        exclude_catchall: bool = True,
+        allowlist: list[str] | tuple[str, ...] | set[str] | None = None,
+        blocklist: list[str] | tuple[str, ...] | set[str] | None = None,
+        exclude_narrow_event_albums: bool = False,
+        narrow_event_max_span_days: float = 4.0,
+        narrow_event_min_age_days: float = 30.0,
+        narrow_event_min_items: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Return all albums with eligibility status and human-readable reason."""
+        rows = self.conn.execute(
+            """
+            SELECT album_media_key, title, url, item_count, is_shared,
+                   is_thematic_eligible, source, start_ts_ms, end_ts_ms
+            FROM albums
+            ORDER BY is_shared ASC, is_thematic_eligible ASC, item_count DESC, title ASC
+            """
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            title = str(row["title"])
+            source = str(row["source"] or "existing")
+            item_count = int(row["item_count"] or 0)
+            is_shared = bool(row["is_shared"])
+            is_eligible = bool(row["is_thematic_eligible"])
+            rule_eligible, rule_reason = explain_existing_album_eligibility(
+                title,
+                exclude_dated=exclude_dated,
+                exclude_catchall=exclude_catchall,
+                allowlist=allowlist,
+                blocklist=blocklist,
+                source=source,
+                item_count=item_count,
+                start_ts_ms=row["start_ts_ms"],
+                end_ts_ms=row["end_ts_ms"],
+                exclude_narrow_event_albums=exclude_narrow_event_albums,
+                narrow_event_max_span_days=narrow_event_max_span_days,
+                narrow_event_min_age_days=narrow_event_min_age_days,
+                narrow_event_min_items=narrow_event_min_items,
+            )
+            if is_shared:
+                reason = "Paylaşılan albüm (hedef olarak kullanılmaz)"
+            elif is_eligible != rule_eligible:
+                reason = (
+                    "Kullanıcı tarafından hedef albüme açıldı"
+                    if is_eligible
+                    else "Kullanıcı tarafından donduruldu"
+                )
+            else:
+                reason = rule_reason
+            result.append(
+                {
+                    "album_media_key": str(row["album_media_key"]),
+                    "title": title,
+                    "url": str(row["url"] or ""),
+                    "item_count": item_count,
+                    "is_shared": is_shared,
+                    "is_thematic_eligible": is_eligible,
+                    "source": source,
+                    "reason": reason,
+                }
+            )
+        return result
+
+    def set_album_thematic_eligible(self, album_media_key: str, eligible: bool) -> bool:
+        """Manually override is_thematic_eligible for a single album."""
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE albums SET is_thematic_eligible = ? WHERE album_media_key = ?",
+                (1 if eligible else 0, album_media_key),
+            )
+        return cur.rowcount > 0
 
     def get_album_sync_fingerprints(self) -> dict[str, dict[str, Any]]:
         """Return per-album stored item/sample counts to allow incremental delta syncing."""
@@ -727,6 +850,10 @@ class Database:
             WHERE album_media_key = ?
               AND is_sample = 1
               AND sample_thumb_path IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM photos p WHERE p.dedup_key = album_photos.dedup_key
+                  AND p.status = 'sensitive_excluded'
+              )
             ORDER BY rowid ASC
             """,
             (album_media_key,),
@@ -739,15 +866,27 @@ class Database:
         return paths
 
     def update_album_enrichment(self, album_media_key: str, enriched_json: str) -> None:
-        with self.conn:
+        with self.write_transaction():
             self.conn.execute(
                 """
                 UPDATE albums
-                SET description_enriched = ?,
+                SET centroid_blob = CASE
+                        WHEN COALESCE(description_enriched, '') != ? THEN NULL
+                        ELSE centroid_blob
+                    END,
+                    embedding_model = CASE
+                        WHEN COALESCE(description_enriched, '') != ? THEN NULL
+                        ELSE embedding_model
+                    END,
+                    embedding_dim = CASE
+                        WHEN COALESCE(description_enriched, '') != ? THEN NULL
+                        ELSE embedding_dim
+                    END,
+                    description_enriched = ?,
                     last_synced_at = CURRENT_TIMESTAMP
                 WHERE album_media_key = ?
                 """,
-                (enriched_json, album_media_key),
+                (enriched_json, enriched_json, enriched_json, enriched_json, album_media_key),
             )
 
     def get_owned_albums_catalog(
@@ -816,7 +955,7 @@ class Database:
                    taken_at_ms, timezone_offset_ms, res_width, res_height, geo_lat,
                    geo_city, geo_country_code, geo_country_name, distance_from_home_km, mobility_state,
                    server_noise_hint, is_video, video_duration_ms, is_favorite, is_live_photo,
-                   source_hint, sharpness_score, burst_group_id, is_burst_rep, in_existing_album
+                   source_hint, sharpness_score, phash, burst_group_id, is_burst_rep, in_existing_album
             FROM photos
             WHERE {where_sql}
             ORDER BY COALESCE(taken_at_ms, 0) ASC, discovered_at ASC, media_key ASC
@@ -1147,24 +1286,53 @@ class Database:
     def save_vision_analyses_batch(self, records: list[dict[str, Any]]) -> int:
         if not records:
             return 0
-        analysis_rows = [
-            (
-                r["media_key"],
-                r["visual_summary"],
-                r.get("primary_domain") or "other",
-                r.get("social_context") or "none",
-                r.get("activity_label") or "",
-                r["theme"],
-                json.dumps(r["tags"], ensure_ascii=False),
-                r["suggested_album"],
-                r.get("matched_existing_album"),
-                1 if r.get("is_noise") else 0,
-                r.get("noise_type") or "none",
-                float(r["confidence"]),
-                r.get("model_used") or "",
+        # Lookup photo location/city hints so FTS5 search indexes places too
+        mk_list = [str(r["media_key"]) for r in records]
+        geo_hints: dict[str, str] = {}
+        for i in range(0, len(mk_list), 500):
+            chunk = mk_list[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            for grow in self.conn.execute(
+                f"SELECT media_key, location_name, geo_city FROM photos WHERE media_key IN ({ph})",
+                chunk,
+            ).fetchall():
+                geo_hints[str(grow["media_key"])] = " ".join(
+                    s for s in (grow["location_name"], grow["geo_city"]) if s
+                )
+
+        analysis_rows = []
+        for r in records:
+            tags_str = json.dumps(r["tags"], ensure_ascii=False)
+            raw_search = " ".join(
+                str(part)
+                for part in (
+                    r["visual_summary"],
+                    r["theme"],
+                    r.get("activity_label") or "",
+                    " ".join(str(t) for t in (r.get("tags") or ())),
+                    r["suggested_album"],
+                    geo_hints.get(str(r["media_key"]), ""),
+                )
+                if part
             )
-            for r in records
-        ]
+            analysis_rows.append(
+                (
+                    r["media_key"],
+                    r["visual_summary"],
+                    r.get("primary_domain") or "other",
+                    r.get("social_context") or "none",
+                    r.get("activity_label") or "",
+                    r["theme"],
+                    tags_str,
+                    r["suggested_album"],
+                    r.get("matched_existing_album"),
+                    1 if r.get("is_noise") else 0,
+                    r.get("noise_type") or "none",
+                    float(r["confidence"]),
+                    r.get("model_used") or "",
+                    fold_turkish_search_text(raw_search),
+                )
+            )
         photo_keys = [(r["media_key"],) for r in records]
         with self.conn:
             self.conn.executemany(
@@ -1173,9 +1341,9 @@ class Database:
                     media_key, visual_summary, primary_domain, social_context, activity_label,
                     theme, tags_json, suggested_album,
                     matched_existing_album, is_noise, noise_type, confidence, model_used,
-                    analyzed_at
+                    search_text_folded, analyzed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(media_key) DO UPDATE SET
                     visual_summary = excluded.visual_summary,
                     primary_domain = excluded.primary_domain,
@@ -1192,6 +1360,7 @@ class Database:
                     embedding_model = NULL,
                     embedding_dim = NULL,
                     model_used = excluded.model_used,
+                    search_text_folded = excluded.search_text_folded,
                     analyzed_at = CURRENT_TIMESTAMP
                 """,
                 analysis_rows,
@@ -1234,6 +1403,7 @@ class Database:
                    va.embedding_blob,
                    va.embedding_model,
                    va.embedding_dim,
+                   va.search_text_folded,
                    va.model_used
             FROM photos p
             JOIN photos rep
@@ -1268,6 +1438,7 @@ class Database:
                 r["embedding_blob"],
                 r["embedding_model"],
                 r["embedding_dim"],
+                r["search_text_folded"] or "",
                 f"burst_inherit:{r['model_used']}",
             )
             for r in rows
@@ -1280,10 +1451,10 @@ class Database:
                     media_key, visual_summary, primary_domain, social_context, activity_label,
                     theme, tags_json, suggested_album,
                     matched_existing_album, is_noise, noise_type, confidence,
-                    embedding_blob, embedding_model, embedding_dim, model_used,
+                    embedding_blob, embedding_model, embedding_dim, search_text_folded, model_used,
                     analyzed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
                 insert_rows,
             )
@@ -1324,6 +1495,8 @@ class Database:
                 COUNT(*) AS total_albums,
                 SUM(CASE WHEN is_shared = 0 THEN 1 ELSE 0 END) AS owned_albums,
                 SUM(CASE WHEN is_shared = 0 AND is_thematic_eligible = 1 THEN 1 ELSE 0 END) AS eligible_owned_albums,
+                SUM(CASE WHEN is_shared = 0 AND is_thematic_eligible = 1 AND source = 'created_by_tool' THEN 1 ELSE 0 END) AS created_eligible_albums,
+                SUM(CASE WHEN is_shared = 0 AND is_thematic_eligible = 1 AND source != 'created_by_tool' THEN 1 ELSE 0 END) AS existing_eligible_albums,
                 SUM(CASE WHEN is_shared = 0 AND is_thematic_eligible = 0 THEN 1 ELSE 0 END) AS frozen_owned_albums,
                 SUM(CASE WHEN is_shared = 1 THEN 1 ELSE 0 END) AS shared_albums
             FROM albums
@@ -1363,6 +1536,8 @@ class Database:
             "total_albums": album_row["total_albums"] or 0,
             "owned_albums": album_row["owned_albums"] or 0,
             "eligible_owned_albums": album_row["eligible_owned_albums"] or 0,
+            "created_eligible_albums": album_row["created_eligible_albums"] or 0,
+            "existing_eligible_albums": album_row["existing_eligible_albums"] or 0,
             "frozen_owned_albums": album_row["frozen_owned_albums"] or 0,
             "shared_albums": album_row["shared_albums"] or 0,
             "enriched_albums_count": enriched_albums or 0,
@@ -1576,6 +1751,12 @@ class Database:
                    p.geo_lon,
                    p.file_name,
                    p.status,
+                   p.is_video,
+                   p.is_favorite,
+                   p.source_hint,
+                   p.sharpness_score,
+                   p.res_width,
+                   p.res_height,
                    va.visual_summary,
                    va.primary_domain,
                    va.social_context,
@@ -1629,16 +1810,31 @@ class Database:
         return rows
 
     def get_all_albums_for_audit(self) -> list[sqlite3.Row]:
-        """Return all synced albums with timestamps and centroid blobs for offline auditing."""
+        """Return all synced albums with timestamps, embedding provenance, and centroid blobs for offline auditing."""
         cur = self.conn.execute(
             """
             SELECT album_media_key, title, item_count, is_shared, is_thematic_eligible,
-                   source, start_ts_ms, end_ts_ms, modified_ts_ms, description_enriched, centroid_blob
+                   source, start_ts_ms, end_ts_ms, modified_ts_ms, description_enriched,
+                   centroid_blob, embedding_model, embedding_dim
             FROM albums
             ORDER BY item_count DESC, title ASC
             """
         )
         return cur.fetchall()
+
+    def get_album_dedup_key_sets(self) -> dict[str, set[str]]:
+        """Return {album_media_key: {dedup_key, ...}} from album_photos for set-overlap auditing."""
+        cur = self.conn.execute(
+            """
+            SELECT album_media_key, dedup_key
+            FROM album_photos
+            WHERE dedup_key IS NOT NULL AND dedup_key != ''
+            """
+        )
+        sets: dict[str, set[str]] = {}
+        for row in cur.fetchall():
+            sets.setdefault(str(row["album_media_key"]), set()).add(str(row["dedup_key"]))
+        return sets
 
     def update_photo_embeddings_batch(
         self,
@@ -1733,21 +1929,51 @@ class Database:
         """Update primary_domain, social_context, and activity_label from text backfill."""
         if not records:
             return 0
-        rows = [
-            (
-                r["primary_domain"],
-                r["social_context"],
-                r["activity_label"],
-                r["media_key"],
+        media_keys = [r["media_key"] for r in records]
+        placeholders = ",".join("?" for _ in media_keys)
+        existing_meta: dict[str, sqlite3.Row] = {}
+        for row in self.conn.execute(
+            f"""
+            SELECT va.media_key, va.visual_summary, va.theme, va.tags_json,
+                   va.suggested_album, p.location_name, p.geo_city
+            FROM vision_analyses va
+            LEFT JOIN photos p ON p.media_key = va.media_key
+            WHERE va.media_key IN ({placeholders})
+            """,
+            media_keys,
+        ).fetchall():
+            existing_meta[str(row["media_key"])] = row
+
+        rows = []
+        for r in records:
+            mk = r["media_key"]
+            ex = existing_meta.get(mk)
+            raw_parts = [
+                str(ex["visual_summary"] or "") if ex else "",
+                str(ex["theme"] or "") if ex else "",
+                str(r["activity_label"] or ""),
+                str(ex["tags_json"] or "") if ex else "",
+                str(ex["suggested_album"] or "") if ex else "",
+                str(ex["location_name"] or "") if ex else "",
+                str(ex["geo_city"] or "") if ex else "",
+            ]
+            folded = fold_turkish_search_text(" ".join(p for p in raw_parts if p))
+            rows.append(
+                (
+                    r["primary_domain"],
+                    r["social_context"],
+                    r["activity_label"],
+                    folded,
+                    mk,
+                )
             )
-            for r in records
-        ]
         sql = (
             """
             UPDATE vision_analyses
             SET primary_domain = ?,
                 social_context = ?,
                 activity_label = ?,
+                search_text_folded = ?,
                 embedding_blob = NULL,
                 embedding_model = NULL,
                 embedding_dim = NULL
@@ -1758,7 +1984,8 @@ class Database:
             UPDATE vision_analyses
             SET primary_domain = ?,
                 social_context = ?,
-                activity_label = ?
+                activity_label = ?,
+                search_text_folded = ?
             WHERE media_key = ?
             """
         )
@@ -1851,27 +2078,83 @@ class Database:
         phase: str,
         operation: str,
         model_name: str,
+        provider: str = "gemini",
         request_count: int = 1,
         item_count: int = 0,
         fallback_count: int = 0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_tokens: int = 0,
+        cost_usd: float = 0.0,
+        latency_ms: int = 0,
+        routed_local_count: int = 0,
+        saved_api_calls: int = 0,
     ) -> None:
-        """Record API call telemetry for quota observability."""
+        """Record API call, token, cache, and cost telemetry for quota observability."""
         with self.conn:
             self.conn.execute(
                 """
                 INSERT INTO api_usage_log (
-                    phase, operation, model_name, request_count, item_count, fallback_count
+                    phase, operation, model_name, provider,
+                    request_count, item_count, fallback_count,
+                    input_tokens, output_tokens, cached_tokens,
+                    cost_usd, latency_ms, routed_local_count, saved_api_calls
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     phase,
                     operation,
                     model_name,
+                    provider,
                     max(0, int(request_count)),
                     max(0, int(item_count)),
                     max(0, int(fallback_count)),
+                    max(0, int(input_tokens)),
+                    max(0, int(output_tokens)),
+                    max(0, int(cached_tokens)),
+                    max(0.0, float(cost_usd)),
+                    max(0, int(latency_ms)),
+                    max(0, int(routed_local_count)),
+                    max(0, int(saved_api_calls)),
                 ),
+            )
+
+    def get_llm_decision_cache(self, cache_key: str) -> dict[str, Any] | None:
+        """Fetch a cached structured LLM decision by deterministic SHA-256 key."""
+        row = self.conn.execute(
+            "SELECT response_json, model_name FROM llm_decision_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            parsed = json.loads(row["response_json"])
+        except Exception:
+            return None
+        return parsed if isinstance(parsed, dict) else {"value": parsed}
+
+    def put_llm_decision_cache(
+        self,
+        cache_key: str,
+        *,
+        operation: str,
+        model_name: str,
+        response_obj: Any,
+    ) -> None:
+        """Persist a deterministic LLM decision cache entry."""
+        payload = json.dumps(response_obj, ensure_ascii=False, sort_keys=True)
+        with self.write_transaction():
+            self.conn.execute(
+                """
+                INSERT INTO llm_decision_cache (cache_key, operation, model_name, response_json, created_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    model_name = excluded.model_name,
+                    response_json = excluded.response_json,
+                    created_at = CURRENT_TIMESTAMP
+                """,
+                (cache_key, operation, model_name, payload),
             )
 
     def get_api_usage_summary(self, *, hours: int = 24) -> list[dict[str, Any]]:
@@ -1912,7 +2195,7 @@ class Database:
             for a in actions
         ]
         planned_keys = [(a.media_key,) for a in actions]
-        with self.conn:
+        with self.write_transaction():
             self.conn.execute("DELETE FROM plan_actions WHERE execution_status != 'completed'")
             if rows:
                 self.conn.executemany(
@@ -1928,11 +2211,9 @@ class Database:
                         target_album_title = excluded.target_album_title,
                         target_album_key = excluded.target_album_key,
                         similarity_score = excluded.similarity_score,
-                        execution_status = CASE
-                            WHEN plan_actions.execution_status = 'completed' THEN 'completed'
-                            ELSE 'pending'
-                        END,
+                        execution_status = 'pending',
                         error_log = NULL
+                    WHERE plan_actions.execution_status != 'completed'
                     """,
                     rows,
                 )
@@ -1941,11 +2222,58 @@ class Database:
                     UPDATE photos
                     SET status = 'planned',
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE media_key = ? AND status = 'analyzed'
+                    WHERE media_key = ? AND status IN ('analyzed', 'skipped_video')
                     """,
                     planned_keys,
                 )
         return len(rows)
+
+    def get_skipped_videos_for_matching(self, limit: int = 5000) -> list[sqlite3.Row]:
+        """Return unorganized skipped_video rows that have capture timestamps for temporal/spatial matching."""
+        return self.conn.execute(
+            """
+            SELECT media_key, dedup_key, file_name, taken_at_ms, geo_lat, geo_lon, location_name
+            FROM photos
+            WHERE status = 'skipped_video'
+              AND in_existing_album = 0
+              AND taken_at_ms IS NOT NULL
+            ORDER BY taken_at_ms ASC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+
+    def get_organized_album_anchors(self, limit: int = 15000) -> list[dict[str, Any]]:
+        """Return timestamped, geotagged organized photos linked to eligible albums as matching anchors."""
+        rows = self.conn.execute(
+            """
+            SELECT p.taken_at_ms, p.geo_lat, p.geo_lon,
+                   pa.target_album_key, pa.target_album_title
+            FROM plan_actions pa
+            JOIN photos p ON p.media_key = pa.media_key
+            JOIN albums a ON a.album_media_key = pa.target_album_key
+            WHERE pa.execution_status = 'completed'
+              AND pa.action_type IN ('add_to_existing', 'create_and_add')
+              AND pa.target_album_title IS NOT NULL
+              AND p.taken_at_ms IS NOT NULL
+              AND a.is_shared = 0
+              AND a.is_thematic_eligible = 1
+            ORDER BY p.taken_at_ms DESC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [
+            {
+                "taken_at_ms": int(r["taken_at_ms"]),
+                "geo_lat": float(r["geo_lat"]) if r["geo_lat"] is not None else None,
+                "geo_lon": float(r["geo_lon"]) if r["geo_lon"] is not None else None,
+                "action_type": "add_to_existing",
+                "target_album_key": str(r["target_album_key"]),
+                "target_album_title": str(r["target_album_title"]),
+            }
+            for r in rows
+        ]
 
     def sync_plan_actions_for_execution(
         self,
@@ -1966,7 +2294,7 @@ class Database:
             )
             for a in actions
         ]
-        with self.conn:
+        with self.write_transaction():
             self.conn.executemany(
                 """
                 INSERT INTO plan_actions (
@@ -1997,6 +2325,90 @@ class Database:
             """
         )
         return {row[0] for row in cur.fetchall()}
+
+    def get_previous_pending_assignments(self) -> dict[str, tuple[str, str | None]]:
+        """Return {media_key: (action_type, target_album_key)} from previous non-completed plan_actions."""
+        cur = self.conn.execute(
+            """
+            SELECT media_key, action_type, target_album_key
+            FROM plan_actions
+            WHERE execution_status != 'completed'
+              AND action_type = 'add_to_existing'
+              AND target_album_key IS NOT NULL
+            """
+        )
+        return {
+            str(row["media_key"]): (str(row["action_type"]), str(row["target_album_key"]))
+            for row in cur.fetchall()
+        }
+
+    def get_pending_micro_clusters(self) -> list[dict[str, Any]]:
+        """Load buffered sub-threshold micro-clusters awaiting incremental graduation (GO-009)."""
+        cur = self.conn.execute(
+            """
+            SELECT cluster_sig, archetype, primary_domain, suggested_title,
+                   member_keys_json, member_count, target_min_size,
+                   centroid_blob, last_updated_run_id, updated_at
+            FROM pending_micro_clusters
+            ORDER BY member_count DESC, cluster_sig ASC
+            """
+        )
+        results: list[dict[str, Any]] = []
+        for row in cur.fetchall():
+            try:
+                keys = json.loads(row["member_keys_json"] or "[]")
+            except Exception:
+                keys = []
+            results.append(
+                {
+                    "cluster_sig": str(row["cluster_sig"]),
+                    "archetype": str(row["archetype"] or "ongoing_theme"),
+                    "primary_domain": str(row["primary_domain"] or "other"),
+                    "suggested_title": str(row["suggested_title"] or ""),
+                    "member_keys": [str(k) for k in keys if k],
+                    "member_count": int(row["member_count"] or 0),
+                    "target_min_size": int(row["target_min_size"] or 18),
+                    "centroid_blob": row["centroid_blob"],
+                    "last_updated_run_id": row["last_updated_run_id"],
+                }
+            )
+        return results
+
+    def replace_pending_micro_clusters(
+        self,
+        plan_run_id: str,
+        entries: list[dict[str, Any]],
+    ) -> int:
+        """Atomically replace the pending_micro_clusters accumulation buffer."""
+        rows = [
+            (
+                str(e["cluster_sig"]),
+                str(e.get("archetype") or "ongoing_theme"),
+                str(e.get("primary_domain") or "other"),
+                str(e.get("suggested_title") or ""),
+                json.dumps(list(e.get("member_keys") or []), ensure_ascii=False),
+                int(e.get("member_count") or len(e.get("member_keys") or [])),
+                int(e.get("target_min_size") or 18),
+                e.get("centroid_blob"),
+                plan_run_id,
+            )
+            for e in entries
+        ]
+        with self.write_transaction():
+            self.conn.execute("DELETE FROM pending_micro_clusters")
+            if rows:
+                self.conn.executemany(
+                    """
+                    INSERT INTO pending_micro_clusters (
+                        cluster_sig, archetype, primary_domain, suggested_title,
+                        member_keys_json, member_count, target_min_size,
+                        centroid_blob, last_updated_run_id, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    """,
+                    rows,
+                )
+        return len(rows)
 
     def get_album_by_key(self, album_media_key: str) -> sqlite3.Row | None:
         cur = self.conn.execute(
@@ -2059,7 +2471,7 @@ class Database:
             for k in media_keys
             if dedup_map and k in dedup_map and dedup_map[k]
         ]
-        with self.conn:
+        with self.write_transaction():
             self.conn.executemany(
                 """
                 UPDATE plan_actions
@@ -2106,7 +2518,7 @@ class Database:
         if not media_keys:
             return 0
         pa_rows = [(error_message, k) for k in media_keys]
-        with self.conn:
+        with self.write_transaction():
             self.conn.executemany(
                 """
                 UPDATE plan_actions
@@ -2131,7 +2543,7 @@ class Database:
         if not media_keys:
             return 0
         rows = [(k,) for k in media_keys]
-        with self.conn:
+        with self.write_transaction():
             self.conn.executemany(
                 """
                 UPDATE plan_actions
@@ -2224,3 +2636,258 @@ class Database:
             }
             for row in cur.fetchall()
         ]
+
+    def search_photos_fts(
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """
+        Turkish-aware external-content FTS5 search with BM25 ranking and bounded typo fallback (WP-3.2).
+        """
+        folded = fold_turkish_search_text(query)
+        tokens = [t for t in re.findall(r"[a-z0-9]+", folded) if len(t) >= 2]
+        if not tokens:
+            return []
+
+        eff_limit = max(1, min(int(limit), 200))
+        fts_expr = " AND ".join(f'"{tok}"*' for tok in tokens[:8])
+        cur = self.conn.execute(
+            """
+            SELECT va.media_key,
+                   va.visual_summary,
+                   va.theme,
+                   va.primary_domain,
+                   va.activity_label,
+                   va.suggested_album,
+                   va.confidence,
+                   va.is_noise,
+                   p.thumb_path,
+                   p.file_name,
+                   p.location_name,
+                   p.geo_city,
+                   p.taken_at_ms,
+                   p.url,
+                   bm25(vision_fts) AS rank_score
+            FROM vision_fts
+            JOIN vision_analyses va ON va.rowid = vision_fts.rowid
+            LEFT JOIN photos p ON p.media_key = va.media_key
+            WHERE vision_fts MATCH ?
+            ORDER BY rank_score ASC
+            LIMIT ?
+            """,
+            (fts_expr, eff_limit),
+        )
+        rows = cur.fetchall()
+        if rows:
+            return [
+                {
+                    "media_key": str(r["media_key"]),
+                    "visual_summary": str(r["visual_summary"] or ""),
+                    "theme": str(r["theme"] or ""),
+                    "primary_domain": str(r["primary_domain"] or "other"),
+                    "activity_label": str(r["activity_label"] or ""),
+                    "suggested_album": str(r["suggested_album"] or ""),
+                    "confidence": float(r["confidence"] or 0.0),
+                    "is_noise": bool(r["is_noise"]),
+                    "thumb_path": r["thumb_path"],
+                    "file_name": r["file_name"],
+                    "location_name": r["location_name"],
+                    "geo_city": r["geo_city"],
+                    "taken_at_ms": r["taken_at_ms"],
+                    "url": r["url"],
+                    "match_mode": "fts5_bm25",
+                    "score": round(-float(r["rank_score"] or 0.0), 4),
+                }
+                for r in rows
+            ]
+
+        # Bounded typo-tolerant fallback (for minor misspellings like "kapadoka" -> "kapadokya")
+        long_tokens = [t for t in tokens if len(t) >= 4]
+        if not long_tokens:
+            return []
+        cand_cur = self.conn.execute(
+            """
+            SELECT va.media_key, va.visual_summary, va.theme, va.primary_domain,
+                   va.activity_label, va.suggested_album, va.confidence, va.is_noise,
+                   va.search_text_folded, p.thumb_path, p.file_name,
+                   p.location_name, p.geo_city, p.taken_at_ms, p.url
+            FROM vision_analyses va
+            LEFT JOIN photos p ON p.media_key = va.media_key
+            LIMIT 1500
+            """
+        )
+        scored: list[tuple[float, sqlite3.Row]] = []
+        for r in cand_cur.fetchall():
+            words = set(re.findall(r"[a-z0-9]{3,}", str(r["search_text_folded"] or "")))
+            if not words:
+                continue
+            token_best: list[float] = []
+            for qt in long_tokens:
+                best = max((SequenceMatcher(None, qt, w).ratio() for w in words), default=0.0)
+                token_best.append(best)
+            avg_sim = sum(token_best) / len(token_best)
+            if avg_sim >= 0.78:
+                scored.append((avg_sim, r))
+
+        scored.sort(key=lambda pair: -pair[0])
+        return [
+            {
+                "media_key": str(r["media_key"]),
+                "visual_summary": str(r["visual_summary"] or ""),
+                "theme": str(r["theme"] or ""),
+                "primary_domain": str(r["primary_domain"] or "other"),
+                "activity_label": str(r["activity_label"] or ""),
+                "suggested_album": str(r["suggested_album"] or ""),
+                "confidence": float(r["confidence"] or 0.0),
+                "is_noise": bool(r["is_noise"]),
+                "thumb_path": r["thumb_path"],
+                "file_name": r["file_name"],
+                "location_name": r["location_name"],
+                "geo_city": r["geo_city"],
+                "taken_at_ms": r["taken_at_ms"],
+                "url": r["url"],
+                "match_mode": "fuzzy_typo",
+                "score": round(float(sim), 4),
+            }
+            for sim, r in scored[:eff_limit]
+        ]
+
+    def maintain_fts_index(self, *, merge_pages: int = 200) -> dict[str, Any]:
+        """Run non-blocking incremental FTS5 merge and integrity-check (GO-019)."""
+        integrity_ok = True
+        error_msg = ""
+        try:
+            with self.write_transaction():
+                self.conn.execute(
+                    "INSERT INTO vision_fts(vision_fts, rank) VALUES('merge', ?)",
+                    (max(16, int(merge_pages)),),
+                )
+            self.conn.execute("INSERT INTO vision_fts(vision_fts) VALUES('integrity-check')")
+        except sqlite3.DatabaseError as exc:
+            integrity_ok = False
+            error_msg = str(exc)
+        return {"fts_integrity_ok": integrity_ok, "error": error_msg}
+
+    def record_health_snapshot(
+        self,
+        *,
+        health_score: int,
+        total_photos: int,
+        organized_ratio: float,
+        metadata_ratio: float,
+        details: dict[str, Any] | None = None,
+    ) -> int:
+        """Persist a point-in-time Library Health Score snapshot for trend analytics."""
+        with self.write_transaction():
+            cur = self.conn.execute(
+                """
+                INSERT INTO library_health_snapshots (
+                    health_score, total_photos, organized_ratio, metadata_ratio, detail_json
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    int(max(0, min(100, health_score))),
+                    int(total_photos),
+                    round(float(organized_ratio), 4),
+                    round(float(metadata_ratio), 4),
+                    json.dumps(details or {}, ensure_ascii=False),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_health_snapshots(self, *, limit: int = 12) -> list[dict[str, Any]]:
+        """Return recent Library Health Score trend snapshots (most recent first)."""
+        cur = self.conn.execute(
+            """
+            SELECT id, health_score, total_photos, organized_ratio, metadata_ratio, detail_json, created_at
+            FROM library_health_snapshots
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        )
+        out: list[dict[str, Any]] = []
+        for row in cur.fetchall():
+            try:
+                det = json.loads(row["detail_json"] or "{}")
+            except Exception:
+                det = {}
+            out.append(
+                {
+                    "id": int(row["id"]),
+                    "health_score": int(row["health_score"]),
+                    "total_photos": int(row["total_photos"]),
+                    "organized_ratio": float(row["organized_ratio"]),
+                    "metadata_ratio": float(row["metadata_ratio"]),
+                    "details": det,
+                    "created_at": str(row["created_at"] or ""),
+                }
+            )
+        return out
+
+    def get_analytics_summary(self) -> dict[str, Any]:
+        """Compute 53x7 calendar activity heatmap, domain breakdown, and API savings analytics."""
+        now_utc = datetime.now(UTC).date()
+        start_day = now_utc - timedelta(days=370)  # 53 * 7 = 371 days
+        start_ms = int(datetime(start_day.year, start_day.month, start_day.day, tzinfo=UTC).timestamp() * 1000)
+
+        day_counts: dict[str, int] = {}
+        for row in self.conn.execute(
+            "SELECT taken_at_ms FROM photos WHERE taken_at_ms IS NOT NULL AND taken_at_ms >= ?",
+            (start_ms,),
+        ).fetchall():
+            ts_ms = int(row["taken_at_ms"])
+            d_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=UTC).date().isoformat()
+            day_counts[d_str] = day_counts.get(d_str, 0) + 1
+
+        heatmap_days: list[dict[str, Any]] = []
+        for offset in range(371):
+            d = start_day + timedelta(days=offset)
+            iso = d.isoformat()
+            heatmap_days.append({"date": iso, "count": day_counts.get(iso, 0)})
+
+        domain_rows = self.conn.execute(
+            """
+            SELECT primary_domain, COUNT(*) AS cnt
+            FROM vision_analyses
+            WHERE is_noise = 0
+            GROUP BY primary_domain
+            ORDER BY cnt DESC
+            """
+        ).fetchall()
+        domains = {str(r["primary_domain"] or "other"): int(r["cnt"]) for r in domain_rows}
+
+        prefilter_saved = int(
+            self.conn.execute(
+                """
+                SELECT COUNT(*) FROM vision_analyses
+                WHERE model_used LIKE '%prefilter%' OR model_used LIKE '%local%' OR model_used LIKE '%burst%'
+                """
+            ).fetchone()[0]
+            or 0
+        )
+        api_row = self.conn.execute(
+            """
+            SELECT COALESCE(SUM(request_count), 0) AS reqs,
+                   COALESCE(SUM(item_count), 0) AS items,
+                   COALESCE(SUM(fallback_count), 0) AS fallbacks
+            FROM api_usage_log
+            """
+        ).fetchone()
+        pending_micro_cnt = int(
+            self.conn.execute("SELECT COUNT(*) FROM pending_micro_clusters").fetchone()[0] or 0
+        )
+
+        return {
+            "heatmap_days": heatmap_days,
+            "domain_counts": domains,
+            "saved_api_calls": prefilter_saved,
+            "api_requests_total": int(api_row["reqs"] or 0) if api_row else 0,
+            "api_items_total": int(api_row["items"] or 0) if api_row else 0,
+            "api_fallbacks_total": int(api_row["fallbacks"] or 0) if api_row else 0,
+            "pending_micro_clusters_count": pending_micro_cnt,
+            "health_snapshots": self.get_health_snapshots(limit=10),
+        }

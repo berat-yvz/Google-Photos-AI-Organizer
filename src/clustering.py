@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import Counter
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
@@ -128,6 +130,97 @@ def apply_session_smoothing(
     return updated, smoothed_keys
 
 
+def match_videos_by_session(
+    video_rows: list[Any],
+    anchor_points: list[dict[str, Any]],
+    *,
+    max_gap_minutes: int = 45,
+    max_distance_meters: float = 500.0,
+    min_anchor_support: int = 2,
+    majority_ratio: float = 0.70,
+    already_planned_keys: set[str] | None = None,
+) -> list[PlanActionItem]:
+    """
+    Zero-cost temporal/spatial matcher for `skipped_video` items.
+    Assigns a video to an album when nearby anchor photos within ±`max_gap_minutes`
+    (and `max_distance_meters` when GPS is available on both) overwhelmingly belong
+    to the same target album.
+    """
+    if not video_rows or not anchor_points:
+        return []
+
+    sorted_anchors = sorted(
+        (
+            a
+            for a in anchor_points
+            if a.get("taken_at_ms") is not None and a.get("target_album_title")
+        ),
+        key=lambda a: int(a["taken_at_ms"]),
+    )
+    if not sorted_anchors:
+        return []
+
+    anchor_ts = [int(a["taken_at_ms"]) for a in sorted_anchors]
+    max_gap_ms = max(1, int(max_gap_minutes)) * 60_000
+    skip_keys = already_planned_keys or set()
+    matched: list[PlanActionItem] = []
+
+    for v in video_rows:
+        mk = str(v["media_key"])
+        if mk in skip_keys or v["taken_at_ms"] is None:
+            continue
+        v_ts = int(v["taken_at_ms"])
+        v_lat = float(v["geo_lat"]) if v["geo_lat"] is not None else None
+        v_lon = float(v["geo_lon"]) if v["geo_lon"] is not None else None
+
+        lo = bisect_left(anchor_ts, v_ts - max_gap_ms)
+        hi = bisect_right(anchor_ts, v_ts + max_gap_ms)
+        if hi - lo < min_anchor_support:
+            continue
+
+        votes: Counter[tuple[str, str | None, str]] = Counter()
+        total_votes = 0
+        for idx in range(lo, hi):
+            anc = sorted_anchors[idx]
+            a_lat = anc.get("geo_lat")
+            a_lon = anc.get("geo_lon")
+            if (
+                v_lat is not None
+                and v_lon is not None
+                and a_lat is not None
+                and a_lon is not None
+                and haversine_meters(v_lat, v_lon, float(a_lat), float(a_lon)) > max_distance_meters
+            ):
+                continue
+            votes[(str(anc["action_type"]), anc.get("target_album_key"), str(anc["target_album_title"]))] += 1
+            total_votes += 1
+
+        if total_votes < min_anchor_support or not votes:
+            continue
+
+        (dom_type, dom_key, dom_title), dom_count = votes.most_common(1)[0]
+        dom_ratio = dom_count / total_votes
+        if dom_count < min_anchor_support or dom_ratio < majority_ratio:
+            continue
+
+        matched.append(
+            PlanActionItem(
+                media_key=mk,
+                dedup_key=str(v["dedup_key"]),
+                file_name=dict(v).get("file_name"),
+                action_type=dom_type,  # type: ignore[arg-type]
+                target_album_title=dom_title,
+                target_album_key=dom_key,
+                similarity_score=round(min(0.95, dom_ratio), 4),
+                reason=(
+                    f"Video zaman-konum eşleşmesi ({dom_count}/{total_votes} yakın fotoğraf "
+                    f"±{max_gap_minutes} dk)"
+                ),
+            )
+        )
+    return matched
+
+
 def finch_cluster(
     vectors: np.ndarray,
     *,
@@ -226,6 +319,7 @@ def build_multiview_similarity_matrix(
     moment_boost: float = 0.08,
     trip_boost: float = 0.12,
     people_boost: float = 0.10,
+    recurring_event_boost: float = 0.06,
     enable_cannot_link_trips: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -286,6 +380,35 @@ def build_multiview_similarity_matrix(
             if boost_val > 0.0:
                 sim[ia, ib] += boost_val
                 sim[ib, ia] += boost_val
+
+    # 2b. Recurring annual celebration boost across distinct years (<= 7 circular days + shared person/activity, GO-032)
+    if recurring_event_boost > 0.0:
+        celeb_entries: list[tuple[int, int, int, set[str], str]] = []
+        for idx, r in enumerate(rows):
+            dom = str(_row_get(r, "primary_domain") or "").strip().lower()
+            sctx = str(_row_get(r, "social_context") or "").strip().lower()
+            ts = _row_get(r, "taken_at_ms")
+            if ts is None or (dom != "celebration" and sctx != "ceremony_crowd"):
+                continue
+            dt = datetime.fromtimestamp(int(ts) / 1000.0, tz=UTC)
+            doy = dt.timetuple().tm_yday
+            pset = people_sets_by_media.get(mkeys[idx], set()) if people_sets_by_media else set()
+            act = str(_row_get(r, "activity_label") or "").strip().casefold()
+            celeb_entries.append((idx, dt.year, doy, pset, act))
+
+        for a_i in range(len(celeb_entries)):
+            ia, ya, doya, pa, acta = celeb_entries[a_i]
+            for b_i in range(a_i + 1, len(celeb_entries)):
+                ib, yb, doyb, pb, actb = celeb_entries[b_i]
+                if ya == yb:
+                    continue
+                raw_diff = abs(doya - doyb)
+                circ_diff = min(raw_diff, 365 - raw_diff)
+                if circ_diff > 7:
+                    continue
+                if (pa and pb and (pa & pb)) or (acta and acta == actb):
+                    sim[ia, ib] += recurring_event_boost
+                    sim[ib, ia] += recurring_event_boost
 
     np.clip(sim, -1.0, 1.0, out=sim)
 
@@ -450,7 +573,7 @@ def _cluster_unmatched_vectors(
     if algo == "hdbscan" and n_samples >= max(hdbscan_min_cluster_size, 4):
         eff_min_samples = max(1, min(hdbscan_min_samples, hdbscan_min_cluster_size))
         if sim_matrix is not None:
-            dist = np.clip(1.0 - np.asarray(sim_matrix, dtype=np.float64), 0.0, 2.0)
+            dist = np.clip(1.0 - np.asarray(sim_matrix, dtype=np.float32), 0.0, 2.0)
             np.fill_diagonal(dist, 0.0)
             clusterer = HDBSCAN(
                 min_cluster_size=hdbscan_min_cluster_size,
@@ -479,7 +602,7 @@ def _cluster_unmatched_vectors(
         return _split_clusters_on_cannot_link(out, rows or [], cannot_link)
 
     if sim_matrix is not None:
-        dist = np.clip(1.0 - np.asarray(sim_matrix, dtype=np.float64), 0.0, 2.0)
+        dist = np.clip(1.0 - np.asarray(sim_matrix, dtype=np.float32), 0.0, 2.0)
         np.fill_diagonal(dist, 0.0)
         clustering = AgglomerativeClustering(
             n_clusters=None,
@@ -499,6 +622,304 @@ def _cluster_unmatched_vectors(
     return clustering.fit_predict(unmatched_mat)
 
 
+def build_sparse_knn_graph(
+    vectors: np.ndarray,
+    *,
+    k: int = 30,
+    min_sim: float = 0.25,
+    chunk_size: int = 2048,
+) -> csr_matrix:
+    """
+    Build an O(N*k)-memory sparse CSR k-NN cosine similarity graph without allocating an N*N dense matrix.
+    Uses optional USearch HNSW when installed; otherwise falls back seamlessly to chunked exact NumPy k-NN.
+    """
+    mat = np.asarray(vectors, dtype=np.float32)
+    n = mat.shape[0]
+    if n <= 1:
+        return csr_matrix((n, n), dtype=np.float32)
+
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    mat = (mat / np.maximum(norms, 1e-12)).astype(np.float32)
+    eff_k = max(1, min(int(k), n - 1))
+
+    row_parts: list[np.ndarray] = []
+    col_parts: list[np.ndarray] = []
+    val_parts: list[np.ndarray] = []
+
+    usearch_used = False
+    if n >= 2000:
+        try:
+            from usearch.index import Index  # type: ignore[import-not-found]
+
+            index = Index(ndim=int(mat.shape[1]), metric="cos", dtype="i8")
+            keys = np.arange(n, dtype=np.uint64)
+            index.add(keys, mat)
+            # Retrieve extra candidates, then apply the threshold to full precision cosines.
+            width = min(n, 2 * eff_k + 1)
+            step = max(1, (16 << 20) // (4 * width * mat.shape[1]))
+            for start in range(0, n, step):
+                query = mat[start:start + step]
+                candidates = np.asarray(index.search(query, width).keys, dtype=np.int32).reshape(len(query), width)
+                src = np.arange(start, start + len(query), dtype=np.int32)[:, None]
+                valid = (candidates >= 0) & (candidates < n) & (candidates != src)
+                scores = np.einsum("ij,ikj->ik", query, mat[np.where(valid, candidates, 0)])
+                scores[~valid] = -np.inf
+                top = np.argpartition(scores, -eff_k, axis=1)[:, -eff_k:]
+                vals = np.take_along_axis(scores, top, axis=1)
+                mask = vals >= min_sim
+                row_parts.append(np.broadcast_to(src, vals.shape)[mask])
+                col_parts.append(np.take_along_axis(candidates, top, axis=1)[mask])
+                val_parts.append(vals[mask].clip(-1, 1))
+            usearch_used = True
+        except Exception:
+            row_parts.clear()
+            col_parts.clear()
+            val_parts.clear()
+            usearch_used = False
+
+    if not usearch_used:
+        c_sz = max(1, min(int(chunk_size), (64 << 20) // (n * 12)))
+        for start in range(0, n, c_sz):
+            end = min(n, start + c_sz)
+            block = mat[start:end] @ mat.T
+            # Mask self-similarity
+            local_n = end - start
+            block[np.arange(local_n), np.arange(start, end)] = -2.0
+            if eff_k < n:
+                top_cols = np.argpartition(block, -eff_k, axis=1)[:, -eff_k:].copy()
+                r_idx = np.arange(local_n)[:, None]
+                top_vals = block[r_idx, top_cols]
+            else:
+                top_cols = np.broadcast_to(np.arange(n, dtype=np.int32), (local_n, n))
+                top_vals = block
+            src = np.repeat(np.arange(start, end, dtype=np.int32), top_cols.shape[1])
+            dst = top_cols.reshape(-1).astype(np.int32, copy=False)
+            vals = top_vals.reshape(-1).astype(np.float32, copy=False)
+            mask = vals >= float(min_sim)
+            if np.any(mask):
+                row_parts.append(src[mask])
+                col_parts.append(dst[mask])
+                val_parts.append(vals[mask])
+
+    if not row_parts:
+        return csr_matrix((n, n), dtype=np.float32)
+
+    all_r = np.concatenate(row_parts)
+    all_c = np.concatenate(col_parts)
+    all_v = np.concatenate(val_parts)
+    graph = csr_matrix((all_v, (all_r, all_c)), shape=(n, n), dtype=np.float32)
+    return graph.maximum(graph.T).tocsr()
+
+
+def coarse_micro_cluster_rows(
+    vectors: np.ndarray,
+    rows: list[Any],
+    *,
+    moment_id_by_media: dict[str, str] | None = None,
+    trip_id_by_media: dict[str, str] | None = None,
+    max_group_size: int = 32,
+    min_sim: float = 0.88,
+) -> tuple[list[list[int]], np.ndarray]:
+    """
+    Zero-dependency coarse-to-fine micro-clustering for 50K-200K+ scale:
+    Buckets photos by (moment_id / trip_id / geo_city / domain) and merges tightly aligned
+    vectors (`cos >= min_sim`) into compact micro-supernodes to cut downstream O(N^2) cost by 10x+.
+    """
+    n = len(rows)
+    if n == 0:
+        return [], np.empty((0, 0), dtype=np.float32)
+
+    m_map = moment_id_by_media or {}
+    t_map = trip_id_by_media or {}
+    buckets: dict[tuple[str, str, str], list[int]] = {}
+    for idx, r in enumerate(rows):
+        mk = str(_row_get(r, "media_key") or "")
+        mid = m_map.get(mk, "")
+        tid = t_map.get(mk, "")
+        city = str(_row_get(r, "geo_city") or "").strip().casefold()
+        dom = str(_row_get(r, "primary_domain") or "other").strip().casefold()
+        bkey = (mid or tid or city or "_global", city, dom)
+        buckets.setdefault(bkey, []).append(idx)
+
+    groups: list[list[int]] = []
+    centroids: list[np.ndarray] = []
+    for idxs in buckets.values():
+        # Bound coarse matching cost even when all metadata falls in one bucket.
+        # Older groups still participate in the global graph via their centroids.
+        capacity = min(256, len(idxs))
+        anchors = np.empty((capacity, vectors.shape[1]), dtype=np.float32)
+        active: list[int] = []
+        cursor = 0
+        for idx in idxs:
+            v = normalize_vector(vectors[idx])
+            if active:
+                scores = np.einsum("ij,j->i", anchors[:len(active)], v)
+                pos = int(scores.argmax())
+                if scores[pos] >= min_sim:
+                    group = groups[active[pos]]
+                    group.append(idx)
+                    if len(group) >= max_group_size:
+                        anchors[pos] = anchors[len(active)-1]
+                        active[pos] = active[-1]
+                        active.pop()
+                    continue
+            groups.append([idx])
+            if max_group_size <= 1:
+                continue
+            if len(active) < capacity:
+                anchors[len(active)] = v
+                active.append(len(groups)-1)
+            else:
+                anchors[cursor] = v
+                active[cursor] = len(groups)-1
+                cursor = (cursor + 1) % capacity
+    for group in groups:
+        centroids.append(normalize_vector(np.mean(vectors[group], axis=0)))
+    return groups, np.stack(centroids).astype(np.float32)
+
+
+def _average_link_edges(mat: np.ndarray, graph: csr_matrix, threshold: float) -> np.ndarray:
+    """Merge strongest edges only while mean cross-group cosine meets the threshold."""
+    edges = graph.tocoo()
+    upper = np.flatnonzero(edges.row < edges.col)
+    ordered = upper[np.argsort(-edges.data[upper], kind="stable")]
+    parents = np.arange(len(mat))
+    sizes = np.ones(len(mat), dtype=np.int64)
+    centers = mat.copy()
+
+    def root(i: int) -> int:
+        while parents[i] != i:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    for edge in ordered:
+        a, b = root(edges.row[edge]), root(edges.col[edge])
+        if a == b or np.dot(centers[a], centers[b]) < threshold:
+            continue
+        if sizes[a] < sizes[b]:
+            a, b = b, a
+        parents[b] = a
+        sizes[a] += sizes[b]
+        # Do not normalize: dot(mean(A), mean(B)) equals mean pairwise cosine.
+        centers[a] += (centers[b] - centers[a]) * (sizes[b] / sizes[a])
+    return np.unique([root(i) for i in range(len(mat))], return_inverse=True)[1]
+
+
+def cluster_large_scale_vectors(
+    vectors: np.ndarray,
+    rows: list[Any],
+    *,
+    algorithm: str = "agglomerative",
+    distance_threshold: float = 0.14,
+    hdbscan_min_cluster_size: int = 5,
+    hdbscan_min_samples: int = 3,
+    moment_id_by_media: dict[str, str] | None = None,
+    trip_id_by_media: dict[str, str] | None = None,
+    people_sets_by_media: dict[str, set[str]] | None = None,
+    moment_boost: float = 0.08,
+    trip_boost: float = 0.12,
+    people_boost: float = 0.10,
+    enable_cannot_link_trips: bool = True,
+    sparse_threshold: int = 5000,
+    knn_k: int = 30,
+) -> np.ndarray:
+    """
+    Memory-safe clustering pipeline for 50K-200K+ libraries:
+    1. Compresses N photos via `coarse_micro_cluster_rows` into M super-nodes.
+    2. If M <= `sparse_threshold`, runs full multi-view clustering on the M super-nodes.
+    3. If M > `sparse_threshold`, clusters via O(M*k) sparse CSR k-NN edges and mean cosine linkage
+       with O(1) trip city cannot-link separation (zero N*N dense allocations!).
+    """
+    n = len(rows)
+    if n <= 1:
+        return np.zeros(n, dtype=int)
+
+    groups, super_mat = coarse_micro_cluster_rows(
+        vectors,
+        rows,
+        moment_id_by_media=moment_id_by_media,
+        trip_id_by_media=trip_id_by_media,
+    )
+    m = len(groups)
+    rep_rows = [rows[g[0]] for g in groups]
+
+    if m <= sparse_threshold:
+        sim_mat, cannot_link = build_multiview_similarity_matrix(
+            super_mat,
+            rep_rows,
+            moment_id_by_media=moment_id_by_media or {},
+            trip_id_by_media=trip_id_by_media or {},
+            people_sets_by_media=people_sets_by_media or {},
+            moment_boost=moment_boost,
+            trip_boost=trip_boost,
+            people_boost=people_boost,
+            enable_cannot_link_trips=enable_cannot_link_trips,
+        )
+        super_labels = _cluster_unmatched_vectors(
+            super_mat,
+            algorithm=algorithm,
+            distance_threshold=distance_threshold,
+            hdbscan_min_cluster_size=hdbscan_min_cluster_size,
+            hdbscan_min_samples=hdbscan_min_samples,
+            sim_matrix=sim_mat,
+            rows=rep_rows,
+            cannot_link=cannot_link,
+        )
+    else:
+        min_sim = max(0.20, 1.0 - float(distance_threshold))
+        knn = build_sparse_knn_graph(super_mat, k=knn_k, min_sim=min_sim)
+        trip_states = {"domestic_trip", "international_trip"}
+        if enable_cannot_link_trips:
+            trip_nodes = {
+                i for i, row in enumerate(rep_rows) if _row_get(row, "mobility_state") in trip_states
+            }
+            for i in trip_nodes:
+                for edge in range(knn.indptr[i], knn.indptr[i + 1]):
+                    j = int(knn.indices[edge])
+                    if i < j and j in trip_nodes and _has_trip_cannot_link_conflict([rep_rows[i]], [rep_rows[j]]):
+                        # Only the upper triangle is consumed by the merge pass.
+                        knn.data[edge] = 0
+            knn.eliminate_zeros()
+        super_labels = _average_link_edges(super_mat, knn, min_sim)
+        if enable_cannot_link_trips:
+            # Post-split any component that transitively bridged distant trip cities
+            # through intermediate home_base or GPS-less super-nodes.
+            comp_to_nodes: dict[int, list[int]] = {}
+            for node_idx, comp_lbl in enumerate(super_labels):
+                comp_to_nodes.setdefault(int(comp_lbl), []).append(node_idx)
+            next_lbl = int(super_labels.max()) + 1 if len(super_labels) else 0
+            for comp_nodes in comp_to_nodes.values():
+                if len(comp_nodes) < 2:
+                    continue
+                comp_rows = [rep_rows[i] for i in comp_nodes]
+                if not _has_trip_cannot_link_conflict(comp_rows, comp_rows):
+                    continue
+                city_buckets: dict[str, list[int]] = {}
+                for node_idx in comp_nodes:
+                    r_node = rep_rows[node_idx]
+                    st_node = str(_row_get(r_node, "mobility_state") or "")
+                    city_key = (
+                        str(_row_get(r_node, "geo_city") or "").strip().casefold()
+                        if st_node in trip_states
+                        else ""
+                    )
+                    city_buckets.setdefault(city_key, []).append(node_idx)
+                for b_idx, b_nodes in enumerate(city_buckets.values()):
+                    if b_idx == 0:
+                        continue
+                    for node_idx in b_nodes:
+                        super_labels[node_idx] = next_lbl
+                    next_lbl += 1
+
+    out_labels = np.empty(n, dtype=int)
+    for g_idx, members_idx in enumerate(groups):
+        lbl = int(super_labels[g_idx])
+        for orig_idx in members_idx:
+            out_labels[orig_idx] = lbl
+    return out_labels
+
+
 def apply_cohesion_guard(
     members: list[Any],
     vectors_by_key: dict[str, np.ndarray],
@@ -506,10 +927,11 @@ def apply_cohesion_guard(
     min_album_size: int,
     min_cohesion: float,
     min_member_sim: float,
+    max_iters: int = 3,
 ) -> tuple[list[Any], list[Any], float]:
     """
-    Prune low-similarity outlier members from a candidate umbrella cluster and verify
-    that the remaining cluster satisfies `min_cohesion` and `min_album_size`.
+    Iteratively prune low-similarity outlier members from a candidate umbrella cluster
+    and verify that the remaining cluster satisfies `min_cohesion` and `min_album_size`.
 
     Returns:
         (kept_members, rejected_members, cohesion_score)
@@ -518,22 +940,33 @@ def apply_cohesion_guard(
     if not members:
         return [], [], 0.0
 
-    mat = np.stack([vectors_by_key[r["media_key"]] for r in members])
-    centroid = normalize_vector(np.mean(mat, axis=0))
-    sims = mat @ centroid
-
-    kept: list[Any] = []
+    current = list(members)
     outliers: list[Any] = []
-    for row, sim in zip(members, sims, strict=True):
-        if float(sim) >= min_member_sim:
-            kept.append(row)
-        else:
-            outliers.append(row)
+    cohesion = 0.0
 
-    if len(kept) < min_album_size:
-        return [], list(members), float(np.mean(sims))
+    for _ in range(max(1, int(max_iters))):
+        mat = np.stack([vectors_by_key[r["media_key"]] for r in current])
+        centroid = normalize_vector(np.mean(mat, axis=0))
+        sims = mat @ centroid
+        cohesion = float(np.mean(sims))
 
-    kept_mat = np.stack([vectors_by_key[r["media_key"]] for r in kept])
+        next_kept: list[Any] = []
+        round_outliers: list[Any] = []
+        for row, sim in zip(current, sims, strict=True):
+            if float(sim) >= min_member_sim:
+                next_kept.append(row)
+            else:
+                round_outliers.append(row)
+
+        if len(next_kept) < min_album_size:
+            return [], list(members), cohesion
+
+        outliers.extend(round_outliers)
+        current = next_kept
+        if not round_outliers:
+            break
+
+    kept_mat = np.stack([vectors_by_key[r["media_key"]] for r in current])
     kept_centroid = normalize_vector(np.mean(kept_mat, axis=0))
     kept_sims = kept_mat @ kept_centroid
     cohesion = float(np.mean(kept_sims))
@@ -541,4 +974,151 @@ def apply_cohesion_guard(
     if cohesion < min_cohesion:
         return [], list(members), cohesion
 
-    return kept, outliers, cohesion
+    return current, outliers, cohesion
+
+
+def _dominant_non_other_domain(members: list[Any]) -> str:
+    """Return dominant non-'other' primary_domain for a cluster, or 'other'."""
+    counts: Counter[str] = Counter()
+    for r in members:
+        dom = str(_row_get(r, "primary_domain") or "").strip().lower()
+        if dom and dom != "other":
+            counts[dom] += 1
+    if not counts:
+        return "other"
+    top_dom, top_cnt = counts.most_common(1)[0]
+    if top_cnt / max(1, len(members)) >= 0.50:
+        return top_dom
+    return "other"
+
+
+def consolidate_micro_clusters(
+    micro_clusters: list[tuple[str, list[Any], np.ndarray, str, int]],
+    vectors_by_key: dict[str, np.ndarray],
+    *,
+    merge_threshold: float,
+    enable_cannot_link_trips: bool = True,
+    enable_cohesion_guard: bool = True,
+    min_cohesion: float = 0.32,
+    min_member_sim: float = 0.18,
+) -> tuple[
+    list[tuple[list[Any], np.ndarray, str]],
+    list[tuple[str, list[Any], np.ndarray, str, int]],
+]:
+    """
+    Constrained secondary M_i <-> M_j micro-cluster consolidation (GO-008):
+    Greedily pairs compatible sub-threshold micro-clusters sharing domain/archetype
+    compatibility, zero trip cannot-link conflict, and centroid cosine >= `merge_threshold`.
+    Merged groups reaching their target minimum size and passing `apply_cohesion_guard`
+    graduate into umbrella clusters; remaining clusters stay in `micro_clusters`.
+    """
+    if len(micro_clusters) < 2:
+        return [], list(micro_clusters)
+
+    # Working mutable pool of micro-cluster records
+    pool: list[dict[str, Any]] = [
+        {
+            "cid": cid,
+            "members": list(members),
+            "centroid": normalize_vector(centroid),
+            "archetype": arch,
+            "min_size": int(min_size),
+            "domain": _dominant_non_other_domain(members),
+        }
+        for cid, members, centroid, arch, min_size in micro_clusters
+    ]
+
+    blocked_pairs: set[tuple[str, str]] = set()
+    merged_any = True
+    while merged_any and len(pool) >= 2:
+        merged_any = False
+        best_pair: tuple[int, int] | None = None
+        best_sim = -1.0
+
+        for i in range(len(pool)):
+            for j in range(i + 1, len(pool)):
+                a = pool[i]
+                b = pool[j]
+                pair_key = (min(a["cid"], b["cid"]), max(a["cid"], b["cid"]))
+                if pair_key in blocked_pairs:
+                    continue
+                # Require compatible domain when both have concrete domains
+                if (
+                    a["domain"] != "other"
+                    and b["domain"] != "other"
+                    and a["domain"] != b["domain"]
+                ):
+                    continue
+                # Never merge travel_destination with non-travel or conflicting trip cities
+                if (a["archetype"] == "travel_destination") != (b["archetype"] == "travel_destination"):
+                    continue
+                if _has_trip_cannot_link_conflict(
+                    a["members"],
+                    b["members"],
+                    enabled=enable_cannot_link_trips,
+                ):
+                    continue
+                sim = float(np.dot(a["centroid"], b["centroid"]))
+                if sim >= merge_threshold and sim > best_sim:
+                    best_sim = sim
+                    best_pair = (i, j)
+
+        if best_pair is None:
+            break
+
+        i, j = best_pair
+        a = pool[i]
+        b = pool[j]
+        combined_members = a["members"] + b["members"]
+        combined_mat = np.stack([vectors_by_key[r["media_key"]] for r in combined_members])
+        combined_centroid = normalize_vector(np.mean(combined_mat, axis=0))
+        # Verify cohesion does not collapse upon merging
+        if enable_cohesion_guard and float(np.mean(combined_mat @ combined_centroid)) < min_cohesion:
+            blocked_pairs.add((min(a["cid"], b["cid"]), max(a["cid"], b["cid"])))
+            merged_any = True
+            continue
+
+        target_min = min(a["min_size"], b["min_size"])
+        dominant_arch = a["archetype"] if len(a["members"]) >= len(b["members"]) else b["archetype"]
+        pool[i] = {
+            "cid": a["cid"],
+            "members": combined_members,
+            "centroid": combined_centroid,
+            "archetype": dominant_arch,
+            "min_size": target_min,
+            "domain": _dominant_non_other_domain(combined_members),
+        }
+        pool.pop(j)
+        merged_any = True
+
+    graduated: list[tuple[list[Any], np.ndarray, str]] = []
+    remaining: list[tuple[str, list[Any], np.ndarray, str, int]] = []
+    for item in pool:
+        members = item["members"]
+        min_size = item["min_size"]
+        if len(members) >= min_size:
+            if enable_cohesion_guard:
+                kept, outliers, _ = apply_cohesion_guard(
+                    members,
+                    vectors_by_key,
+                    min_album_size=min_size,
+                    min_cohesion=min_cohesion,
+                    min_member_sim=min_member_sim,
+                )
+                if kept:
+                    c_vec = normalize_vector(
+                        np.mean(np.stack([vectors_by_key[r["media_key"]] for r in kept]), axis=0)
+                    )
+                    graduated.append((kept, c_vec, item["archetype"]))
+                    if outliers:
+                        o_vec = normalize_vector(
+                            np.mean(np.stack([vectors_by_key[r["media_key"]] for r in outliers]), axis=0)
+                        )
+                        remaining.append((f"{item['cid']}_out", outliers, o_vec, item["archetype"], min_size))
+                    continue
+            else:
+                graduated.append((members, item["centroid"], item["archetype"]))
+                continue
+        remaining.append((item["cid"], members, item["centroid"], item["archetype"], min_size))
+
+    return graduated, remaining

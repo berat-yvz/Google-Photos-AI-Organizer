@@ -82,12 +82,37 @@ const I18N = {
     stat_total: "Toplam Fotoğraf",
     stat_pending: "Analiz Bekleyen",
     stat_pending_sub: "Adım 2 için hazır",
+    stat_pending_burst_fmt: "{unique} tekil · {burst} seri kopya",
     stat_analyzed: "Planlanabilir",
     stat_analyzed_sub: "Adım 3 için hazır",
+    stat_planned: "Uygulama Bekleyen",
+    stat_planned_sub: "Adım 4 için hazır",
     stat_organized: "Düzenlenen",
     stat_organized_sub: "Albümlere yerleştirildi",
-    stat_albums_fmt: "{active} / {owned} aktif albüm",
+    stat_albums_fmt: "{active} / {owned} hedef albüm",
+    stat_albums_shared_fmt: "{active} / {owned} hedef (+{shared} paylaşılan)",
+    stat_albums_tooltip_fmt: "{created} araç · {existing} mevcut · {frozen} dondurulmuş · {shared} paylaşılan",
+    stat_skipped_fmt: "{in_album} albümde · {video} video",
+    albums_modal_title: "Albüm Durumu & Yönetimi",
+    albums_modal_sub: "Hedef, dondurulmuş ve paylaşılan albümleri görüntüleyin; dondurulmuş albümleri tek tıkla planlamaya açın veya kapatın.",
+    albums_filter_all: "Tümü",
+    albums_filter_frozen: "Dondurulmuş",
+    albums_filter_eligible: "Hedef",
+    albums_filter_tool: "Araçla Oluşturulan",
+    albums_filter_shared: "Paylaşılan",
+    albums_search_ph: "Albüm ara...",
+    albums_empty: "Bu filtreyle eşleşen albüm bulunamadı.",
+    albums_btn_unfreeze: "Hedefe Aç",
+    albums_btn_freeze: "Dondur",
+    albums_badge_eligible: "Hedef",
+    albums_badge_frozen: "Dondurulmuş",
+    albums_badge_shared: "Paylaşılan",
+    albums_updated_toast: "Albüm durumu güncellendi",
+    auto_progress_fmt: "Adım {done}/{total} · Aktif: {active}",
+    auto_summary_fmt: "Sabah Özeti: {ok}/{total} adım tamamlandı · Süre: {dur}",
+    auto_summary_fail_suffix: " · {fail} hata",
     action_labels: {
+      autopilot: "Otomatik Gece Modu",
       "init-login": "Google Oturumu",
       scan: "Kütüphaneyi Tara",
       analyze: "Görsel Analiz",
@@ -264,12 +289,37 @@ const I18N = {
     stat_total: "Total Photos",
     stat_pending: "Pending Analysis",
     stat_pending_sub: "Ready for Step 2",
+    stat_pending_burst_fmt: "{unique} unique · {burst} burst dup",
     stat_analyzed: "Ready to Plan",
     stat_analyzed_sub: "Ready for Step 3",
+    stat_planned: "Ready to Apply",
+    stat_planned_sub: "Ready for Step 4",
     stat_organized: "Organized",
     stat_organized_sub: "Placed in albums",
-    stat_albums_fmt: "{active} / {owned} active albums",
+    stat_albums_fmt: "{active} / {owned} target albums",
+    stat_albums_shared_fmt: "{active} / {owned} target (+{shared} shared)",
+    stat_albums_tooltip_fmt: "{created} tool · {existing} existing · {frozen} frozen · {shared} shared",
+    stat_skipped_fmt: "{in_album} in albums · {video} videos",
+    albums_modal_title: "Album Status & Management",
+    albums_modal_sub: "Inspect target, frozen, and shared albums; toggle frozen albums open or closed for AI planning.",
+    albums_filter_all: "All",
+    albums_filter_frozen: "Frozen",
+    albums_filter_eligible: "Target",
+    albums_filter_tool: "Created by Tool",
+    albums_filter_shared: "Shared",
+    albums_search_ph: "Search albums...",
+    albums_empty: "No albums match this filter.",
+    albums_btn_unfreeze: "Allow as Target",
+    albums_btn_freeze: "Freeze",
+    albums_badge_eligible: "Target",
+    albums_badge_frozen: "Frozen",
+    albums_badge_shared: "Shared",
+    albums_updated_toast: "Album status updated",
+    auto_progress_fmt: "Step {done}/{total} · Active: {active}",
+    auto_summary_fmt: "Morning Summary: {ok}/{total} steps completed · Duration: {dur}",
+    auto_summary_fail_suffix: " · {fail} failed",
     action_labels: {
+      autopilot: "Overnight Autopilot",
       "init-login": "Google Sign-In",
       scan: "Scan Library",
       analyze: "Analyze Photos",
@@ -533,6 +583,8 @@ const ICON_SUN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" st
   document.getElementById("stat-sub-pending").textContent = T.stat_pending_sub;
   document.getElementById("stat-lbl-analyzed").textContent = T.stat_analyzed;
   document.getElementById("stat-sub-analyzed").textContent = T.stat_analyzed_sub;
+  document.getElementById("stat-lbl-planned").textContent = T.stat_planned;
+  document.getElementById("stat-sub-planned").textContent = T.stat_planned_sub;
   document.getElementById("stat-lbl-organized").textContent = T.stat_organized;
   document.getElementById("stat-sub-organized").textContent = T.stat_organized_sub;
 })();
@@ -686,9 +738,172 @@ function buildAllGroups(filteredItems) {
   return list;
 }
 
+let activeTriageStep = "all";
+const DRAFT_STORAGE_KEY = "gpao_draft_" + String((PLAN_META && PLAN_META.plan_run_id) || "default");
+
+function saveDraftToStorage() {
+  try {
+    const deltas = [];
+    for (const it of ITEMS) {
+      if (it.user_modified || it.included !== it.orig_writable) {
+        deltas.push({
+          media_key: it.media_key,
+          action_type: it.action_type,
+          target_album_title: it.target_album_title,
+          target_album_key: it.target_album_key,
+          included: Boolean(it.included),
+          reason: it.reason,
+          user_modified: Boolean(it.user_modified)
+        });
+      }
+    }
+    if (deltas.length > 0) {
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ saved_at: Date.now(), deltas }));
+    } else {
+      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    }
+  } catch (_err) { /* ignore storage quota/privacy restrictions */ }
+}
+
+function clearDraftStorage() {
+  try { window.localStorage.removeItem(DRAFT_STORAGE_KEY); } catch (_err) {}
+}
+
+function checkDraftRecovery() {
+  const banner = document.getElementById("draft-recovery-banner");
+  if (!banner) return;
+  try {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.deltas) || parsed.deltas.length === 0) return;
+    const txt = document.getElementById("draft-recovery-text");
+    if (txt) {
+      txt.textContent = UI_LANG === "en"
+        ? `Unsaved local draft found (${parsed.deltas.length} changes). Restore?`
+        : `Kaydedilmemiş yerel taslak bulundu (${parsed.deltas.length} değişiklik). Geri yüklensin mi?`;
+    }
+    banner.style.display = "flex";
+    document.getElementById("draft-restore-btn").onclick = () => {
+      const byKey = new Map(ITEMS.map(it => [it.media_key, it]));
+      for (const d of parsed.deltas) {
+        const it = byKey.get(d.media_key);
+        if (!it) continue;
+        it.action_type = d.action_type;
+        it.target_album_title = d.target_album_title;
+        it.target_album_key = d.target_album_key;
+        it.included = Boolean(d.included);
+        it.reason = d.reason;
+        it.user_modified = Boolean(d.user_modified);
+      }
+      hasUnsavedChanges = true;
+      const saveBtn = document.getElementById("save-server-btn");
+      if (saveBtn) saveBtn.disabled = false;
+      banner.style.display = "none";
+      renderAll();
+    };
+    document.getElementById("draft-discard-btn").onclick = () => {
+      clearDraftStorage();
+      banner.style.display = "none";
+    };
+  } catch (_err) { /* ignore malformed draft */ }
+}
+
+let activePopoverItem = null;
+function closeSharedAlbumPopover() {
+  const pop = document.getElementById("shared-album-popover");
+  if (pop) pop.style.display = "none";
+  activePopoverItem = null;
+}
+
+function openSharedAlbumPopover(anchorEl, item) {
+  const pop = document.getElementById("shared-album-popover");
+  if (!pop) return;
+  activePopoverItem = item;
+
+  const top3Wrap = document.getElementById("sap-top3-wrap");
+  const cands = Array.isArray(item.candidate_albums) ? item.candidate_albums.slice(0, 3) : [];
+  top3Wrap.textContent = "";
+  if (cands.length > 0) {
+    top3Wrap.style.display = "flex";
+    for (const c of cands) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "sap-top3-chip";
+      const pct = typeof c.score === "number" ? ` (${Math.round(c.score * 100)}%)` : "";
+      chip.textContent = `${c.title}${pct}`;
+      chip.onclick = () => {
+        pushUndoSnapshot();
+        assignItemToAlbum(item, c.title);
+        saveDraftToStorage();
+        closeSharedAlbumPopover();
+        showToast(fmt(T.moved_card_toast, { title: c.title }));
+        renderAll();
+      };
+      top3Wrap.appendChild(chip);
+    }
+  } else {
+    top3Wrap.style.display = "none";
+  }
+
+  const searchEl = document.getElementById("sap-search");
+  const listEl = document.getElementById("sap-list");
+  const renderList = (qText) => {
+    listEl.textContent = "";
+    const fq = (qText || "").trim().toLowerCase();
+    for (const alb of AVAILABLE_ALBUMS) {
+      if (fq && !alb.title.toLowerCase().includes(fq)) continue;
+      const opt = document.createElement("button");
+      opt.type = "button";
+      opt.className = "sap-option";
+      opt.role = "option";
+      opt.textContent = alb.title;
+      opt.onclick = () => {
+        pushUndoSnapshot();
+        assignItemToAlbum(item, alb.title);
+        saveDraftToStorage();
+        closeSharedAlbumPopover();
+        showToast(fmt(T.moved_card_toast, { title: alb.title }));
+        renderAll();
+      };
+      listEl.appendChild(opt);
+    }
+  };
+  searchEl.value = "";
+  searchEl.oninput = (e) => renderList(e.target.value);
+  renderList("");
+
+  document.getElementById("sap-new-btn").onclick = () => {
+    const created = promptNewAlbumTitle("");
+    if (!created) return;
+    pushUndoSnapshot();
+    assignItemToAlbum(item, created);
+    saveDraftToStorage();
+    closeSharedAlbumPopover();
+    showToast(fmt(T.moved_card_toast, { title: created }));
+    renderAll();
+  };
+
+  pop.style.display = "flex";
+  const rect = anchorEl.getBoundingClientRect();
+  const top = Math.min(window.innerHeight - 370, Math.max(12, rect.bottom + 6));
+  const left = Math.min(window.innerWidth - 292, Math.max(12, rect.left));
+  pop.style.top = `${top}px`;
+  pop.style.left = `${left}px`;
+  searchEl.focus();
+}
+
 function getFilteredItems() {
   const q = searchQuery.trim().toLowerCase();
   return ITEMS.filter((it) => {
+    if (smartKeys && !smartKeys.has(it.media_key)) return false;
+    if (activeTriageStep === "step1_new" && it.action_type !== "create_and_add") return false;
+    if (activeTriageStep === "step2_review") {
+      const lowSim = it.similarity_score !== null && it.similarity_score !== undefined && Number(it.similarity_score) < 0.85;
+      const lowConf = it.confidence !== null && it.confidence !== undefined && Number(it.confidence) < 0.70;
+      if (it.action_type !== "unassigned_review" && !lowSim && !lowConf) return false;
+    }
+    if (activeTriageStep === "step3_summary" && !it.user_modified && !isWritableType(it.action_type)) return false;
     if (activeFilter !== "all" && it.action_type !== activeFilter) return false;
     if (activeArchetype !== "all" && (it.archetype || "") !== activeArchetype) return false;
     if (onlyModified && !it.user_modified) return false;
@@ -801,11 +1016,100 @@ function updateMultiSelectBar() {
   );
 }
 
+let coverMode = true;
+let smartKeys = null;
+const smartOpen = document.getElementById("smart-open");
+const smartFile = document.getElementById("smart-file");
+const smartLabel = UI_LANG === "en" ? "Open smart album" : "Akıllı albüm aç";
+smartOpen.textContent = smartLabel;
+smartOpen.onclick = () => {
+  if (!smartKeys) return smartFile.click();
+  smartKeys = null;
+  smartOpen.textContent = smartLabel;
+  selectedGroupKey = null;
+  renderAll();
+};
+smartFile.onchange = async () => {
+  const file = smartFile.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 2000000) throw new Error();
+    const {media_keys: keys, album_title: title} = JSON.parse(await file.text());
+    if (!Array.isArray(keys) || keys.length > 5000 || !keys.every(k => typeof k === "string") ||
+        typeof title !== "string" || title.length > 64) throw new Error();
+    smartKeys = new Set(keys);
+    smartOpen.textContent = "×  " + title;
+    selectedGroupKey = null;
+    renderAll();
+  } catch {
+    showToast(UI_LANG === "en" ? "Choose a smart-albums result file." : "smart-albums sonuç dosyasını seçin.");
+  } finally { smartFile.value = ""; }
+};
+const folio = document.getElementById("folio-heading");
+const switchView = document.getElementById("folio-switch");
+const english = UI_LANG === "en";
+switchView.onclick = () => {
+  coverMode = Boolean(selectedGroupKey) || !coverMode;
+  selectedGroupKey = null;
+  renderAll();
+};
+function previewUnavailable(item) {
+  if (!item.is_video) return T.no_preview;
+  return english ? "Video · No local preview" : "Video · Yerel önizleme yok";
+}
+function renderCovers(container, groups) {
+  container.classList.add("cover-wall");
+  for (const group of groups) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "folio";
+    const print = document.createElement("span");
+    print.className = "folio-print";
+    const photos = group.items.filter(it => it.img_src && it.included);
+    const pool = photos.length ? photos : group.items.filter(it => it.img_src);
+    // Sample the whole sequence, avoiding three adjacent frames from the same burst.
+    const count = Math.min(3, pool.length);
+    print.dataset.frames = count;
+    for (let i = 0; i < count; i++) {
+      const img = new Image();
+      img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.src = pool[Math.floor(i * pool.length / count)].img_src;
+      print.append(img);
+    }
+    if (!count) {
+      const missing = document.createElement("span");
+      missing.className = "missing-cover";
+      missing.textContent = group.items.every(it => it.is_video)
+        ? previewUnavailable(group.items[0]) : T.no_preview;
+      print.append(missing);
+    }
+    const caption = document.createElement("strong");
+    caption.textContent = group.title;
+    const info = document.createElement("span");
+    info.className = "folio-info";
+    info.textContent = group.items.length + " " + T.item_unit + "   ·   " + (T.type_labels[group.action_type] || group.action_type);
+    const videos = group.items.filter(it => it.is_video).length;
+    if (videos) info.textContent += " · " + videos + (english && videos !== 1 ? " videos" : " video");
+    button.append(print, caption, info);
+    button.onclick = () => {
+      selectedGroupKey = group.key;
+      renderAll();
+      switchView.focus({preventScroll:true});
+      folio.scrollIntoView({block:"start"});
+    };
+    container.append(button);
+  }
+}
+
 function renderAll() {
   updateSummaryAndCounts();
   updateMultiSelectBar();
   const container = document.getElementById("main-container");
   container.textContent = "";
+  container.classList.remove("cover-wall");
+  folio.hidden = true;
   renderedCardOrder = [];
 
   if (ITEMS.length === 0) {
@@ -849,6 +1153,22 @@ function renderAll() {
     p.textContent = T.empty_filter_desc;
     empty.append(h2, p);
     container.appendChild(empty);
+    return;
+  }
+
+  const wall = coverMode && !selectedGroupKey;
+  folio.hidden = false;
+  document.getElementById("folio-index").textContent = visibleGroups.length + (english ? " groups" : " grup") +
+    "   /   " + visibleGroups.reduce((n,g) => n + g.items.length, 0).toLocaleString(UI_LANG) + " " + T.item_unit;
+  document.getElementById("folio-title").textContent = selectedGroupKey ? visibleGroups[0].title :
+    (wall ? (english ? "Album proofs" : "Albüm seçkisi") : (english ? "Contact sheet" : "Fotoğraf dizini"));
+  const missing = visibleGroups.reduce((total, g) => total + g.items.filter(it => !it.img_src).length, 0);
+  if (missing) document.getElementById("folio-index").textContent +=
+    "  /  " + missing + (english ? " without preview" : " önizlemesiz");
+  switchView.textContent = wall ? (english ? "Show photos" : "Fotoğrafları göster") :
+    (english ? "← Album covers" : "← Albüm kapakları");
+  if (wall) {
+    renderCovers(container, visibleGroups);
     return;
   }
 
@@ -977,14 +1297,20 @@ function renderAll() {
         frame.className = "photo-frame";
         if (it.img_src) {
           const img = document.createElement("img");
-          img.loading = "lazy";
+          img.decoding = "async";
+          if (globalPos < 12) {
+            img.loading = "eager";
+            img.fetchPriority = "high";
+          } else {
+            img.loading = "lazy";
+          }
           img.src = it.img_src;
           img.alt = cleanCaption(it) || it.media_key;
           frame.appendChild(img);
         } else {
           const ph = document.createElement("div");
           ph.className = "photo-placeholder";
-          ph.textContent = it.file_name || T.no_preview;
+          ph.textContent = previewUnavailable(it);
           frame.appendChild(ph);
         }
 
@@ -1049,18 +1375,15 @@ function renderAll() {
         const cap = document.createElement("span");
         cap.className = "card-caption";
         cap.textContent = cleanCaption(it);
-        const moveSel = buildAlbumSelect(
-          "",
-          T.move_card_placeholder,
-          (targetTitle) => {
-            pushUndoSnapshot();
-            assignItemToAlbum(it, targetTitle);
-            showToast(fmt(T.moved_card_toast, { title: targetTitle }));
-            renderAll();
-          },
-          "card-move-select"
-        );
-        foot.append(cap, moveSel);
+        const moveBtn = document.createElement("button");
+        moveBtn.type = "button";
+        moveBtn.className = "card-move-trigger";
+        moveBtn.textContent = it.target_album_title ? `↗ ${it.target_album_title}` : `${T.move_card_placeholder} ▾`;
+        moveBtn.onclick = (e) => {
+          e.stopPropagation();
+          openSharedAlbumPopover(moveBtn, it);
+        };
+        foot.append(cap, moveBtn);
 
         card.append(frame, foot);
         grid.appendChild(card);
@@ -1098,6 +1421,25 @@ function renderAll() {
   }
 }
 
+function getSafeExternalUrl(raw) {
+  if (typeof raw !== "string") return "#";
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return "#";
+}
+
+function getCsrfToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  return meta ? (meta.getAttribute("content") || "") : "";
+}
+
+function buildPostHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  const token = getCsrfToken();
+  if (token) headers["X-CSRF-Token"] = token;
+  return headers;
+}
+
 // Lightbox
 function openLightbox(item, groupItems, index) {
   lbGroupItems = groupItems || [item];
@@ -1109,7 +1451,14 @@ function openLightbox(item, groupItems, index) {
 function renderLightboxCurrent() {
   const it = lbGroupItems[lbIndex];
   if (!it) return;
-  document.getElementById("lb-img").src = it.img_src || "";
+  const image = document.getElementById("lb-img");
+  const unavailable = document.getElementById("lb-unavailable");
+  image.hidden = !it.img_src;
+  unavailable.hidden = Boolean(it.img_src);
+  unavailable.textContent = previewUnavailable(it);
+  image.alt = cleanCaption(it) || T.no_preview;
+  if (it.img_src) image.src = it.img_src;
+  else image.removeAttribute("src");
   document.getElementById("lb-counter").textContent = `${lbIndex + 1} / ${lbGroupItems.length}`;
   document.getElementById("lb-prev").disabled = lbIndex <= 0;
   document.getElementById("lb-next").disabled = lbIndex >= lbGroupItems.length - 1;
@@ -1117,7 +1466,8 @@ function renderLightboxCurrent() {
   const stNext = document.getElementById("lb-stage-next");
   if (stPrev) stPrev.disabled = lbIndex <= 0;
   if (stNext) stNext.disabled = lbIndex >= lbGroupItems.length - 1;
-  document.getElementById("lb-link").href = it.google_photos_url || "#";
+  document.getElementById("lb-link").hidden = !it.url && !it.google_photos_url;
+  document.getElementById("lb-link").href = getSafeExternalUrl(it.url || it.google_photos_url || "");
 
   const actBox = document.getElementById("lb-quick-actions");
   actBox.textContent = "";
@@ -1152,8 +1502,13 @@ function renderLightboxCurrent() {
 
   const metaBox = document.getElementById("lb-meta");
   metaBox.textContent = "";
+  const simLabel = (it.similarity_score !== null && it.similarity_score !== undefined)
+    ? `${Math.round(Number(it.similarity_score) * 100)}%`
+    : "-";
   const rows = [
     [T.lb_album, it.target_album_title || T.unassigned_group_title],
+    [UI_LANG === "en" ? "Reason (XAI)" : "Gerekçe (XAI)", it.reason || "-"],
+    [UI_LANG === "en" ? "Match Score" : "Eşleşme Skoru", simLabel],
     [T.lb_summary, cleanCaption(it) || "-"],
     [T.lb_location, it.location_name || "-"],
     [T.lb_file, it.file_name || "-"]
@@ -1167,6 +1522,36 @@ function renderLightboxCurrent() {
     span.textContent = val;
     row.append(strong, span);
     metaBox.appendChild(row);
+  }
+  const bd = it.score_breakdown && typeof it.score_breakdown === "object" ? Object.entries(it.score_breakdown) : [];
+  if (bd.length > 0) {
+    const bdWrap = document.createElement("div");
+    bdWrap.className = "lb-meta-item";
+    const titleEl = document.createElement("strong");
+    titleEl.textContent = UI_LANG === "en" ? "Score Breakdown" : "Skor Katkıları";
+    const barList = document.createElement("div");
+    barList.className = "xai-bar-list";
+    for (const [k, v] of bd) {
+      const num = Number(v);
+      if (Number.isNaN(num)) continue;
+      const pct = Math.max(0, Math.min(100, Math.round(num * 100)));
+      const bRow = document.createElement("div");
+      bRow.className = "xai-bar-row";
+      const lbl = document.createElement("span");
+      lbl.textContent = k;
+      const track = document.createElement("div");
+      track.className = "xai-bar-track";
+      const fill = document.createElement("div");
+      fill.className = "xai-bar-fill";
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+      const valSpan = document.createElement("span");
+      valSpan.textContent = `${pct}%`;
+      bRow.append(lbl, track, valSpan);
+      barList.appendChild(bRow);
+    }
+    bdWrap.append(titleEl, barList);
+    metaBox.appendChild(bdWrap);
   }
 }
 
@@ -1197,6 +1582,7 @@ document.getElementById("multi-clear-btn").onclick = () => {
 };
 
 // Header & toolbar bindings
+if (window.matchMedia("(max-width: 960px)").matches) document.getElementById("album-sidebar").classList.add("hidden");
 document.getElementById("sidebar-toggle").onclick = () => {
   document.getElementById("album-sidebar").classList.toggle("hidden");
 };
@@ -1232,6 +1618,7 @@ document.getElementById("archetype-buttons").addEventListener("click", (e) => {
 document.getElementById("sort-select").onchange = (e) => { sortMode = e.target.value; renderAll(); };
 document.getElementById("density-select").onchange = (e) => {
   document.documentElement.style.setProperty("--card-min", e.target.value + "px");
+  if (coverMode) { coverMode = false; renderAll(); }
 };
 document.getElementById("toggle-modified").onclick = (e) => { onlyModified = !onlyModified; e.currentTarget.classList.toggle("active", onlyModified); renderAll(); };
 document.getElementById("toggle-excluded").onclick = (e) => { onlyExcluded = !onlyExcluded; e.currentTarget.classList.toggle("active", onlyExcluded); renderAll(); };
@@ -1239,15 +1626,21 @@ document.getElementById("toggle-low-sim").onclick = (e) => { onlyLowSim = !onlyL
 document.getElementById("toggle-judge").onclick = (e) => { onlyJudgeApproved = !onlyJudgeApproved; e.currentTarget.classList.toggle("active", onlyJudgeApproved); renderAll(); };
 
 document.getElementById("collapse-all-btn").onclick = () => {
+  coverMode = false;
   selectedGroupKey = null;
   for (const g of buildAllGroups(getFilteredItems())) collapsedGroups.add(g.key);
   renderAll();
 };
 document.getElementById("expand-all-btn").onclick = () => {
+  coverMode = false;
   collapsedGroups.clear();
   renderAll();
 };
 document.getElementById("reset-filters-btn").onclick = () => {
+  smartKeys = null;
+  smartOpen.textContent = smartLabel;
+  activeTriageStep = "all";
+  document.querySelectorAll("[data-triage]").forEach(b => b.classList.toggle("active", b.dataset.triage === "all"));
   activeFilter = "all";
   activeArchetype = "all";
   selectedGroupKey = null;
@@ -1282,6 +1675,7 @@ document.addEventListener("keydown", (e) => {
   const lbEl = document.getElementById("lightbox");
 
   if (e.key === "Escape") {
+    closeSharedAlbumPopover();
     if (scModal.classList.contains("open")) { scModal.classList.remove("open"); return; }
     if (lbEl.classList.contains("open")) { lbEl.classList.remove("open"); return; }
     if (selectedKeys.size > 0) { selectedKeys.clear(); lastSelectedIdx = null; renderAll(); return; }
@@ -1295,16 +1689,34 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "?") { e.preventDefault(); scModal.classList.toggle("open"); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoLastAction(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoLastAction(); saveDraftToStorage(); return; }
   if (!lbEl.classList.contains("open")) return;
+  const kLow = e.key.toLowerCase();
   if (e.key === "ArrowLeft" && lbIndex > 0) { e.preventDefault(); lbIndex--; renderLightboxCurrent(); }
   else if (e.key === "ArrowRight" && lbIndex < lbGroupItems.length - 1) { e.preventDefault(); lbIndex++; renderLightboxCurrent(); }
-  else if (e.key === " ") {
+  else if (kLow === "a" || kLow === "x") {
+    const it = lbGroupItems[lbIndex];
+    if (it && isWritableType(it.action_type)) {
+      e.preventDefault();
+      pushUndoSnapshot();
+      it.included = kLow === "a";
+      saveDraftToStorage();
+      showToast(it.included ? T.included_toast : T.excluded_toast);
+      if (lbIndex < lbGroupItems.length - 1) lbIndex++;
+      renderAll();
+      renderLightboxCurrent();
+    }
+  } else if (kLow === "m") {
+    e.preventDefault();
+    const sel = document.querySelector("#lb-quick-actions select");
+    if (sel) sel.focus();
+  } else if (e.key === " ") {
     const it = lbGroupItems[lbIndex];
     if (it && isWritableType(it.action_type)) {
       e.preventDefault();
       pushUndoSnapshot();
       it.included = !it.included;
+      saveDraftToStorage();
       showToast(it.included ? T.included_toast : T.excluded_toast);
       renderAll();
       renderLightboxCurrent();
@@ -1333,7 +1745,9 @@ function buildExportDoc() {
         target_album_key: null,
         similarity_score: it.similarity_score,
         reason: T.excluded_reason,
-        archetype: it.archetype || null
+        archetype: it.archetype || null,
+        score_breakdown: it.score_breakdown || {},
+        candidate_albums: Array.isArray(it.candidate_albums) ? it.candidate_albums : []
       };
     }
     if (isWritableType(it.action_type)) assignedKeys.add(it.media_key);
@@ -1345,7 +1759,9 @@ function buildExportDoc() {
       target_album_key: it.target_album_key,
       similarity_score: it.similarity_score,
       reason: it.reason,
-      archetype: it.archetype || null
+      archetype: it.archetype || null,
+      score_breakdown: it.score_breakdown || {},
+      candidate_albums: Array.isArray(it.candidate_albums) ? it.candidate_albums : []
     };
   });
   const remainingUnassigned = UNASSIGNED_REVIEW.map((u) => {
@@ -1370,13 +1786,22 @@ if (SERVE_MODE) {
     try {
       const resp = await fetch("/api/save-plan", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildPostHeaders(),
         body: JSON.stringify(buildExportDoc())
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
       hasUnsavedChanges = false;
-      showToast(T.saved_server_toast);
+      clearDraftStorage();
+      const fbCnt = Number(data.feedback_count || 0);
+      if (fbCnt > 0) {
+        const fbMsg = UI_LANG === "en"
+          ? `Saved · ${fbCnt} user preferences learned for future plans.`
+          : `Kaydedildi · ${fbCnt} kullanıcı tercihi öğrenildi ve sonraki planlara yansıtılacak.`;
+        showToast(fbMsg);
+      } else {
+        showToast(T.saved_server_toast);
+      }
     } catch (err) {
       window.alert(T.save_server_err + (err && err.message ? err.message : String(err)));
     } finally {
@@ -1426,10 +1851,17 @@ if (SERVE_MODE) {
   const confirmCb = document.getElementById("job-execute-confirm");
   const execBtn = document.getElementById("job-run-execute");
   const allJobBtns = [
+    "job-run-autopilot",
     "job-run-scan", "job-run-analyze", "job-run-plan", "job-run-execute",
     "job-run-login", "job-run-sync", "job-run-audit", "job-run-doctor", "job-run-estimate",
     "job-run-backfill", "job-run-geo", "job-run-cleanup"
   ].map(id => document.getElementById(id));
+  const autoTrackEl = document.getElementById("autopilot-steps-track");
+  const autoSumBar = document.getElementById("autopilot-summary-bar");
+  const autoSumText = document.getElementById("autopilot-summary-text");
+  const autoSumPct = document.getElementById("autopilot-summary-pct");
+  const autoProgFill = document.getElementById("autopilot-progress-fill");
+  const autoCardEl = document.getElementById("autopilot-card");
 
   let pollTimer = null;
   let lastCompletedId = null;
@@ -1453,13 +1885,14 @@ if (SERVE_MODE) {
     }
   };
 
-  function applyRecommendedStep(totalPhotos, pendingCount, analyzedCount) {
+  function applyRecommendedStep(totalPhotos, pendingCount, analyzedCount, plannedCount = 0) {
     let rec = "scan";
     if (totalPhotos === 0) rec = "scan";
     else if (pendingCount > 0) rec = "analyze";
     else if (analyzedCount > 0 && ITEMS.length === 0) rec = "plan";
     else if (ITEMS.some(it => isWritableType(it.action_type) && it.included)) rec = "execute";
     else if (analyzedCount > 0) rec = "plan";
+    else if (plannedCount > 0) rec = "execute";
 
     document.querySelectorAll(".step-card[data-step-action]").forEach((card) => {
       const isRec = card.dataset.stepAction === rec;
@@ -1487,19 +1920,207 @@ if (SERVE_MODE) {
       const total = Number(st.total_photos ?? 0);
       const pending = Number(by.pending ?? 0);
       const analyzed = Number(by.analyzed ?? 0);
+      const planned = Number(by.planned ?? 0);
       const organized = Number(by.organized ?? 0);
+      const skippedInAlbum = Number(by.skipped_in_album ?? 0);
+      const skippedVideo = Number(by.skipped_video ?? 0);
+      const burstDups = Number(st.pending_burst_duplicates ?? 0);
+      const activeAlbums = Number(st.eligible_owned_albums ?? 0);
+      const ownedAlbums = Number(st.owned_albums ?? 0);
+      const sharedAlbums = Number(st.shared_albums ?? 0);
+      const frozenAlbums = Number(st.frozen_owned_albums ?? Math.max(0, ownedAlbums - activeAlbums));
+      const createdAlbums = Number(st.created_eligible_albums ?? 0);
+      const existingAlbums = Number(st.existing_eligible_albums ?? Math.max(0, activeAlbums - createdAlbums));
+
       document.getElementById("stat-val-total").textContent = total.toLocaleString(UI_LANG);
-      document.getElementById("stat-sub-albums").textContent = fmt(T.stat_albums_fmt, {
-        active: st.eligible_owned_albums ?? 0,
-        owned: st.owned_albums ?? 0
+      const albumsEl = document.getElementById("stat-sub-albums");
+      albumsEl.textContent = fmt(
+        sharedAlbums > 0 ? T.stat_albums_shared_fmt : T.stat_albums_fmt,
+        {
+          active: activeAlbums.toLocaleString(UI_LANG),
+          owned: ownedAlbums.toLocaleString(UI_LANG),
+          shared: sharedAlbums.toLocaleString(UI_LANG)
+        }
+      );
+      albumsEl.title = fmt(T.stat_albums_tooltip_fmt, {
+        created: createdAlbums.toLocaleString(UI_LANG),
+        existing: existingAlbums.toLocaleString(UI_LANG),
+        frozen: frozenAlbums.toLocaleString(UI_LANG),
+        shared: sharedAlbums.toLocaleString(UI_LANG)
       });
+      const skippedEl = document.getElementById("stat-sub-skipped");
+      if (skippedEl) {
+        skippedEl.textContent = (skippedInAlbum > 0 || skippedVideo > 0)
+          ? fmt(T.stat_skipped_fmt, {
+              in_album: skippedInAlbum.toLocaleString(UI_LANG),
+              video: skippedVideo.toLocaleString(UI_LANG)
+            })
+          : "";
+      }
       document.getElementById("stat-val-pending").textContent = pending.toLocaleString(UI_LANG);
+      document.getElementById("stat-sub-pending").textContent = burstDups > 0
+        ? fmt(T.stat_pending_burst_fmt, {
+            unique: Math.max(0, pending - burstDups).toLocaleString(UI_LANG),
+            burst: burstDups.toLocaleString(UI_LANG)
+          })
+        : T.stat_pending_sub;
       document.getElementById("stat-val-analyzed").textContent = analyzed.toLocaleString(UI_LANG);
+      document.getElementById("stat-val-planned").textContent = planned.toLocaleString(UI_LANG);
       document.getElementById("stat-val-organized").textContent = organized.toLocaleString(UI_LANG);
-      applyRecommendedStep(total, pending, analyzed);
+      applyRecommendedStep(total, pending, analyzed, planned);
     } catch (_) {
       // ignore transient errors
     }
+  }
+
+  // Album Status & Management Modal
+  const albumsModal = document.getElementById("albums-modal");
+  const albumsCloseBtn = document.getElementById("albums-modal-close");
+  const albumsListEl = document.getElementById("albums-list");
+  const albumsSearchEl = document.getElementById("albums-search");
+  const albumsPills = Array.from(document.querySelectorAll("[data-album-filter]"));
+  let albumsCache = [];
+  let albumsFilter = "all";
+  let albumsLoadError = "";
+
+  document.getElementById("albums-modal-title").textContent = T.albums_modal_title;
+  document.getElementById("albums-modal-sub").textContent = T.albums_modal_sub;
+  albumsSearchEl.placeholder = T.albums_search_ph;
+  const pillTextMap = {
+    all: T.albums_filter_all,
+    frozen: T.albums_filter_frozen,
+    eligible: T.albums_filter_eligible,
+    tool: T.albums_filter_tool,
+    shared: T.albums_filter_shared
+  };
+
+  function renderAlbumsModalList() {
+    const q = (albumsSearchEl.value || "").trim().toLowerCase();
+    const counts = {
+      all: albumsCache.length,
+      frozen: albumsCache.filter(a => !a.is_shared && !a.is_thematic_eligible).length,
+      eligible: albumsCache.filter(a => !a.is_shared && a.is_thematic_eligible).length,
+      tool: albumsCache.filter(a => !a.is_shared && a.source === "created_by_tool").length,
+      shared: albumsCache.filter(a => a.is_shared).length
+    };
+    for (const pill of albumsPills) {
+      const k = pill.dataset.albumFilter;
+      pill.textContent = `${pillTextMap[k] || k} (${counts[k] ?? 0})`;
+      pill.classList.toggle("active", k === albumsFilter);
+    }
+    if (albumsLoadError) {
+      albumsListEl.textContent = albumsLoadError;
+      return;
+    }
+    const filtered = albumsCache.filter(a => {
+      if (albumsFilter === "frozen" && (a.is_shared || a.is_thematic_eligible)) return false;
+      if (albumsFilter === "eligible" && (a.is_shared || !a.is_thematic_eligible)) return false;
+      if (albumsFilter === "tool" && (a.is_shared || a.source !== "created_by_tool")) return false;
+      if (albumsFilter === "shared" && !a.is_shared) return false;
+      if (q && !a.title.toLowerCase().includes(q) && !(a.reason || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (!filtered.length) {
+      albumsListEl.textContent = T.albums_empty;
+      return;
+    }
+    albumsListEl.innerHTML = "";
+    for (const alb of filtered) {
+      const row = document.createElement("div");
+      row.className = "album-row";
+      const titleEl = document.createElement("span");
+      titleEl.className = "album-row-title";
+      titleEl.textContent = alb.title;
+      titleEl.title = alb.title;
+
+      const countEl = document.createElement("span");
+      countEl.className = "album-row-count";
+      countEl.textContent = `${Number(alb.item_count || 0).toLocaleString(UI_LANG)} öğe`;
+
+      const badge = document.createElement("span");
+      badge.className = "album-badge " + (
+        alb.is_shared ? "is-shared" : (alb.is_thematic_eligible ? "is-eligible" : "is-frozen")
+      );
+      badge.textContent = alb.is_shared
+        ? T.albums_badge_shared
+        : (alb.is_thematic_eligible ? T.albums_badge_eligible : T.albums_badge_frozen);
+
+      const reasonEl = document.createElement("span");
+      reasonEl.className = "album-row-reason";
+      reasonEl.textContent = alb.reason || "";
+      reasonEl.title = alb.reason || "";
+
+      const actionWrap = document.createElement("span");
+      if (!alb.is_shared) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-soft btn-sm";
+        btn.textContent = alb.is_thematic_eligible ? T.albums_btn_freeze : T.albums_btn_unfreeze;
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const resp = await fetch("/api/albums/eligibility", {
+              method: "POST",
+              headers: buildPostHeaders(),
+              body: JSON.stringify({
+                album_media_key: alb.album_media_key,
+                eligible: !alb.is_thematic_eligible
+              })
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || "Hata");
+            showToast(T.albums_updated_toast);
+            await loadAlbumsOverview();
+            refreshOpsStats();
+          } catch (err) {
+            showToast(String(err.message || err));
+            btn.disabled = false;
+          }
+        };
+        actionWrap.appendChild(btn);
+      }
+
+      row.append(titleEl, countEl, badge, reasonEl, actionWrap);
+      albumsListEl.appendChild(row);
+    }
+  }
+
+  async function loadAlbumsOverview() {
+    albumsLoadError = "";
+    try {
+      const resp = await fetch("/api/albums-overview");
+      const ct = resp.headers.get("content-type") || "";
+      if (!ct.includes("application/json")) {
+        throw new Error(`API yanıtı JSON değil (HTTP ${resp.status}). Sunucuyu (main.py ui) yeniden başlatın.`);
+      }
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Hata");
+      albumsCache = Array.isArray(data.albums) ? data.albums : [];
+      renderAlbumsModalList();
+    } catch (err) {
+      albumsCache = [];
+      albumsLoadError = String(err.message || err);
+      renderAlbumsModalList();
+    }
+  }
+
+  const openAlbumsBtn = document.getElementById("stat-sub-albums");
+  if (openAlbumsBtn && albumsModal) {
+    openAlbumsBtn.addEventListener("click", () => {
+      albumsModal.classList.add("open");
+      loadAlbumsOverview();
+    });
+    albumsCloseBtn.addEventListener("click", () => albumsModal.classList.remove("open"));
+    albumsModal.addEventListener("click", (e) => {
+      if (e.target === albumsModal) albumsModal.classList.remove("open");
+    });
+    for (const pill of albumsPills) {
+      pill.addEventListener("click", () => {
+        albumsFilter = pill.dataset.albumFilter || "all";
+        renderAlbumsModalList();
+      });
+    }
+    albumsSearchEl.addEventListener("input", renderAlbumsModalList);
   }
 
   const syncExecBtn = (running) => { execBtn.disabled = running || !confirmCb.checked; };
@@ -1521,6 +2142,76 @@ if (SERVE_MODE) {
     document.querySelectorAll(".step-card[data-step-action]").forEach((card) => {
       card.classList.toggle("is-running", running && active.action === card.dataset.stepAction);
     });
+    if (autoCardEl) {
+      autoCardEl.classList.toggle("is-running", running && active.action === "autopilot");
+    }
+    if (autoTrackEl) {
+      const steps = job && Array.isArray(job.steps) ? job.steps : [];
+      if (steps.length > 0) {
+        const iconMap = {
+          pending: "○",
+          running: "◉",
+          completed: "✓",
+          failed: "⚠",
+          timed_out: "⏱",
+          cancelled: "■"
+        };
+        autoTrackEl.textContent = "";
+        steps.forEach((s) => {
+          const pill = document.createElement("span");
+          pill.className = "auto-step-pill " + (s.status || "pending");
+          const lbl = (T.action_labels && T.action_labels[s.action]) || s.action;
+          const dur = s.duration_sec !== null && s.duration_sec !== undefined ? ` (${s.duration_sec}s)` : "";
+          const note = s.note ? ` · ${s.note}` : "";
+          pill.textContent = `${iconMap[s.status] || "○"} ${s.index}. ${lbl}${dur}${note}`;
+          autoTrackEl.appendChild(pill);
+        });
+        autoTrackEl.style.display = "flex";
+      } else {
+        autoTrackEl.style.display = "none";
+      }
+      if (autoSumBar && autoSumText && autoSumPct && autoProgFill) {
+        if (steps.length > 0 && job && job.action === "autopilot") {
+          const finishedCount = steps.filter(s => s.status && s.status !== "pending" && s.status !== "running").length;
+          const activeStep = steps.find(s => s.status === "running");
+          const pct = running
+            ? Math.min(99, Math.round(((finishedCount + (activeStep ? 0.35 : 0)) / steps.length) * 100))
+            : 100;
+          autoProgFill.style.width = `${pct}%`;
+          if (running) {
+            const actLbl = activeStep ? ((T.action_labels && T.action_labels[activeStep.action]) || activeStep.action) : "—";
+            autoSumText.textContent = fmt(T.auto_progress_fmt, {
+              done: finishedCount,
+              total: steps.length,
+              active: actLbl
+            });
+            autoSumPct.textContent = `${pct}%`;
+          } else {
+            const sm = job.summary || {};
+            const okSteps = sm.completed_steps ?? steps.filter(s => s.status === "completed").length;
+            const failSteps = (sm.failed_steps ?? 0) + (sm.timed_out_steps ?? 0);
+            const durSec = Number(sm.duration_sec ?? 0);
+            const durStr = durSec >= 60 ? `${Math.round(durSec / 60)} dk` : `${durSec} sn`;
+            let msg = fmt(T.auto_summary_fmt, { ok: okSteps, total: steps.length, dur: durStr });
+            if (failSteps > 0) msg += fmt(T.auto_summary_fail_suffix, { fail: failSteps });
+            const d = sm.delta || null;
+            if (d) {
+              const parts = [];
+              if (d.new_photos) parts.push(`${d.new_photos > 0 ? "+" : ""}${d.new_photos} fotoğraf`);
+              if (d.planned_delta) parts.push(`${d.planned_delta > 0 ? "+" : ""}${d.planned_delta} planlanan`);
+              if (d.organized_delta) parts.push(`${d.organized_delta > 0 ? "+" : ""}${d.organized_delta} düzenlenen`);
+              if (d.new_albums) parts.push(`${d.new_albums > 0 ? "+" : ""}${d.new_albums} albüm`);
+              if (parts.length) msg += ` · ${parts.join(", ")}`;
+            }
+            autoSumText.textContent = msg;
+            autoSumPct.textContent = `${okSteps}/${steps.length}`;
+          }
+          autoSumBar.style.display = "flex";
+        } else {
+          autoSumBar.style.display = "none";
+        }
+      }
+    }
 
     const st = job ? job.status : "ready";
     const labels = {
@@ -1560,11 +2251,20 @@ if (SERVE_MODE) {
     }
 
     const alreadyReloadedId = sessionStorage.getItem("gphotos_reloaded_plan_job");
+    const planSucceededInJob = Boolean(
+      job
+      && (
+        (job.action === "plan" && job.status === "completed")
+        || (
+          job.action === "autopilot"
+          && Array.isArray(job.steps)
+          && job.steps.some((s) => s.action === "plan" && s.status === "completed")
+        )
+      )
+    );
     if (
       justFinished
-      && job
-      && job.action === "plan"
-      && job.status === "completed"
+      && planSucceededInJob
       && job.job_id !== lastCompletedId
       && job.job_id !== alreadyReloadedId
     ) {
@@ -1598,10 +2298,25 @@ if (SERVE_MODE) {
 
   async function startJob(action, options) {
     try {
+      const opts = Object.assign({}, options || {});
+      const needsExecToken = (action === "execute" && opts.confirmed)
+        || (action === "autopilot" && opts.include_execute && opts.confirmed);
+      if (needsExecToken) {
+        const tokResp = await fetch("/api/execute-token", {
+          method: "POST",
+          headers: buildPostHeaders(),
+          body: JSON.stringify({ plan_run_id: PLAN_META.plan_run_id || "" })
+        });
+        const tokData = await tokResp.json();
+        if (!tokResp.ok || !tokData.ok || !tokData.execute_token) {
+          throw new Error(tokData.error || ("HTTP " + tokResp.status));
+        }
+        opts.execute_token = tokData.execute_token;
+      }
       const resp = await fetch("/api/jobs/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, options: options || {} })
+        headers: buildPostHeaders(),
+        body: JSON.stringify({ action, options: opts })
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
@@ -1616,10 +2331,31 @@ if (SERVE_MODE) {
   tabAlbumsBtn.onclick = () => showView("albums");
   jobsBtn.onclick = () => showView("jobs");
   cancelBtn.onclick = async () => {
-    try { await fetch("/api/jobs/cancel", { method: "POST" }); refreshJobs(); }
-    catch (err) { showToast(String(err)); }
+    try {
+      await fetch("/api/jobs/cancel", {
+        method: "POST",
+        headers: buildPostHeaders(),
+        body: "{}"
+      });
+      refreshJobs();
+    } catch (err) { showToast(String(err)); }
   };
 
+  const autoBtn = document.getElementById("job-run-autopilot");
+  if (autoBtn) {
+    autoBtn.onclick = () => {
+      const includeExec = Boolean(document.getElementById("job-auto-include-execute").checked);
+      startJob("autopilot", {
+        scan_limit: Number(document.getElementById("job-auto-scan-limit").value),
+        max_cycles: Number(document.getElementById("job-auto-cycles").value),
+        step_timeout_minutes: Number(document.getElementById("job-auto-timeout").value),
+        embedding_provider: document.getElementById("job-plan-provider").value,
+        only_cached_embeddings: Boolean(document.getElementById("job-plan-cached").checked),
+        include_execute: includeExec,
+        confirmed: includeExec
+      });
+    };
+  }
   document.getElementById("job-run-scan").onclick = () => startJob("scan", {
     limit: Number(document.getElementById("job-scan-limit").value),
     resume: Boolean(document.getElementById("job-scan-resume").checked)
@@ -1647,4 +2383,263 @@ if (SERVE_MODE) {
   }
 }
 
+const triageBar = document.getElementById("guided-triage-bar");
+if (triageBar) {
+  const labels = english ? ["All", "01  New albums", "02  Check matches", "03  Final selection"] :
+    ["Tümü", "01  Yeni albümler", "02  Eşleşmeleri incele", "03  Son seçim"];
+  document.getElementById("triage-bar-label").textContent = english ? "Review" : "İnceleme";
+  triageBar.querySelectorAll("[data-triage]").forEach((el,i) => { el.textContent = labels[i]; });
+  triageBar.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-triage]");
+    if (!btn) return;
+    activeTriageStep = btn.dataset.triage || "all";
+    coverMode = activeTriageStep === "all" || activeTriageStep === "step1_new";
+    selectedGroupKey = null;
+    triageBar.querySelectorAll("button[data-triage]").forEach(b => b.classList.toggle("active", b === btn));
+    renderAll();
+  });
+}
+
+const pendingPill = document.getElementById("pending-micro-pill");
+if (pendingPill && Array.isArray(PENDING_MICRO_CLUSTERS) && PENDING_MICRO_CLUSTERS.length > 0) {
+  const topP = PENDING_MICRO_CLUSTERS[0];
+  pendingPill.textContent = UI_LANG === "en"
+    ? `Accumulating: ${PENDING_MICRO_CLUSTERS.length} (${topP.suggested_title || topP.primary_domain} ${topP.member_count}/${topP.target_min_size})`
+    : `Biriken Anılar: ${PENDING_MICRO_CLUSTERS.length} (${topP.suggested_title || topP.primary_domain} ${topP.member_count}/${topP.target_min_size})`;
+  pendingPill.style.display = "inline-flex";
+}
+
+document.addEventListener("click", (e) => {
+  const pop = document.getElementById("shared-album-popover");
+  if (pop && pop.style.display !== "none" && !e.target.closest("#shared-album-popover") && !e.target.closest(".card-move-trigger")) {
+    closeSharedAlbumPopover();
+  }
+});
+
+// Similar Album Rebalancer (Serve Mode)
+(function initRebalancerUI() {
+  const openBtn = document.getElementById("rebalance-btn");
+  const modal = document.getElementById("rebalance-modal");
+  if (!openBtn || !modal) return;
+  if (!SERVE_MODE) return;
+  openBtn.style.display = "inline-flex";
+
+  const closeBtn = document.getElementById("rebalance-close");
+  const summaryEl = document.getElementById("rebalance-summary");
+  const pairsSec = document.getElementById("rebalance-pairs-section");
+  const pairsList = document.getElementById("rebalance-pairs-list");
+  const movesSec = document.getElementById("rebalance-moves-section");
+  const movesList = document.getElementById("rebalance-moves-list");
+  const selectAllBtn = document.getElementById("rebalance-select-all");
+  const clearAllBtn = document.getElementById("rebalance-clear-all");
+  const refreshBtn = document.getElementById("rebalance-refresh-btn");
+  const applyBtn = document.getElementById("rebalance-apply-btn");
+
+  let currentMoves = [];
+
+  const syncApplyBtn = () => {
+    const checkedCount = movesList.querySelectorAll("input[type='checkbox']:checked").length;
+    applyBtn.disabled = checkedCount === 0;
+    applyBtn.textContent = checkedCount > 0
+      ? `Seçilenleri Plana Uygula (${checkedCount})`
+      : "Seçilenleri Plana Uygula";
+  };
+
+  async function applyMerge(sourceAlbum, targetAlbum, targetKey, targetActionType) {
+    try {
+      const resp = await fetch("/api/rebalance-apply", {
+        method: "POST",
+        headers: buildPostHeaders(),
+        body: JSON.stringify({
+          moves: [],
+          merges: [{
+            source_album: sourceAlbum,
+            target_album: targetAlbum,
+            target_album_key: targetKey || null,
+            target_action_type: targetActionType || ""
+          }]
+        })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+      showToast(`"${sourceAlbum}" → "${targetAlbum}" birleştirildi (${data.merged_photo_count} fotoğraf). Sayfa yenileniyor...`);
+      window.setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+    }
+  }
+
+  function renderReport(data) {
+    const pairs = Array.isArray(data.similar_pairs) ? data.similar_pairs : [];
+    const moves = Array.isArray(data.reassignments) ? data.reassignments : [];
+    currentMoves = moves;
+
+    summaryEl.textContent = `${data.analyzed_albums || 0} albüm ve ${data.analyzed_photos || 0} fotoğraf analiz edildi · ${pairs.length} benzer albüm çifti · ${moves.length} yeniden yerleştirme önerisi bulundu.`;
+
+    pairsList.textContent = "";
+    if (pairs.length > 0) {
+      pairsSec.style.display = "block";
+      pairs.forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "rebalance-pair-card";
+
+        const top = document.createElement("div");
+        top.className = "rebalance-pair-top";
+        const titles = document.createElement("span");
+        titles.className = "rebalance-pair-titles";
+        titles.textContent = `${p.album_a} (${p.album_a_count}) ↔ ${p.album_b} (${p.album_b_count})`;
+        const simBadge = document.createElement("span");
+        simBadge.className = "status-badge" + (p.merge_recommended ? " running" : "");
+        simBadge.textContent = `Benzerlik %${Math.round((p.centroid_sim || 0) * 100)}` + (p.merge_recommended ? " · Birleştirme Önerilir" : "");
+        top.appendChild(titles);
+        top.appendChild(simBadge);
+        card.appendChild(top);
+
+        const meta = document.createElement("div");
+        meta.className = "rebalance-pair-meta";
+        const metaParts = [];
+        if (p.same_domain && p.dominant_domain) metaParts.push(`Ortak kategori: ${p.dominant_domain}`);
+        if (Array.isArray(p.shared_tags) && p.shared_tags.length > 0) {
+          metaParts.push(`Ortak etiketler: ${p.shared_tags.join(", ")}`);
+        }
+        meta.textContent = metaParts.join(" · ") || "Yüksek görsel/anlamsal benzerlik";
+        card.appendChild(meta);
+
+        const actions = document.createElement("div");
+        actions.className = "rebalance-pair-actions";
+        const btnBA = document.createElement("button");
+        btnBA.type = "button";
+        btnBA.className = "btn btn-soft btn-sm";
+        btnBA.textContent = `"${p.album_b}" → "${p.album_a}" Birleştir`;
+        btnBA.onclick = () => applyMerge(p.album_b, p.album_a, p.album_a_key, p.album_a_action_type);
+
+        const btnAB = document.createElement("button");
+        btnAB.type = "button";
+        btnAB.className = "btn btn-ghost btn-sm";
+        btnAB.textContent = `"${p.album_a}" → "${p.album_b}" Birleştir`;
+        btnAB.onclick = () => applyMerge(p.album_a, p.album_b, p.album_b_key, p.album_b_action_type);
+
+        actions.appendChild(btnBA);
+        actions.appendChild(btnAB);
+        card.appendChild(actions);
+        pairsList.appendChild(card);
+      });
+    } else {
+      pairsSec.style.display = "none";
+    }
+
+    movesList.textContent = "";
+    if (moves.length > 0) {
+      movesSec.style.display = "block";
+      moves.forEach((mv, idx) => {
+        const row = document.createElement("label");
+        row.className = "rebalance-move-row";
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = true;
+        cb.dataset.moveIndex = String(idx);
+        cb.onchange = syncApplyBtn;
+        row.appendChild(cb);
+
+        if (mv.thumb_src) {
+          const img = document.createElement("img");
+          img.className = "rebalance-move-thumb";
+          img.src = mv.thumb_src;
+          img.alt = mv.theme || mv.media_key;
+          img.loading = "lazy";
+          row.appendChild(img);
+        }
+
+        const info = document.createElement("div");
+        info.className = "rebalance-move-info";
+        const route = document.createElement("div");
+        route.className = "rebalance-move-route";
+        route.textContent = `${mv.from_album} (%${Math.round((mv.self_sim || 0) * 100)}) → ${mv.to_album} (%${Math.round((mv.target_sim || 0) * 100)})`;
+        const desc = document.createElement("div");
+        desc.className = "rebalance-move-summary";
+        desc.textContent = mv.visual_summary || mv.theme || mv.media_key;
+        info.appendChild(route);
+        info.appendChild(desc);
+        row.appendChild(info);
+
+        const delta = document.createElement("span");
+        delta.className = "rebalance-move-delta";
+        delta.textContent = `+%${Math.round((mv.delta || 0) * 100)}`;
+        row.appendChild(delta);
+
+        movesList.appendChild(row);
+      });
+    } else {
+      movesSec.style.display = "none";
+    }
+
+    syncApplyBtn();
+  }
+
+  async function runAnalyze() {
+    summaryEl.textContent = "Benzer albümler ve fotoğraf yerleşimleri analiz ediliyor...";
+    pairsSec.style.display = "none";
+    movesSec.style.display = "none";
+    applyBtn.disabled = true;
+    try {
+      const resp = await fetch("/api/rebalance-analyze");
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+      renderReport(data);
+    } catch (err) {
+      summaryEl.textContent = "Analiz hatası: " + (err && err.message ? err.message : String(err));
+    }
+  }
+
+  openBtn.onclick = () => {
+    modal.classList.add("open");
+    runAnalyze();
+  };
+  closeBtn.onclick = () => modal.classList.remove("open");
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.classList.remove("open");
+  });
+  refreshBtn.onclick = runAnalyze;
+  selectAllBtn.onclick = () => {
+    movesList.querySelectorAll("input[type='checkbox']").forEach((c) => { c.checked = true; });
+    syncApplyBtn();
+  };
+  clearAllBtn.onclick = () => {
+    movesList.querySelectorAll("input[type='checkbox']").forEach((c) => { c.checked = false; });
+    syncApplyBtn();
+  };
+  applyBtn.onclick = async () => {
+    const selected = [];
+    movesList.querySelectorAll("input[type='checkbox']:checked").forEach((c) => {
+      const mv = currentMoves[Number(c.dataset.moveIndex)];
+      if (mv) {
+        selected.push({
+          media_key: mv.media_key,
+          to_album: mv.to_album,
+          to_album_key: mv.to_album_key || null,
+          to_action_type: mv.to_action_type || ""
+        });
+      }
+    });
+    if (!selected.length) return;
+    applyBtn.disabled = true;
+    try {
+      const resp = await fetch("/api/rebalance-apply", {
+        method: "POST",
+        headers: buildPostHeaders(),
+        body: JSON.stringify({ moves: selected, merges: [] })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+      showToast(`${data.moved_count} fotoğraf ilgili albüme taşındı (öğrenme kaydedildi). Sayfa yenileniyor...`);
+      window.setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+      syncApplyBtn();
+    }
+  };
+})();
+
+checkDraftRecovery();
 renderAll();

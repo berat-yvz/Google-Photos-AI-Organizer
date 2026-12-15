@@ -3,6 +3,36 @@
 from __future__ import annotations
 
 import sqlite3
+import unicodedata
+
+CURRENT_SCHEMA_VERSION = 4
+
+_TR_SEARCH_FOLD_MAP = str.maketrans(
+    {
+        "ç": "c",
+        "Ç": "c",
+        "ğ": "g",
+        "Ğ": "g",
+        "ı": "i",
+        "I": "i",
+        "İ": "i",
+        "ö": "o",
+        "Ö": "o",
+        "ş": "s",
+        "Ş": "s",
+        "ü": "u",
+        "Ü": "u",
+    }
+)
+
+
+def fold_turkish_search_text(text: str) -> str:
+    """Fold Turkish characters (including İ/I/ı -> i) and strip diacritics for FTS5 indexing/querying."""
+    if not text:
+        return ""
+    mapped = text.translate(_TR_SEARCH_FOLD_MAP).lower()
+    decomposed = unicodedata.normalize("NFKD", mapped)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS albums (
@@ -101,6 +131,7 @@ CREATE TABLE IF NOT EXISTS vision_analyses (
     embedding_model TEXT,
     embedding_dim INTEGER,
     model_used TEXT,
+    search_text_folded TEXT NOT NULL DEFAULT '',
     analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -156,16 +187,64 @@ CREATE TABLE IF NOT EXISTS api_usage_log (
     phase TEXT NOT NULL,
     operation TEXT NOT NULL,
     model_name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'gemini',
     request_count INTEGER NOT NULL DEFAULT 1,
     item_count INTEGER NOT NULL DEFAULT 0,
     fallback_count INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    routed_local_count INTEGER NOT NULL DEFAULT 0,
+    saved_api_calls INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS llm_decision_cache (
+    cache_key TEXT PRIMARY KEY,
+    operation TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS pending_micro_clusters (
+    cluster_sig TEXT PRIMARY KEY,
+    archetype TEXT NOT NULL DEFAULT 'ongoing_theme',
+    primary_domain TEXT NOT NULL DEFAULT 'other',
+    suggested_title TEXT NOT NULL DEFAULT '',
+    member_keys_json TEXT NOT NULL DEFAULT '[]',
+    member_count INTEGER NOT NULL DEFAULT 0,
+    target_min_size INTEGER NOT NULL DEFAULT 18,
+    centroid_blob BLOB,
+    last_updated_run_id TEXT,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS library_health_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    health_score INTEGER NOT NULL,
+    total_photos INTEGER NOT NULL DEFAULT 0,
+    organized_ratio REAL NOT NULL DEFAULT 0.0,
+    metadata_ratio REAL NOT NULL DEFAULT 0.0,
+    detail_json TEXT NOT NULL DEFAULT '{}',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 """
 
 
-def apply_schema_migrations(conn: sqlite3.Connection) -> None:
-    """Apply idempotent column and coordinate/timestamp migrations for existing databases."""
+def apply_schema_migrations(conn: sqlite3.Connection) -> bool:
+    """Apply version-gated idempotent schema, index, and data migrations.
+
+    Returns True if migrations ran, or False if skipped via PRAGMA user_version fast-path.
+    """
+    ver_row = conn.execute("PRAGMA user_version").fetchone()
+    current_ver = int(ver_row[0]) if ver_row else 0
+    if current_ver >= CURRENT_SCHEMA_VERSION:
+        return False
+
+    conn.executescript(SCHEMA_SQL)
     album_cols = {
         row["name"]
         for row in conn.execute("PRAGMA table_info(albums)").fetchall()
@@ -208,6 +287,8 @@ def apply_schema_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE photos ADD COLUMN geo_lat REAL")
     if "geo_lon" not in photo_cols:
         conn.execute("ALTER TABLE photos ADD COLUMN geo_lon REAL")
+    if "location_name" not in photo_cols:
+        conn.execute("ALTER TABLE photos ADD COLUMN location_name TEXT")
     if "geo_city" not in photo_cols:
         conn.execute("ALTER TABLE photos ADD COLUMN geo_city TEXT")
     if "geo_admin1" not in photo_cols:
@@ -287,3 +368,97 @@ def apply_schema_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE vision_analyses ADD COLUMN embedding_model TEXT")
     if "embedding_dim" not in vision_cols:
         conn.execute("ALTER TABLE vision_analyses ADD COLUMN embedding_dim INTEGER")
+    if "search_text_folded" not in vision_cols:
+        conn.execute(
+            "ALTER TABLE vision_analyses ADD COLUMN search_text_folded TEXT NOT NULL DEFAULT ''"
+        )
+
+    # Drop FTS5 sync triggers BEFORE backfilling search_text_folded on legacy rows.
+    # Otherwise, UPDATE fires vision_analyses_au -> FTS5 'delete' for a rowid not yet
+    # indexed in external-content vision_fts, raising "database disk image is malformed".
+    conn.execute("DROP TRIGGER IF EXISTS vision_analyses_ai;")
+    conn.execute("DROP TRIGGER IF EXISTS vision_analyses_ad;")
+    conn.execute("DROP TRIGGER IF EXISTS vision_analyses_au;")
+
+    # Backfill search_text_folded for any legacy rows missing it before FTS5 rebuild
+    unfolded_rows = conn.execute(
+        """
+        SELECT va.rowid, va.visual_summary, va.theme, va.activity_label,
+               va.tags_json, va.suggested_album, p.location_name, p.geo_city
+        FROM vision_analyses va
+        LEFT JOIN photos p ON p.media_key = va.media_key
+        WHERE va.search_text_folded = ''
+        """
+    ).fetchall()
+    if unfolded_rows:
+        folded_updates = []
+        for r in unfolded_rows:
+            raw_joined = " ".join(
+                str(r[idx] or "") for idx in range(1, 8) if r[idx]
+            )
+            folded_updates.append((fold_turkish_search_text(raw_joined), int(r[0])))
+        conn.executemany(
+            "UPDATE vision_analyses SET search_text_folded = ? WHERE rowid = ?",
+            folded_updates,
+        )
+
+    # Ensure external-content FTS5 virtual table exists, rebuild from vision_analyses, then recreate sync triggers
+    conn.executescript(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS vision_fts USING fts5(
+            search_text_folded,
+            content='vision_analyses',
+            content_rowid='rowid',
+            tokenize='unicode61 remove_diacritics 2'
+        );
+        INSERT INTO vision_fts(vision_fts) VALUES('rebuild');
+        CREATE TRIGGER IF NOT EXISTS vision_analyses_ai AFTER INSERT ON vision_analyses BEGIN
+            INSERT INTO vision_fts(rowid, search_text_folded) VALUES (new.rowid, new.search_text_folded);
+        END;
+        CREATE TRIGGER IF NOT EXISTS vision_analyses_ad AFTER DELETE ON vision_analyses BEGIN
+            INSERT INTO vision_fts(vision_fts, rowid, search_text_folded) VALUES ('delete', old.rowid, old.search_text_folded);
+        END;
+        CREATE TRIGGER IF NOT EXISTS vision_analyses_au AFTER UPDATE OF search_text_folded ON vision_analyses BEGIN
+            INSERT INTO vision_fts(vision_fts, rowid, search_text_folded) VALUES ('delete', old.rowid, old.search_text_folded);
+            INSERT INTO vision_fts(rowid, search_text_folded) VALUES (new.rowid, new.search_text_folded);
+        END;
+        """
+    )
+
+    # Ensure 200K+ composite/covering indexes exist on legacy databases upgraded from v0
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_photos_pipeline_queue "
+        "ON photos(status, is_video, in_existing_album, taken_at_ms);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_vision_plan_lookup "
+        "ON vision_analyses(is_noise, embedding_model, media_key);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_api_usage_created "
+        "ON api_usage_log(created_at, phase, model_name);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_plan_actions_run_status "
+        "ON plan_actions(plan_run_id, execution_status);"
+    )
+
+    api_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(api_usage_log)").fetchall()
+    }
+    for col_name, col_ddl in (
+        ("provider", "TEXT NOT NULL DEFAULT 'gemini'"),
+        ("input_tokens", "INTEGER NOT NULL DEFAULT 0"),
+        ("output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+        ("cached_tokens", "INTEGER NOT NULL DEFAULT 0"),
+        ("cost_usd", "REAL NOT NULL DEFAULT 0.0"),
+        ("latency_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ("routed_local_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("saved_api_calls", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col_name not in api_cols:
+            conn.execute(f"ALTER TABLE api_usage_log ADD COLUMN {col_name} {col_ddl}")
+
+    conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION};")
+    return True

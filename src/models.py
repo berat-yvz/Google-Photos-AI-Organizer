@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -222,6 +222,10 @@ class PlanActionItem(BaseModel):
     similarity_score: float | None = None
     reason: str | None = None
     archetype: str | None = None
+    sub_domain: str | None = None
+    ontology_concept_id: str | None = None
+    score_breakdown: dict[str, float] = Field(default_factory=dict)
+    candidate_albums: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class UnassignedClusterSummary(BaseModel):
@@ -233,6 +237,7 @@ class UnassignedClusterSummary(BaseModel):
     best_candidate_album: str | None = None
     best_similarity: float = 0.0
     archetype: str | None = None
+    cover_media_key: str | None = None
     media_keys: list[str] = Field(default_factory=list)
 
 
@@ -252,6 +257,10 @@ class ClusterNameProposal(BaseModel):
     cluster_id: str
     album_title: str = Field(
         description="Natural Turkish thematic umbrella album title (NO dates, years, or months)"
+    )
+    supporting_tags: list[str] = Field(
+        default_factory=list,
+        description="Evidence tags, locations, or activities from the cluster brief supporting this title",
     )
 
 

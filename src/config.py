@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -59,9 +60,15 @@ class AlbumsConfig(BaseModel):
 
 
 class VisionConfig(BaseModel):
+    sensitive_shield: bool = True
     language: Literal["tr", "en"] = "tr"
+    provider: Literal["gemini", "ollama", "openai_compat"] = "gemini"
     model: str = "gemini-3.5-flash-lite"
+    local_vlm_base_url: str = "http://127.0.0.1:11434"
+    local_vlm_model: str = "gemma4:e4b"
+    local_vlm_num_ctx: int = Field(default=4096, ge=1024, le=32768)
     fallback_model: str | None = "gemma-4-31b-it"
+    fallback_models: list[str] = Field(default_factory=list)
     text_model: str | None = "gemma-4-31b-it"
     embedding_provider: Literal["gemini", "ollama", "local_tfidf"] = "gemini"
     embedding_model: str = "gemini-embedding-001"
@@ -88,6 +95,8 @@ class VisionConfig(BaseModel):
     max_retries: int = Field(default=5, ge=1, le=10)
     request_delay_sec: float = Field(default=0.0, ge=0.0, le=30.0)
     noise_policy: Literal["skip", "separate_albums"] = "separate_albums"
+    hybrid_router_threshold: float = Field(default=0.92, ge=0.5, le=1.0)
+    enable_llm_decision_cache: bool = True
 
 
 class ClusteringConfig(BaseModel):
@@ -100,6 +109,12 @@ class ClusteringConfig(BaseModel):
     min_trip_album_size: int = Field(default=12, ge=1)
     min_event_album_size: int = Field(default=12, ge=1)
     min_people_album_size: int = Field(default=15, ge=1)
+    tail_aware_min_album_size: int = Field(default=18, ge=2)
+    tail_aware_cohesion_bonus: float = Field(default=0.12, ge=0.0, le=0.5)
+    enable_micro_cluster_consolidation: bool = True
+    hysteresis_csls_margin: float = Field(default=0.04, ge=0.0, le=0.5)
+    enable_pending_micro_buffer: bool = True
+    sparse_clustering_threshold: int = Field(default=5000, ge=50)
     multiview_moment_boost: float = Field(default=0.08, ge=0.0, le=0.5)
     multiview_trip_boost: float = Field(default=0.12, ge=0.0, le=0.5)
     multiview_people_boost: float = Field(default=0.10, ge=0.0, le=0.5)
@@ -119,6 +134,8 @@ class ClusteringConfig(BaseModel):
     csls_auto_match_threshold: float = Field(default=0.16, ge=-1.0, le=2.0)
     csls_vision_confirm_threshold: float = Field(default=0.06, ge=-1.0, le=2.0)
     csls_borderline_threshold: float = Field(default=0.04, ge=-1.0, le=2.0)
+    csls_top2_margin_min: float = Field(default=0.04, ge=0.0, le=1.0)
+    enable_rocchio_tip_feedback: bool = True
     abtt_cluster_min_similarity: float = Field(default=0.25, ge=0.0, le=1.0)
     enable_borderline_judge: bool = True
     borderline_judge_batch_size: int = Field(default=25, ge=1, le=100)
@@ -137,6 +154,7 @@ class PathsConfig(BaseModel):
     plan_path: str = "data/plan.json"
     plan_preview_path: str = "data/plan_preview.html"
     logs_dir: str = "data/logs"
+    thumbnail_cache_max_mb: int = Field(default=2048, ge=0)
 
 
 class PrivacyConfig(BaseModel):
@@ -176,11 +194,45 @@ class AppConfig(BaseModel):
             d.mkdir(parents=True, exist_ok=True)
 
 
-def load_config(path: Path | str = Path("config.yaml")) -> AppConfig:
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+
+
+def apply_profile_isolation(config: AppConfig, profile: str | None) -> AppConfig:
+    """
+    Re-root all mutable state paths (`db_path`, caches, `plan.json`, logs, Chrome profile)
+    under `data/profiles/<profile>/` to guarantee zero cross-account state leakage (WP-4.5).
+    """
+    if not profile or not profile.strip():
+        return config
+    clean = profile.strip()
+    if not _PROFILE_NAME_RE.match(clean):
+        raise ValueError(
+            f"Geçersiz profil adı '{clean}'. Yalnızca harf, rakam, '-' ve '_' kullanın (1-32 karakter)."
+        )
+    root = f"data/profiles/{clean}"
+    cloned = config.model_copy(deep=True)
+    cloned.browser.profile_dir = f"{root}/.browser_profile"
+    cloned.paths.db_path = f"{root}/organizer.db"
+    cloned.paths.thumbnails_dir = f"{root}/.cache/thumbnails"
+    cloned.paths.album_samples_dir = f"{root}/.cache/album_samples"
+    cloned.paths.contact_sheets_dir = f"{root}/.cache/contact_sheets"
+    cloned.paths.plan_path = f"{root}/plan.json"
+    cloned.paths.plan_preview_path = f"{root}/plan_preview.html"
+    cloned.paths.logs_dir = f"{root}/logs"
+    return cloned
+
+
+def load_config(
+    path: Path | str = Path("config.yaml"),
+    *,
+    profile: str | None = None,
+) -> AppConfig:
     """Load and validate configuration from a YAML file, falling back to defaults if absent."""
     cfg_path = Path(path)
     if not cfg_path.exists():
-        return AppConfig()
-    with cfg_path.open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
-    return AppConfig.model_validate(raw)
+        cfg = AppConfig()
+    else:
+        with cfg_path.open("r", encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh) or {}
+        cfg = AppConfig.model_validate(raw)
+    return apply_profile_isolation(cfg, profile)

@@ -15,10 +15,16 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from src.atomic_io import atomic_write_text
 from src.config import AppConfig
 from src.database import Database
 from src.embeddings import apply_abtt
-from src.safety import explain_existing_album_eligibility, is_noise_album_title
+from src.geo_intelligence import expand_toponym_aliases
+from src.safety import (
+    explain_existing_album_eligibility,
+    is_noise_album_title,
+    validate_thematic_album_title,
+)
 
 console = Console()
 
@@ -88,28 +94,47 @@ _GENERIC_ALBUM_STOPWORDS = frozenset(
         "sonbahar",
         "ilkbahar",
         "aksam",
+        "aksamlar",
         "sabah",
+        "highlights",
+        "kesifleri",
+        "kesifler",
+        "gezileri",
+        "moments",
     }
 )
 
 
 def _fold_ascii(text: str) -> str:
-    folded = (text or "").translate(_TR_FOLD_MAP).lower()
+    # Strip emojis/pictographs and apostrophe-attached Turkish case suffixes first
+    no_emoji = "".join(ch for ch in (text or "") if unicodedata.category(ch) != "So")
+    folded = no_emoji.translate(_TR_FOLD_MAP).lower()
     decomposed = unicodedata.normalize("NFKD", folded)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
 def _meaningful_tokens(title: str) -> list[str]:
     ascii_text = _fold_ascii(title)
-    raw_tokens = re.findall(r"[a-z0-9]{2,}", ascii_text)
+    # Strip apostrophe suffixes like "viyana'da" -> "viyana" before extracting words
+    cleaned = re.sub(r"([a-z0-9]{3,})['’][a-z]+", r"\1", ascii_text)
+    raw_tokens = re.findall(r"[a-z0-9]{2,}", cleaned)
     return [tok for tok in raw_tokens if tok not in _GENERIC_ALBUM_STOPWORDS]
+
+
+def _exonym_ascii_set(tok: str) -> set[str]:
+    return {_fold_ascii(a) for a in expand_toponym_aliases(tok) if a}
 
 
 def _tokens_match(tok_a: str, tok_b: str) -> bool:
     if tok_a == tok_b:
         return True
-    if min(len(tok_a), len(tok_b)) >= 4:
-        if tok_a.startswith(tok_b[:4]) and tok_b.startswith(tok_a[:4]):
+    # Bilingual exonym equivalence (e.g., viyana <-> vienna, roma <-> rome, kapadokya <-> cappadocia)
+    if _exonym_ascii_set(tok_a) & _exonym_ascii_set(tok_b):
+        return True
+    min_len = min(len(tok_a), len(tok_b))
+    if min_len >= 5:
+        # Strict full-stem prefix (e.g., istanbul / istanbulda), avoiding 4-char collisions (portre/portekiz, karavan/karadeniz)
+        if tok_a.startswith(tok_b) or tok_b.startswith(tok_a):
             return True
         if SequenceMatcher(None, tok_a, tok_b).ratio() >= 0.82:
             return True
@@ -172,6 +197,7 @@ def audit_existing_albums(
             narrow_event_min_items=config.albums.narrow_event_min_items,
         )
         rows = db.get_all_albums_for_audit()
+        album_dedup_sets = db.get_album_dedup_key_sets()
 
     living_albums: list[dict[str, Any]] = []
     noise_albums: list[dict[str, Any]] = []
@@ -198,6 +224,13 @@ def audit_existing_albums(
             narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
             narrow_event_min_items=config.albums.narrow_event_min_items,
         )
+        centroid = _unpack_norm_centroid(row["centroid_blob"])
+        row_cols = set(row.keys())
+        emb_model = row["embedding_model"] if "embedding_model" in row_cols else None
+        emb_dim = row["embedding_dim"] if "embedding_dim" in row_cols else (
+            int(centroid.shape[0]) if centroid is not None else None
+        )
+        thematic_ok, _ = validate_thematic_album_title(title)
         entry = {
             "album_media_key": str(row["album_media_key"]),
             "title": title,
@@ -206,7 +239,11 @@ def audit_existing_albums(
             "source": source,
             "eligible": eligible,
             "reason": reason,
-            "centroid": _unpack_norm_centroid(row["centroid_blob"]),
+            "centroid": centroid,
+            "embedding_model": str(emb_model) if emb_model else None,
+            "embedding_dim": int(emb_dim) if emb_dim else (int(centroid.shape[0]) if centroid is not None else None),
+            "has_enrichment": bool(row["description_enriched"]),
+            "thematic_ok": thematic_ok,
         }
         if is_shared:
             shared_albums.append(entry)
@@ -221,60 +258,108 @@ def audit_existing_albums(
     owned_thematic = [a for a in (living_albums + frozen_albums) if not a["is_shared"]]
     n = len(owned_thematic)
 
-    # Apply ABTT mean-centering + top-PC removal across album centroids to remove anisotropy cone
-    abtt_centroids: dict[int, np.ndarray] = {}
-    centroid_indices = [idx for idx, a in enumerate(owned_thematic) if a["centroid"] is not None]
-    if len(centroid_indices) >= 6:
-        shapes = {owned_thematic[idx]["centroid"].shape for idx in centroid_indices}
-        if len(shapes) == 1:
-            mat = np.stack([owned_thematic[idx]["centroid"] for idx in centroid_indices])
+    # Apply ABTT mean-centering + top-PC removal per consistent (embedding_model, embedding_dim) group
+    abtt_centroids: dict[int, tuple[tuple[str, int], np.ndarray]] = {}
+    groups_by_model_dim: dict[tuple[str, int], list[int]] = {}
+    for idx, alb in enumerate(owned_thematic):
+        if alb["centroid"] is not None:
+            key_md = (alb["embedding_model"] or "_legacy", int(alb["centroid"].shape[0]))
+            groups_by_model_dim.setdefault(key_md, []).append(idx)
+
+    for key_md, grp_indices in groups_by_model_dim.items():
+        if len(grp_indices) >= 6:
+            mat = np.stack([owned_thematic[idx]["centroid"] for idx in grp_indices])
             abtt_mat, _ = apply_abtt(mat, n_components=config.clustering.abtt_top_components)
-            for pos, orig_idx in enumerate(centroid_indices):
-                abtt_centroids[orig_idx] = abtt_mat[pos]
+            for pos, orig_idx in enumerate(grp_indices):
+                abtt_centroids[orig_idx] = (key_md, abtt_mat[pos])
 
-    parent = list(range(n))
+    # Build weighted adjacency edges (dedup_key set overlap, title overlap, or model-consistent ABTT similarity)
+    neighbors: dict[int, list[tuple[int, float, str]]] = {i: [] for i in range(n)}
     edge_reasons: dict[tuple[int, int], str] = {}
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def _union(a: int, b: int) -> None:
-        ra, rb = _find(a), _find(b)
-        if ra != rb:
-            parent[rb] = ra
 
     for i in range(n):
         for j in range(i + 1, n):
             alb_i = owned_thematic[i]
             alb_j = owned_thematic[j]
-            matched, why = _titles_overlap(alb_i["title"], alb_j["title"])
-            if not matched and i in abtt_centroids and j in abtt_centroids:
-                sim = float(np.dot(abtt_centroids[i], abtt_centroids[j]))
-                if sim >= vector_similarity_threshold:
+            matched = False
+            why: str | None = None
+            weight = 0.0
+
+            # 1. Exact photo membership overlap via album_photos.dedup_key (Jaccard >= 0.45 or Overlap >= 0.80)
+            set_i = album_dedup_sets.get(alb_i["album_media_key"], set())
+            set_j = album_dedup_sets.get(alb_j["album_media_key"], set())
+            if set_i and set_j:
+                inter = len(set_i & set_j)
+                if inter > 0:
+                    union_sz = len(set_i | set_j)
+                    min_sz = min(len(set_i), len(set_j))
+                    jaccard = inter / union_sz if union_sz else 0.0
+                    overlap_coeff = inter / min_sz if min_sz else 0.0
+                    if jaccard >= 0.45 or (min_sz >= 3 and overlap_coeff >= 0.80):
+                        matched = True
+                        weight = max(jaccard, overlap_coeff) + 1.0
+                        why = f"Fotoğraf çakışması (Jaccard={jaccard:.2f}, Overlap={overlap_coeff:.2f})"
+
+            # 2. Title token / bilingual exonym overlap
+            if not matched:
+                t_matched, t_why = _titles_overlap(alb_i["title"], alb_j["title"])
+                if t_matched and t_why:
                     matched = True
-                    why = f"ABTT vektör benzerliği ({sim:.2f})"
+                    weight = 0.90
+                    why = t_why
+
+            # 3. Same-model, same-dim ABTT centroid similarity
+            if not matched and i in abtt_centroids and j in abtt_centroids:
+                md_i, vec_i = abtt_centroids[i]
+                md_j, vec_j = abtt_centroids[j]
+                if md_i == md_j:
+                    sim = float(np.dot(vec_i, vec_j))
+                    if sim >= vector_similarity_threshold:
+                        matched = True
+                        weight = sim
+                        why = f"ABTT vektör benzerliği ({sim:.2f})"
+
             if matched and why:
-                _union(i, j)
+                neighbors[i].append((j, weight, why))
+                neighbors[j].append((i, weight, why))
                 edge_reasons[(i, j)] = why
 
-    components: dict[int, list[int]] = {}
-    for idx in range(n):
-        components.setdefault(_find(idx), []).append(idx)
+    # Quality-first Center/Star Clustering (prevents A-B-C transitive chaining!)
+    def _survivorship_rank(idx: int) -> tuple[Any, ...]:
+        a = owned_thematic[idx]
+        return (
+            not a["eligible"],
+            not a["thematic_ok"],
+            -a["item_count"],
+            not a["has_enrichment"],
+            len(a["title"]),
+            a["title"].lower(),
+        )
+
+    ordered_nodes = sorted(range(n), key=_survivorship_rank)
+    assigned: set[int] = set()
+    star_groups: list[list[int]] = []
+    for center in ordered_nodes:
+        if center in assigned:
+            continue
+        direct_unassigned = [
+            nbr for nbr, _, _ in sorted(neighbors[center], key=lambda t: (-t[1], _survivorship_rank(t[0])))
+            if nbr not in assigned
+        ]
+        if not direct_unassigned:
+            continue
+        group = [center, *direct_unassigned]
+        assigned.update(group)
+        star_groups.append(group)
 
     overlap_groups: list[dict[str, Any]] = []
     suggested_canonical_map: dict[str, str] = {}
     suggested_blocklist: list[str] = []
 
-    for idxs in components.values():
+    for idxs in star_groups:
         if len(idxs) < 2:
             continue
-        members = sorted(
-            (owned_thematic[idx] for idx in idxs),
-            key=lambda a: (not a["eligible"], -a["item_count"], a["title"].lower()),
-        )
+        members = [owned_thematic[idx] for idx in sorted(idxs, key=_survivorship_rank)]
         canonical = members[0]
         reasons = sorted(
             {
@@ -310,12 +395,13 @@ def audit_existing_albums(
 
     overlap_groups.sort(key=lambda g: (-len(g["members"]), -g["canonical_count"]))
 
+    _internal_fields = {"centroid", "embedding_model", "embedding_dim", "has_enrichment", "thematic_ok"}
     return {
         "total_albums": len(rows),
-        "living_albums": [{k: v for k, v in a.items() if k != "centroid"} for a in living_albums],
-        "noise_albums": [{k: v for k, v in a.items() if k != "centroid"} for a in noise_albums],
-        "frozen_albums": [{k: v for k, v in a.items() if k != "centroid"} for a in frozen_albums],
-        "shared_albums": [{k: v for k, v in a.items() if k != "centroid"} for a in shared_albums],
+        "living_albums": [{k: v for k, v in a.items() if k not in _internal_fields} for a in living_albums],
+        "noise_albums": [{k: v for k, v in a.items() if k not in _internal_fields} for a in noise_albums],
+        "frozen_albums": [{k: v for k, v in a.items() if k not in _internal_fields} for a in frozen_albums],
+        "shared_albums": [{k: v for k, v in a.items() if k not in _internal_fields} for a in shared_albums],
         "overlap_groups": overlap_groups,
         "suggested_canonical_map": suggested_canonical_map,
         "suggested_blocklist": list(dict.fromkeys(suggested_blocklist)),
@@ -361,7 +447,8 @@ def apply_audit_suggestions_to_config(
     added_canon_count = len(existing_canon) - before_canon
     albums_sec["canonical_album_map"] = existing_canon
 
-    target.write_text(
+    atomic_write_text(
+        target,
         yaml.safe_dump(raw_cfg, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )

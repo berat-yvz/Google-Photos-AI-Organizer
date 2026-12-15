@@ -24,8 +24,9 @@ from src.config import AppConfig
 from src.contact_sheet import (
     assign_burst_groups,
     build_sized_thumbnail_url,
-    compute_dhash_hex,
-    compute_laplacian_sharpness,
+    compute_thumb_metrics_from_bytes,
+    find_existing_thumb_path,
+    resolve_sharded_thumb_path,
 )
 from src.database import Database
 from src.geo_intelligence import OfflineGeoResolver
@@ -369,8 +370,12 @@ async def open_browser_session(
         finally:
             if not attached_cdp and context is not None:
                 await context.close()
-            elif attached_cdp and spawned_proc is not None and spawned_proc.poll() is None:
+            if spawned_proc is not None and spawned_proc.poll() is None:
                 spawned_proc.terminate()
+                try:
+                    spawned_proc.wait(timeout=3)
+                except Exception:
+                    spawned_proc.kill()
 
 
 async def run_init_login(
@@ -751,7 +756,7 @@ async def run_scan(
                     if in_album and effective_skip_in_albums:
                         skipped_in_album_items.append(item)
                         continue
-                    if effective_skip_videos and item.video_duration is not None:
+                    if effective_skip_videos and item.video_duration is not None and not item.is_live_photo:
                         skipped_video_items.append(item)
                         continue
 
@@ -815,30 +820,37 @@ async def run_scan(
                         except Exception as exc:
                             logger.warning("Server noise index query '%s' failed: %s", query_str, exc)
 
-                sem = asyncio.Semaphore(config.browser.thumbnail_concurrency)
+                # Bounded backpressure worker pool (WP-3.1): avoids unbounded coroutine spikes at 50K+
+                concurrency = max(1, int(config.browser.thumbnail_concurrency))
+                thumb_queue: asyncio.Queue[RpcLibraryItem | None] = asyncio.Queue(
+                    maxsize=concurrency * 2
+                )
                 downloaded_count = 0
+                thumb_ext = ".webp" if "-rw" in (config.browser.thumbnail_size_param or "") else ".jpg"
 
                 async def _process_thumb(item: RpcLibraryItem) -> None:
                     nonlocal downloaded_count
-                    dest = thumbs_dir / f"{item.media_key}.jpg"
-                    async with sem:
-                        if dest.exists() and dest.stat().st_size > 0:
-                            ok = True
-                        elif context is None or page is None:
-                            ok = False
-                        else:
-                            sized_url = build_sized_thumbnail_url(
-                                item.thumbnail_url,
-                                config.browser.thumbnail_size_param,
-                            )
-                            ok = await _download_via_context_or_page(context, page, sized_url, dest)
+                    existing = find_existing_thumb_path(thumbs_dir, item.media_key)
+                    dest = existing if existing is not None else resolve_sharded_thumb_path(
+                        thumbs_dir, item.media_key, ext=thumb_ext
+                    )
+                    if existing is not None:
+                        ok = True
+                    elif context is None or page is None:
+                        ok = False
+                    else:
+                        sized_url = build_sized_thumbnail_url(
+                            item.thumbnail_url,
+                            config.browser.thumbnail_size_param,
+                        )
+                        ok = await _download_via_context_or_page(context, page, sized_url, dest)
                     if ok:
                         try:
-                            phash = compute_dhash_hex(dest)
-                            sharpness = (
-                                compute_laplacian_sharpness(dest)
-                                if item.video_duration is None
-                                else None
+                            raw_bytes = await asyncio.to_thread(dest.read_bytes)
+                            phash, sharpness = await asyncio.to_thread(
+                                compute_thumb_metrics_from_bytes,
+                                raw_bytes,
+                                compute_sharpness=(item.video_duration is None),
                             )
                             db.update_photo_thumb_and_hash(
                                 item.media_key,
@@ -862,7 +874,23 @@ async def run_scan(
                             error_message="Thumbnail download failed",
                         )
 
-                await asyncio.gather(*(_process_thumb(item) for item in queued_items))
+                async def _thumb_worker() -> None:
+                    while True:
+                        queued_item = await thumb_queue.get()
+                        try:
+                            if queued_item is None:
+                                return
+                            await _process_thumb(queued_item)
+                        finally:
+                            thumb_queue.task_done()
+
+                worker_count = min(concurrency, max(1, len(queued_items)))
+                workers = [asyncio.create_task(_thumb_worker()) for _ in range(worker_count)]
+                for item in queued_items:
+                    await thumb_queue.put(item)
+                for _ in range(worker_count):
+                    await thumb_queue.put(None)
+                await asyncio.gather(*workers)
             else:
                 downloaded_count = 0
 
@@ -913,7 +941,7 @@ async def run_scan(
                     max_clusters=config.scan.people_sync_max_clusters,
                     max_pages=config.scan.people_sync_max_pages,
                 )
-            db.backfill_photo_metadata()
+            db.backfill_photo_metadata(skip_videos=effective_skip_videos)
             db.set_scan_state("last_scan_completed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
     burst_dups = sum(1 for _, is_rep in burst_assignments.values() if not is_rep)

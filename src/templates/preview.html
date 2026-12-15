@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="csrf-token" content="__CSRF_TOKEN__" />
 <title>__PAGE_TITLE__</title>
 <style>
 __INLINE_CSS__
@@ -63,6 +64,8 @@ __INLINE_CSS__
         <input id="sidebar-search" type="search" placeholder="Albüm ara..." autocomplete="off" />
       </div>
     </div>
+    <button class="btn btn-ghost" type="button" id="smart-open">Akıllı albüm aç</button>
+    <input id="smart-file" type="file" accept=".json" hidden />
     <nav class="sidebar-nav" id="sidebar-list"></nav>
     <div class="sidebar-footer" id="plan-meta-footer">
       <span id="meta-run-id" style="display:none;"></span>
@@ -134,7 +137,29 @@ __INLINE_CSS__
       </div>
     </div>
 
-    <div id="main-container" class="groups-stack"></div>
+    <div id="draft-recovery-banner" class="draft-banner" style="display:none;" role="status" aria-live="polite">
+      <span id="draft-recovery-text">Kaydedilmemiş yerel taslak bulundu.</span>
+      <div class="draft-banner-actions">
+        <button class="btn btn-primary btn-sm" id="draft-restore-btn" type="button">Taslağı Geri Yükle</button>
+        <button class="btn btn-ghost btn-sm" id="draft-discard-btn" type="button">Yoksay</button>
+      </div>
+    </div>
+
+    <div id="guided-triage-bar" class="triage-bar" role="region" aria-label="Hızlı Triyaj">
+      <span class="triage-label" id="triage-bar-label">Hızlı Triyaj:</span>
+      <button class="triage-step active" type="button" data-triage="all" id="triage-all-btn">Tüm Görünüm</button>
+      <button class="triage-step" type="button" data-triage="step1_new" id="triage-step1-btn">1. Yeni Albümler</button>
+      <button class="triage-step" type="button" data-triage="step2_review" id="triage-step2-btn">2. İnceleme &amp; Düşük Güven</button>
+      <button class="triage-step" type="button" data-triage="step3_summary" id="triage-step3-btn">3. Özet &amp; Kaydet</button>
+      <button class="btn btn-soft btn-sm triage-rebalance-btn" type="button" id="rebalance-btn" style="display:none;">Benzer Albümleri Analiz Et</button>
+      <span id="pending-micro-pill" class="triage-pending-pill" style="display:none;"></span>
+    </div>
+
+    <div class="folio-heading" id="folio-heading" hidden>
+      <div><span id="folio-index"></span><h2 id="folio-title"></h2></div>
+      <button type="button" class="btn btn-soft" id="folio-switch"></button>
+    </div>
+    <div id="main-container" class="groups-stack" role="grid" aria-label="Plan Fotoğraf Grupları"></div>
   </main>
 </div>
 
@@ -165,6 +190,7 @@ __INLINE_CSS__
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <img id="lb-img" alt="Önizleme" />
+        <span id="lb-unavailable" hidden></span>
         <button class="lb-stage-arrow right" id="lb-stage-next" type="button" aria-label="Sonraki">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
@@ -175,7 +201,7 @@ __INLINE_CSS__
       </aside>
     </div>
     <div class="lightbox-footer">
-      <span id="lb-shortcuts-hint">← / → Gezinme · Boşluk Dahil Et/Çıkar · ESC Kapat</span>
+      <span id="lb-shortcuts-hint">← / → Gezinme · A Dahil Et+İleri · X Çıkar+İleri · M Taşı · Boşluk Aç/Kapat · ESC Kapat</span>
     </div>
   </div>
 </div>
@@ -194,27 +220,88 @@ __INLINE_CSS__
     </div>
 
     <div class="ops-stats-grid" id="ops-stats-row">
-      <div class="stat-tile">
+      <div class="stat-tile" id="stat-tile-total">
         <span class="stat-label" id="stat-lbl-total">Toplam Fotoğraf</span>
         <strong class="stat-value" id="stat-val-total">—</strong>
-        <span class="stat-sub" id="stat-sub-albums"></span>
+        <button class="stat-sub stat-link-btn" id="stat-sub-albums" type="button"></button>
+        <span class="stat-sub" id="stat-sub-skipped"></span>
       </div>
-      <div class="stat-tile">
+      <div class="stat-tile" id="stat-tile-pending">
         <span class="stat-label" id="stat-lbl-pending">Analiz Bekleyen</span>
         <strong class="stat-value" id="stat-val-pending">—</strong>
         <span class="stat-sub" id="stat-sub-pending">Adım 2 için hazır</span>
       </div>
-      <div class="stat-tile">
+      <div class="stat-tile" id="stat-tile-analyzed">
         <span class="stat-label" id="stat-lbl-analyzed">Planlanabilir</span>
         <strong class="stat-value" id="stat-val-analyzed">—</strong>
         <span class="stat-sub" id="stat-sub-analyzed">Adım 3 için hazır</span>
       </div>
-      <div class="stat-tile">
+      <div class="stat-tile" id="stat-tile-planned">
+        <span class="stat-label" id="stat-lbl-planned">Uygulama Bekleyen</span>
+        <strong class="stat-value" id="stat-val-planned">—</strong>
+        <span class="stat-sub" id="stat-sub-planned">Adım 4 için hazır</span>
+      </div>
+      <div class="stat-tile" id="stat-tile-organized">
         <span class="stat-label" id="stat-lbl-organized">Düzenlenen</span>
         <strong class="stat-value" id="stat-val-organized">—</strong>
         <span class="stat-sub" id="stat-sub-organized">Albümlere yerleştirildi</span>
       </div>
     </div>
+
+    <section class="autopilot-card" id="autopilot-card" data-step-action="autopilot" aria-label="Otomatik Gece Modu">
+      <div class="autopilot-head">
+        <div class="autopilot-title-wrap">
+          <span class="autopilot-badge" id="autopilot-badge">GECE MODU</span>
+          <div>
+            <h3 id="job-autopilot-title">Tek Tuşla Otomatik Tam Süreç</h3>
+            <p id="job-autopilot-desc">Albüm senkronizasyonu, tarama, metaveri/konum zenginleştirme, analiz, planlama, denetim ve bakımı sırayla çalıştırır. Hata veren veya takılan adım olursa otomatik atlayıp sonrakiyle devam eder.</p>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="job-run-autopilot" type="button">Sabaha Kadar Çalıştır</button>
+      </div>
+      <div class="autopilot-controls">
+        <label class="inline-field">
+          <span id="job-auto-scan-label">Tarama Limiti</span>
+          <select id="job-auto-scan-limit" class="field-select compact">
+            <option value="1000">1.000</option>
+            <option value="2000">2.000</option>
+            <option value="5000" selected>5.000</option>
+            <option value="10000">10.000</option>
+            <option value="25000">25.000</option>
+            <option value="50000">50.000</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span id="job-auto-cycles-label">Ücretsiz Kota Turu</span>
+          <select id="job-auto-cycles" class="field-select compact">
+            <option value="1" selected>1 Tur (Tek Gece)</option>
+            <option value="3">3 Tur (Çoklu Gece)</option>
+            <option value="7">7 Tur (100K+ Arşiv)</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span id="job-auto-timeout-label">Adım Sınırı</span>
+          <select id="job-auto-timeout" class="field-select compact">
+            <option value="15">15 dk</option>
+            <option value="30">30 dk</option>
+            <option value="60" selected>60 dk</option>
+            <option value="120">120 dk</option>
+          </select>
+        </label>
+        <label class="check-field">
+          <input type="checkbox" id="job-auto-include-execute" />
+          <span id="job-auto-execute-label">Planı Google Fotoğraflar'a da otomatik uygula</span>
+        </label>
+      </div>
+      <div class="autopilot-summary" id="autopilot-summary-bar" style="display:none;" aria-live="polite">
+        <div class="autopilot-summary-row">
+          <span class="autopilot-summary-text" id="autopilot-summary-text"></span>
+          <span class="autopilot-summary-pct" id="autopilot-summary-pct"></span>
+        </div>
+        <div class="autopilot-progress-track"><div class="autopilot-progress-fill" id="autopilot-progress-fill"></div></div>
+      </div>
+      <div class="autopilot-steps" id="autopilot-steps-track" style="display:none;" aria-live="polite"></div>
+    </section>
 
     <div class="stepper-grid">
       <section class="step-card" data-step-action="scan">
@@ -336,14 +423,81 @@ __INLINE_CSS__
   </div>
 </div>
 
+<div id="rebalance-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="Benzer Albüm Analizi">
+  <div class="modal-card modal-wide">
+    <div class="modal-header">
+      <div>
+        <h2 id="rebalance-title">Benzer Albüm Analizi &amp; Yeniden Yerleştirme</h2>
+        <p class="modal-sub" id="rebalance-sub">Benzer kategorideki albümleri tespit eder ve yanlış albümde kalan fotoğrafları daha uygun albüme taşımanızı önerir.</p>
+      </div>
+      <button class="icon-btn" id="rebalance-close" type="button" aria-label="Kapat">✕</button>
+    </div>
+    <div id="rebalance-summary" class="rebalance-summary">Analiz bekleniyor...</div>
+    <div id="rebalance-body" class="rebalance-body">
+      <div id="rebalance-pairs-section" style="display:none;">
+        <h3 class="rebalance-sec-title" id="rebalance-pairs-title">Benzer / Örtüşen Albüm Çiftleri</h3>
+        <div id="rebalance-pairs-list" class="rebalance-pairs-list"></div>
+      </div>
+      <div id="rebalance-moves-section" style="display:none;">
+        <div class="rebalance-sec-head">
+          <h3 class="rebalance-sec-title" id="rebalance-moves-title">Fotoğraf Yeniden Yerleştirme Önerileri</h3>
+          <div class="rebalance-sec-actions">
+            <button class="btn btn-ghost btn-sm" id="rebalance-select-all" type="button">Tümünü Seç</button>
+            <button class="btn btn-ghost btn-sm" id="rebalance-clear-all" type="button">Temizle</button>
+          </div>
+        </div>
+        <div id="rebalance-moves-list" class="rebalance-moves-list"></div>
+      </div>
+    </div>
+    <div class="rebalance-footer">
+      <span class="rebalance-safety-note" id="rebalance-safety-note">Yıkıcı-olmayan işlem: Mevcut Google Fotoğraflar albümlerinden fotoğraf silinmez; değişiklikler planınıza uygulanır.</span>
+      <div class="rebalance-footer-actions">
+        <button class="btn btn-soft btn-sm" id="rebalance-refresh-btn" type="button">Yeniden Analiz Et</button>
+        <button class="btn btn-primary btn-sm" id="rebalance-apply-btn" type="button" disabled>Seçilenleri Plana Uygula</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="albums-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="Albüm Durumu ve Yönetimi">
+  <div class="modal-card modal-wide">
+    <div class="modal-header">
+      <div>
+        <h2 id="albums-modal-title">Albüm Durumu &amp; Yönetimi</h2>
+        <p class="modal-sub" id="albums-modal-sub">Hedef, dondurulmuş ve paylaşılan albümleri görüntüleyin; dondurulmuş albümleri tek tıkla planlamaya açın veya kapatın.</p>
+      </div>
+      <button class="icon-btn" id="albums-modal-close" type="button" aria-label="Kapat">✕</button>
+    </div>
+    <div class="albums-toolbar">
+      <div class="albums-filter-pills" id="albums-filter-pills">
+        <button class="btn btn-soft btn-sm albums-pill active" data-album-filter="all" type="button">Tümü</button>
+        <button class="btn btn-soft btn-sm albums-pill" data-album-filter="frozen" type="button">Dondurulmuş</button>
+        <button class="btn btn-soft btn-sm albums-pill" data-album-filter="eligible" type="button">Hedef</button>
+        <button class="btn btn-soft btn-sm albums-pill" data-album-filter="tool" type="button">Araçla Oluşturulan</button>
+        <button class="btn btn-soft btn-sm albums-pill" data-album-filter="shared" type="button">Paylaşılan</button>
+      </div>
+      <input id="albums-search" class="field-input albums-search" type="search" placeholder="Albüm ara..." autocomplete="off" />
+    </div>
+    <div id="albums-list" class="albums-list">Yükleniyor...</div>
+  </div>
+</div>
+
+<div id="shared-album-popover" class="shared-album-popover" role="dialog" aria-label="Albüm Seçici" style="display:none;">
+  <div id="sap-top3-wrap" class="sap-top3-wrap" style="display:none;"></div>
+  <input id="sap-search" class="sap-search" type="search" placeholder="Albüm ara..." autocomplete="off" />
+  <div id="sap-list" class="sap-list" role="listbox"></div>
+  <button id="sap-new-btn" class="btn btn-soft btn-sm sap-new-btn" type="button">+ Yeni albüm oluştur...</button>
+</div>
+
 <button class="btn btn-soft scroll-top-btn" id="scroll-top-btn" type="button">↑ Yukarı</button>
 <div id="toast-container" aria-live="polite"></div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 const UI_LANG = __UI_LANG__;
 const SERVE_MODE = __SERVE_MODE__;
 const PLAN_META = __PLAN_META_JSON__;
 const UNASSIGNED_REVIEW = __UNASSIGNED_REVIEW_JSON__;
+const PENDING_MICRO_CLUSTERS = __PENDING_MICRO_JSON__;
 const AVAILABLE_ALBUMS = __AVAILABLE_ALBUMS_JSON__;
 const ITEMS = __ITEMS_JSON__;
 

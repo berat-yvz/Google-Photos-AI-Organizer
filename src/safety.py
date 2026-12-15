@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
+import unicodedata
 
 NOISE_ALBUM_TITLES_SET: frozenset[str] = frozenset(
     {
@@ -201,9 +203,25 @@ _SINGLE_EVENT_TEMPORAL_PATTERN = re.compile(
 )
 
 
+def normalize_safety_text(text: str) -> str:
+    """Strip zero-width/format characters (Unicode Cf) and apply NFKC normalization."""
+    if not text:
+        return ""
+    without_cf = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return unicodedata.normalize("NFKC", without_cf)
+
+
+def normalize_tr_key(text: str) -> str:
+    """Turkish-safe casefolding key (handles İ/I/ı and combining dot U+0307 consistently)."""
+    norm = normalize_safety_text(text).strip()
+    norm = norm.replace("İ", "i").replace("I", "ı")
+    folded = norm.casefold().replace("\u0307", "")
+    return folded
+
+
 def validate_thematic_album_title(title: str) -> tuple[bool, str | None]:
     """Verify an album title is purely thematic and contains no dates, months, years, or temporal labels."""
-    cleaned = title.strip()
+    cleaned = normalize_safety_text(title).strip()
     if not cleaned:
         return False, "Album title cannot be empty."
 
@@ -240,7 +258,7 @@ _TIMESTAMP_HINT_PATTERN = re.compile(r"(?:^|(?<=[\W_]))(?:19|20)\d{6}(?:[_-]?\d{
 
 def strip_date_tokens(text: str) -> str:
     """Remove numeric dates, years, quarters, timestamps, and month tokens from text."""
-    cleaned = _TIMESTAMP_HINT_PATTERN.sub(" ", text)
+    cleaned = _TIMESTAMP_HINT_PATTERN.sub(" ", normalize_safety_text(text))
     cleaned = _NUMERIC_DATE_PATTERN.sub(" ", cleaned)
     cleaned = _QUARTER_PATTERN.sub(" ", cleaned)
     cleaned = _YEAR_PATTERN.sub(" ", cleaned)
@@ -265,6 +283,7 @@ def explain_existing_album_eligibility(
     narrow_event_max_span_days: float = 4.0,
     narrow_event_min_age_days: float = 30.0,
     narrow_event_min_items: int = 10,
+    distinct_years: int | None = None,
     now_ts_ms: int | None = None,
 ) -> tuple[bool, str]:
     """Evaluate existing album eligibility and return (eligible, reason)."""
@@ -292,7 +311,12 @@ def explain_existing_album_eligibility(
         if not is_valid:
             return False, reason or "Tarih/tekil etkinlik başlığı tespit edildi"
 
-    if exclude_narrow_event_albums and source == "existing":
+    # Multi-year recurring thematic album exemption (GO-033): distinct_years >= 2 stays active!
+    if (
+        exclude_narrow_event_albums
+        and source == "existing"
+        and (distinct_years is None or distinct_years < 2)
+    ):
         norm_start = normalize_epoch_ms(start_ts_ms)
         norm_end = normalize_epoch_ms(end_ts_ms)
         if (
@@ -333,6 +357,7 @@ def is_existing_album_eligible(
     narrow_event_max_span_days: float = 4.0,
     narrow_event_min_age_days: float = 30.0,
     narrow_event_min_items: int = 10,
+    distinct_years: int | None = None,
     now_ts_ms: int | None = None,
 ) -> bool:
     """Determine whether an existing album is eligible as a living thematic target."""
@@ -350,6 +375,125 @@ def is_existing_album_eligible(
         narrow_event_max_span_days=narrow_event_max_span_days,
         narrow_event_min_age_days=narrow_event_min_age_days,
         narrow_event_min_items=narrow_event_min_items,
+        distinct_years=distinct_years,
         now_ts_ms=now_ts_ms,
     )
     return eligible
+
+
+_TITLE_WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?", re.UNICODE)
+
+
+def _strip_tr_apostrophe_suffix(token: str) -> str:
+    """Strip Turkish apostrophe case suffixes (e.g., Viyana'da -> Viyana, Roma'nın -> Roma)."""
+    for sep in ("'", "’"):
+        if sep in token:
+            head = token.split(sep, 1)[0]
+            if len(head) >= 3:
+                return head
+    return token
+
+
+def detect_ungrounded_toponyms(
+    title: str,
+    evidence_geo_counts: dict[str, int],
+    total_members: int,
+    known_toponyms: frozenset[str] | set[str],
+    *,
+    min_ratio: float = 0.20,
+    alias_expander: object | None = None,
+) -> list[str]:
+    """
+    Detect known geographic toponyms (cities/countries/regions) in a proposed album title
+    that lack sufficient cluster geo/location evidence (GO-004).
+
+    Returns a deduplicated list of ungrounded toponym tokens found in `title`.
+    """
+    cleaned = normalize_safety_text(title).strip()
+    if not cleaned or not known_toponyms:
+        return []
+
+    raw_words = _TITLE_WORD_RE.findall(cleaned)
+    if not raw_words:
+        return []
+
+    norm_evidence: dict[str, int] = {}
+    for k, cnt in (evidence_geo_counts or {}).items():
+        nk = normalize_tr_key(str(k))
+        if nk:
+            norm_evidence[nk] = max(norm_evidence.get(nk, 0), int(cnt))
+
+    min_members_needed = max(1, int(total_members * max(0.0, float(min_ratio)) + 0.999999))
+    if total_members >= 3:
+        min_members_needed = max(2, min_members_needed)
+
+    ungrounded: list[str] = []
+    seen: set[str] = set()
+
+    # Check bigrams first (e.g., "New York", "San Francisco") and then unigrams
+    candidates: list[tuple[str, str]] = []
+    norm_words = [normalize_tr_key(_strip_tr_apostrophe_suffix(w)) for w in raw_words]
+    for i in range(len(raw_words) - 1):
+        bg = f"{norm_words[i]} {norm_words[i + 1]}"
+        if bg in known_toponyms:
+            candidates.append((f"{raw_words[i]} {raw_words[i + 1]}", bg))
+    for raw_w, nw in zip(raw_words, norm_words, strict=True):
+        if len(nw) >= 3 and nw in known_toponyms:
+            candidates.append((raw_w, nw))
+
+    for display_tok, norm_tok in candidates:
+        if norm_tok in seen:
+            continue
+        seen.add(norm_tok)
+        lookup_keys = {norm_tok}
+        if callable(alias_expander):
+            with contextlib.suppress(Exception):
+                lookup_keys.update(normalize_tr_key(str(a)) for a in alias_expander(norm_tok))
+        support = max((norm_evidence.get(k, 0) for k in lookup_keys), default=0)
+        if support < min_members_needed:
+            ungrounded.append(display_tok)
+
+    return ungrounded
+
+
+def validate_album_title_quality(
+    title: str,
+    *,
+    language: str = "tr",
+    existing_titles: list[str] | set[str] | tuple[str, ...] | None = None,
+    min_words: int = 1,
+    max_words: int = 6,
+    max_chars: int = 64,
+) -> tuple[bool, str | None]:
+    """
+    Validate structural and semantic quality of a proposed new album title (GO-005):
+    - Must pass strict date/period prohibition (`validate_thematic_album_title`)
+    - Must be 1–6 words and <= 64 chars
+    - Must not be a generic catch-all or banned placeholder title
+    - Must not duplicate an existing album title (Turkish-safe casefold)
+    """
+    cleaned = normalize_safety_text(title).strip()
+    ok, reason = validate_thematic_album_title(cleaned)
+    if not ok:
+        return False, reason
+
+    if len(cleaned) > max_chars:
+        return False, f"Album title too long ({len(cleaned)} > {max_chars} chars): '{cleaned}'"
+
+    words = [w for w in re.split(r"[\s—–|/:]+", cleaned) if w]
+    if len(words) < min_words or len(words) > max_words:
+        return False, f"Album title word count out of range ({len(words)} not in {min_words}..{max_words}): '{cleaned}'"
+
+    norm_key = normalize_tr_key(cleaned)
+    generic_norm = {normalize_tr_key(t) for t in GENERIC_SUGGESTED_TITLES_SET}
+    catchall_norm = {normalize_tr_key(t) for t in CATCHALL_ALBUM_TITLES_SET}
+    if norm_key in generic_norm or norm_key in catchall_norm:
+        return False, f"Generic/catch-all album title rejected: '{cleaned}'"
+
+    if existing_titles:
+        existing_norm = {normalize_tr_key(t) for t in existing_titles if t and str(t).strip()}
+        if norm_key in existing_norm:
+            return False, f"Proposed album title duplicates an existing album: '{cleaned}'"
+
+    _ = language  # Reserved for future language-specific heuristics
+    return True, None

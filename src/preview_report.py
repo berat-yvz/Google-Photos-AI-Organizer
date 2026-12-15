@@ -2,26 +2,80 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hmac
+import io
 import json
 import mimetypes
 import os
+import re
+import secrets
+import threading
+import time
 import webbrowser
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from PIL import Image
+
+from src.album_rebalancer import (
+    analyze_similar_albums_and_reassignments,
+    apply_rebalance_plan_updates,
+)
+from src.atomic_io import atomic_write_chunks, atomic_write_text
 from src.config import AppConfig
 from src.database import Database
 from src.job_runner import BackgroundJobManager, JobBusyError
+from src.maintenance import compute_library_health_score
 from src.models import PlanDocument
 from src.safety import SafetyViolationError, validate_thematic_album_title
 
+
+def build_heatmap_svg(heatmap_days: list[dict[str, Any]]) -> str:
+    """Build a zero-dependency 53x7 inline SVG activity calendar heatmap (WP-3.2)."""
+    cell = 10
+    gap = 2
+    step = cell + gap
+    cols = 53
+    rows = 7
+    width = cols * step + 4
+    height = rows * step + 4
+    max_cnt = max((int(d.get("count") or 0) for d in heatmap_days), default=0)
+    palette = ("#1e293b", "#155e75", "#0891b2", "#06b6d4", "#22d3ee")
+
+    rects: list[str] = []
+    for idx, entry in enumerate(heatmap_days[: cols * rows]):
+        cnt = int(entry.get("count") or 0)
+        date_str = escape(str(entry.get("date") or ""))
+        col = idx // rows
+        row = idx % rows
+        x = 2 + col * step
+        y = 2 + row * step
+        if cnt <= 0 or max_cnt <= 0:
+            fill = palette[0]
+        else:
+            lvl = min(4, max(1, int(round((cnt / max_cnt) * 4))))
+            fill = palette[lvl]
+        rects.append(
+            f'<rect x="{x}" y="{y}" width="{cell}" height="{cell}" rx="2" fill="{fill}">'
+            f"<title>{date_str}: {cnt}</title></rect>"
+        )
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img" aria-label="Activity Heatmap">'
+        f"{''.join(rects)}</svg>"
+    )
+
 _WRITABLE_ACTION_TYPES = frozenset({"add_to_existing", "create_and_add", "noise_album"})
+_ALLOWED_STATIC_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+_EXECUTE_NONCE_TTL_SECONDS = 120.0
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _NOISE_TITLES_LOWER = frozenset(
     {
@@ -63,12 +117,26 @@ def _to_preview_img_src(thumb_path: str | None, html_dir: Path) -> str:
         return p.resolve().as_uri()
 
 
+def _embedded_preview(path: str | None, size: int) -> str:
+    if not path:
+        return ""
+    try:
+        with Image.open(path) as image:
+            image.thumbnail((size, size))
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, format="JPEG", quality=78)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return ""
+
+
 def _safe_json_for_script(payload: Any) -> str:
-    """Serialize JSON safely for inline <script> blocks (blocks tag breakout)."""
+    """Serialize JSON safely for inline <script> blocks (OWASP script-breakout escaping)."""
     raw = json.dumps(payload, ensure_ascii=False)
     return (
-        raw.replace("</", "<\\/")
-        .replace("<!--", "<\\!--")
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
@@ -81,19 +149,21 @@ def generate_plan_preview_html(
     *,
     language: str = "tr",
     serve_mode: bool = False,
+    csrf_token: str = "",
+    csp_nonce: str = "",
 ) -> Path:
     """Generate a single-file offline HTML gallery for inspecting, editing, and filtering plan.json."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     meta_map = db.get_photo_preview_metadata([a.media_key for a in doc.actions])
     html_dir = output_path.parent
+    preview_size = max(48, min(384, int((240_000_000 / max(len(doc.actions), 1)) ** 0.5)))
     eff_lang = "en" if (language or "tr").strip().lower() == "en" else "tr"
 
-    items_payload: list[dict[str, Any]] = []
-    for idx, act in enumerate(doc.actions):
-        meta = meta_map.get(act.media_key, {})
-        orig_writable = act.action_type in _WRITABLE_ACTION_TYPES
-        items_payload.append(
-            {
+    def item_chunks() -> Iterator[bytes]:
+        for idx, act in enumerate(doc.actions):
+            meta = meta_map.get(act.media_key, {})
+            orig_writable = act.action_type in _WRITABLE_ACTION_TYPES
+            item = {
                 "idx": idx,
                 "media_key": act.media_key,
                 "dedup_key": act.dedup_key,
@@ -102,19 +172,23 @@ def generate_plan_preview_html(
                 "target_album_key": act.target_album_key,
                 "similarity_score": act.similarity_score,
                 "reason": act.reason,
+                "score_breakdown": dict(act.score_breakdown or {}),
+                "candidate_albums": list(act.candidate_albums or []),
                 "orig_writable": orig_writable,
                 "included": orig_writable,
-                "img_src": _to_preview_img_src(meta.get("thumb_path"), html_dir),
+                "img_src": _to_preview_img_src(meta.get("thumb_path"), html_dir) if serve_mode else _embedded_preview(meta.get("thumb_path"), preview_size),
                 "file_name": meta.get("file_name") or "",
                 "location_name": meta.get("location_name") or "",
                 "is_video": bool(meta.get("is_video")),
-                "url": meta.get("url") or f"https://photos.google.com/photo/{act.media_key}",
+                "url": "" if act.media_key.startswith(("local:", "takeout:")) else meta.get("url") or f"https://photos.google.com/photo/{act.media_key}",
                 "visual_summary": meta.get("visual_summary") or "",
                 "theme": meta.get("theme") or "",
                 "confidence": meta.get("confidence"),
                 "archetype": act.archetype or "",
             }
-        )
+            if idx:
+                yield b", "
+            yield _safe_json_for_script(item).encode("utf-8")
 
     plan_meta_payload = {
         "plan_run_id": doc.plan_run_id,
@@ -122,6 +196,19 @@ def generate_plan_preview_html(
         "total_photos": doc.total_photos,
     }
     unassigned_payload = [u.model_dump() for u in doc.unassigned_review]
+    pending_micro_payload: list[dict[str, Any]] = []
+    with contextlib.suppress(Exception):
+        for pm in db.get_pending_micro_clusters():
+            pending_micro_payload.append(
+                {
+                    "cluster_sig": pm["cluster_sig"],
+                    "archetype": pm["archetype"],
+                    "primary_domain": pm["primary_domain"],
+                    "suggested_title": pm["suggested_title"],
+                    "member_count": pm["member_count"],
+                    "target_min_size": pm["target_min_size"],
+                }
+            )
 
     albums_by_title_lower: dict[str, dict[str, Any]] = {}
     for alb in db.get_owned_albums_catalog(
@@ -161,19 +248,32 @@ def generate_plan_preview_html(
         else f"Google Photos AI Organizer — Plan Önizleme ({escape(doc.plan_run_id)})"
     )
     html_tpl, css_text, js_text = _load_template_bundle()
-    html_doc = (
-        html_tpl.replace("__HTML_LANG__", eff_lang)
-        .replace("__PAGE_TITLE__", page_title)
-        .replace("__INLINE_CSS__", css_text)
-        .replace("__UI_LANG__", _safe_json_for_script(eff_lang))
-        .replace("__SERVE_MODE__", "true" if serve_mode else "false")
-        .replace("__PLAN_META_JSON__", _safe_json_for_script(plan_meta_payload))
-        .replace("__UNASSIGNED_REVIEW_JSON__", _safe_json_for_script(unassigned_payload))
-        .replace("__AVAILABLE_ALBUMS_JSON__", _safe_json_for_script(available_albums_payload))
-        .replace("__ITEMS_JSON__", _safe_json_for_script(items_payload))
-        .replace("__INLINE_JS__", js_text)
-    )
-    output_path.write_text(html_doc, encoding="utf-8")
+    placeholders = {
+        "__HTML_LANG__": eff_lang,
+        "__PAGE_TITLE__": page_title,
+        "__CSRF_TOKEN__": escape(csrf_token, quote=True),
+        "__CSP_NONCE__": escape(csp_nonce, quote=True),
+        "__INLINE_CSS__": css_text,
+        "__UI_LANG__": _safe_json_for_script(eff_lang),
+        "__SERVE_MODE__": "true" if serve_mode else "false",
+        "__PLAN_META_JSON__": _safe_json_for_script(plan_meta_payload),
+        "__UNASSIGNED_REVIEW_JSON__": _safe_json_for_script(unassigned_payload),
+        "__PENDING_MICRO_JSON__": _safe_json_for_script(pending_micro_payload),
+        "__AVAILABLE_ALBUMS_JSON__": _safe_json_for_script(available_albums_payload),
+        "__INLINE_JS__": js_text,
+    }
+    placeholder_re = re.compile("|".join(re.escape(k) for k in placeholders))
+
+    def html_chunks() -> Iterator[bytes]:
+        # Split the trusted template, never user-provided titles or filenames.
+        before, after = html_tpl.split("__ITEMS_JSON__")
+        yield placeholder_re.sub(lambda m: placeholders[m.group(0)], before).encode("utf-8")
+        yield b"["
+        yield from item_chunks()
+        yield b"]"
+        yield placeholder_re.sub(lambda m: placeholders[m.group(0)], after).encode("utf-8")
+
+    atomic_write_chunks(output_path, html_chunks())
     return output_path
 
 
@@ -183,6 +283,8 @@ def build_preview_from_plan_file(
     plan_path: Path | None = None,
     output_path: Path | None = None,
     serve_mode: bool = False,
+    csrf_token: str = "",
+    csp_nonce: str = "",
 ) -> Path:
     """Load an existing plan.json and generate its interactive HTML preview."""
     config.ensure_directories()
@@ -212,6 +314,8 @@ def build_preview_from_plan_file(
             target_html,
             language=config.vision.language,
             serve_mode=serve_mode,
+            csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
         )
 
 
@@ -286,10 +390,7 @@ def save_edited_plan_payload(
                 if old[0] in _WRITABLE_ACTION_TYPES and old[2]:
                     feedback_entries.append((act.media_key, "reject_album", old[1], old[2]))
 
-        plan_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = plan_path.with_suffix(".json.tmp")
-        tmp_path.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
-        tmp_path.replace(plan_path)
+        atomic_write_text(plan_path, doc.model_dump_json(indent=2), encoding="utf-8")
         db.replace_plan_actions(doc.plan_run_id, doc.actions)
         if feedback_entries:
             db.record_user_feedback_batch(feedback_entries)
@@ -298,6 +399,7 @@ def save_edited_plan_payload(
         "ok": True,
         "plan_run_id": doc.plan_run_id,
         "total_photos": doc.total_photos,
+        "feedback_count": len(feedback_entries),
     }
 
 
@@ -310,22 +412,93 @@ def create_preview_http_server(
     config_path: Path | None = None,
 ) -> tuple[ThreadingHTTPServer, Path, Path]:
     """Create a loopback HTTP server that serves the preview UI, thumbnails, and control APIs."""
+    csrf_token = secrets.token_urlsafe(32)
+    initial_nonce = secrets.token_urlsafe(16)
     src_plan = (plan_path or config.resolve_path(config.paths.plan_path)).resolve()
     html_path = build_preview_from_plan_file(
         config,
         plan_path=src_plan,
-        output_path=output_path,
+        output_path=output_path or src_plan.with_suffix(".live.html"),
         serve_mode=True,
+        csrf_token=csrf_token,
+        csp_nonce=initial_nonce,
     ).resolve()
     asset_root = html_path.parent.resolve()
     job_manager = BackgroundJobManager(
         workdir=Path.cwd(),
         config_path=config_path or Path("config.yaml"),
     )
+    execute_nonce_lock = threading.Lock()
+    execute_nonces: dict[str, tuple[str, float]] = {}
+    html_render_lock = threading.Lock()
+
+    def issue_execute_nonce(plan_run_id: str) -> str:
+        now = time.monotonic()
+        token = secrets.token_urlsafe(24)
+        with execute_nonce_lock:
+            expired = [k for k, (_, exp) in execute_nonces.items() if exp <= now]
+            for k in expired:
+                execute_nonces.pop(k, None)
+            execute_nonces[token] = (plan_run_id.strip(), now + _EXECUTE_NONCE_TTL_SECONDS)
+        return token
+
+    def consume_execute_nonce(token: str) -> bool:
+        if not token:
+            return False
+        now = time.monotonic()
+        with execute_nonce_lock:
+            entry = execute_nonces.pop(token, None)
+            if entry is None:
+                return False
+            _, expires_at = entry
+            return expires_at > now
 
     class PreviewRequestHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
+
+        def _bound_port(self) -> int:
+            return int(self.server.server_address[1])
+
+        def _allowed_hosts(self) -> frozenset[str]:
+            p = self._bound_port()
+            hosts = {f"127.0.0.1:{p}", f"localhost:{p}", f"[::1]:{p}"}
+            if p == 80:
+                hosts.update({"127.0.0.1", "localhost", "[::1]"})
+            return frozenset(hosts)
+
+        def _allowed_origins(self) -> frozenset[str]:
+            p = self._bound_port()
+            origins = {f"http://127.0.0.1:{p}", f"http://localhost:{p}", f"http://[::1]:{p}"}
+            if p == 80:
+                origins.update({"http://127.0.0.1", "http://localhost", "http://[::1]"})
+            return frozenset(origins)
+
+        def _send_security_headers(
+            self,
+            *,
+            is_html: bool = False,
+            csp_nonce: str | None = None,
+            is_api: bool = False,
+        ) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            if is_api:
+                self.send_header("Vary", "Sec-Fetch-Site, Origin")
+            if is_html and csp_nonce:
+                csp = (
+                    "default-src 'self'; "
+                    "img-src 'self' data: blob:; "
+                    "style-src 'self' 'unsafe-inline'; "
+                    f"script-src 'nonce-{csp_nonce}'; "
+                    "object-src 'none'; "
+                    "base-uri 'none'; "
+                    "frame-ancestors 'none'"
+                )
+                self.send_header("Content-Security-Policy", csp)
 
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -333,10 +506,58 @@ def create_preview_http_server(
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers(is_api=True)
             self.end_headers()
             self.wfile.write(raw)
 
+        def _validate_loopback_host(self) -> bool:
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host not in self._allowed_hosts():
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Geçersiz Host başlığı (DNS Rebinding koruması)."},
+                )
+                return False
+            return True
+
+        def _validate_csrf(self, *, require_json_content_type: bool = True) -> bool:
+            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch_site and sec_fetch_site != "same-origin":
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Cross-site istek engellendi (Sec-Fetch-Site)."},
+                )
+                return False
+
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin and origin not in self._allowed_origins():
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "İzin verilmeyen Origin başlığı."},
+                )
+                return False
+
+            if require_json_content_type:
+                ctype = (self.headers.get("Content-Type") or "").strip().lower()
+                if not ctype.startswith("application/json"):
+                    self._send_json(
+                        HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                        {"ok": False, "error": "Content-Type application/json olmalıdır."},
+                    )
+                    return False
+
+            provided = (self.headers.get("X-CSRF-Token") or "").strip()
+            if not provided or not hmac.compare_digest(provided, csrf_token):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Eksik veya geçersiz X-CSRF-Token."},
+                )
+                return False
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
+            if not self._validate_loopback_host():
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/api/status":
                 try:
@@ -346,31 +567,120 @@ def create_preview_http_server(
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
                 return
+            if parsed.path == "/api/albums-overview":
+                try:
+                    with Database(config.resolve_path(config.paths.db_path)) as db:
+                        albums = db.list_albums_overview(
+                            exclude_dated=config.albums.exclude_dated_existing_albums,
+                            exclude_catchall=config.albums.exclude_catchall_existing_albums,
+                            allowlist=config.albums.allowlist_existing_albums,
+                            blocklist=config.albums.blocklist_existing_albums,
+                            exclude_narrow_event_albums=config.albums.exclude_narrow_event_albums,
+                            narrow_event_max_span_days=config.albums.narrow_event_max_span_days,
+                            narrow_event_min_age_days=config.albums.narrow_event_min_age_days,
+                            narrow_event_min_items=config.albums.narrow_event_min_items,
+                        )
+                        stats = db.get_pipeline_stats()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "albums": albums, "stats": stats})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
             if parsed.path == "/api/jobs":
                 self._send_json(HTTPStatus.OK, {"ok": True, **job_manager.get_snapshot()})
                 return
+            if parsed.path == "/api/search":
+                qs = parse_qs(parsed.query)
+                query = (qs.get("q") or [""])[0].strip()
+                try:
+                    lim = int((qs.get("limit") or ["50"])[0])
+                except ValueError:
+                    lim = 50
+                try:
+                    with Database(config.resolve_path(config.paths.db_path)) as db:
+                        hits = db.search_photos_fts(query, limit=lim)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "query": query, "count": len(hits), "results": hits},
+                    )
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
+            if parsed.path == "/api/analytics":
+                try:
+                    with Database(config.resolve_path(config.paths.db_path)) as db:
+                        summary = db.get_analytics_summary()
+                        health = compute_library_health_score(db)
+                    summary["health"] = health
+                    summary["heatmap_svg"] = build_heatmap_svg(summary.get("heatmap_days") or [])
+                    self._send_json(HTTPStatus.OK, {"ok": True, "analytics": summary})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
+            if parsed.path == "/api/rebalance-analyze":
+                try:
+                    if src_plan.exists():
+                        raw_doc = json.loads(src_plan.read_text(encoding="utf-8"))
+                        plan_doc = PlanDocument.model_validate(raw_doc)
+                    else:
+                        plan_doc = PlanDocument(
+                            plan_run_id="plan_empty",
+                            generated_at=datetime.now(UTC).isoformat(),
+                            total_photos=0,
+                            actions=[],
+                            unassigned_review=[],
+                        )
+                    with Database(config.resolve_path(config.paths.db_path)) as db:
+                        report = analyze_similar_albums_and_reassignments(
+                            db,
+                            plan_doc,
+                            html_dir=html_path.parent,
+                        )
+                    self._send_json(HTTPStatus.OK, {"ok": True, **report})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
             rel_path = unquote(parsed.path or "/").lstrip("/")
             if not rel_path or rel_path == "index.html":
-                # Re-render on refresh so saved edits reflect immediately
-                with contextlib.suppress(Exception):
-                    build_preview_from_plan_file(
-                        config,
-                        plan_path=src_plan,
-                        output_path=html_path,
-                        serve_mode=True,
-                    )
-                body = html_path.read_bytes()
+                req_nonce = secrets.token_urlsafe(16)
+                with html_render_lock:
+                    try:
+                        build_preview_from_plan_file(
+                            config,
+                            plan_path=src_plan,
+                            output_path=html_path,
+                            serve_mode=True,
+                            csrf_token=csrf_token,
+                            csp_nonce=req_nonce,
+                        )
+                        body = html_path.read_bytes()
+                    except Exception:
+                        cached_txt = html_path.read_text(encoding="utf-8")
+                        cached_txt = re.sub(
+                            r'<script\s+nonce="[^"]*">',
+                            f'<script nonce="{escape(req_nonce, quote=True)}">',
+                            cached_txt,
+                            count=1,
+                        )
+                        body = cached_txt.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self._send_security_headers(is_html=True, csp_nonce=req_nonce)
                 self.end_headers()
                 self.wfile.write(body)
                 return
 
             candidate = (asset_root / rel_path).resolve()
             if not candidate.is_relative_to(asset_root) or not candidate.exists() or not candidate.is_file():
-                self.send_error(HTTPStatus.NOT_FOUND)
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Dosya bulunamadı."})
+                return
+
+            if candidate.suffix.lower() not in _ALLOWED_STATIC_IMAGE_EXTENSIONS:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Bu dosya uzantısına statik erişim kapalıdır."},
+                )
                 return
 
             ctype, _ = mimetypes.guess_type(str(candidate))
@@ -378,6 +688,7 @@ def create_preview_http_server(
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", ctype or "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(body)
 
@@ -394,8 +705,52 @@ def create_preview_http_server(
                 return None
             return self.rfile.read(content_length)
 
+        def _drain_small_body(self, max_drain: int = 65_536) -> None:
+            """Drain small unread POST bodies before closing on 403/415 to avoid Windows TCP RST."""
+            try:
+                cl = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                cl = 0
+            if 0 < cl <= max_drain:
+                with contextlib.suppress(Exception):
+                    self.rfile.read(cl)
+
         def do_POST(self) -> None:  # noqa: N802
+            if not self._validate_loopback_host():
+                self._drain_small_body()
+                return
             parsed = urlparse(self.path)
+            require_json = parsed.path != "/api/jobs/cancel" or bool(
+                (self.headers.get("Content-Type") or "").strip()
+            )
+            if not self._validate_csrf(require_json_content_type=require_json):
+                self._drain_small_body()
+                return
+
+            if parsed.path == "/api/execute-token":
+                payload_bytes = self._read_body(allow_empty=True)
+                if payload_bytes is None:
+                    return
+                plan_run_id = ""
+                if payload_bytes:
+                    try:
+                        body = json.loads(payload_bytes.decode("utf-8"))
+                        if isinstance(body, dict):
+                            plan_run_id = str(body.get("plan_run_id") or "")
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Geçersiz JSON."})
+                        return
+                exec_tok = issue_execute_nonce(plan_run_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "execute_token": exec_tok,
+                        "ttl_seconds": int(_EXECUTE_NONCE_TTL_SECONDS),
+                    },
+                )
+                return
+
             if parsed.path == "/api/jobs/run":
                 payload_bytes = self._read_body()
                 if payload_bytes is None:
@@ -408,8 +763,25 @@ def create_preview_http_server(
                     options = body.get("options")
                     if options is not None and not isinstance(options, dict):
                         raise ValueError("options bir nesne olmalıdır.")
-                    job = job_manager.start_job(action, options)
-                except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    act_norm = action.strip().lower()
+                    opts_dict = dict(options or {})
+                    needs_exec_token = (
+                        (act_norm == "execute" and bool(opts_dict.get("confirmed")))
+                        or (act_norm == "autopilot" and bool(opts_dict.get("include_execute")))
+                    )
+                    if needs_exec_token:
+                        exec_tok = str(opts_dict.get("execute_token") or "")
+                        if not consume_execute_nonce(exec_tok):
+                            self._send_json(
+                                HTTPStatus.FORBIDDEN,
+                                {
+                                    "ok": False,
+                                    "error": "Geçersiz veya süresi dolmuş tek-kullanımlık execute onay jetonu.",
+                                },
+                            )
+                            return
+                    job = job_manager.start_job(action, opts_dict)
+                except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
                 except JobBusyError as exc:
@@ -423,6 +795,65 @@ def create_preview_http_server(
                     return
                 result = job_manager.cancel_active_job()
                 self._send_json(HTTPStatus.OK, {"ok": True, **result})
+                return
+
+            if parsed.path == "/api/albums/eligibility":
+                payload_bytes = self._read_body()
+                if payload_bytes is None:
+                    return
+                try:
+                    body = json.loads(payload_bytes.decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise ValueError("JSON gövdesi bir nesne olmalıdır.")
+                    album_key = str(body.get("album_media_key") or "").strip()
+                    if not album_key:
+                        raise ValueError("album_media_key zorunludur.")
+                    if "eligible" not in body or not isinstance(body["eligible"], bool):
+                        raise ValueError("eligible boolean olmalıdır.")
+                    eligible = bool(body["eligible"])
+                except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                try:
+                    with Database(config.resolve_path(config.paths.db_path)) as db:
+                        updated = db.set_album_thematic_eligible(album_key, eligible)
+                        if not updated:
+                            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Albüm bulunamadı."})
+                            return
+                        stats = db.get_pipeline_stats()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "album_media_key": album_key, "eligible": eligible, "stats": stats},
+                    )
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
+
+            if parsed.path == "/api/rebalance-apply":
+                payload_bytes = self._read_body()
+                if payload_bytes is None:
+                    return
+                try:
+                    body = json.loads(payload_bytes.decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise ValueError("JSON gövdesi bir nesne olmalıdır.")
+                    moves = body.get("moves") or []
+                    merges = body.get("merges") or []
+                    if not isinstance(moves, list) or not isinstance(merges, list):
+                        raise ValueError("moves ve merges listeleri geçerli olmalıdır.")
+                    result = apply_rebalance_plan_updates(
+                        config,
+                        plan_path=src_plan,
+                        moves=moves,
+                        merges=merges,
+                    )
+                except (SafetyViolationError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, result)
                 return
 
             if parsed.path != "/api/save-plan":
@@ -450,6 +881,7 @@ def create_preview_http_server(
             self._send_json(HTTPStatus.OK, result)
 
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), PreviewRequestHandler)
+    server.csrf_token = csrf_token  # type: ignore[attr-defined]
     return server, src_plan, html_path
 
 

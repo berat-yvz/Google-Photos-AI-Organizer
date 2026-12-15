@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
 import random
+import signal
 import sqlite3
+import threading
 from collections import Counter
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -16,10 +20,12 @@ from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from src.atomic_io import PipelineLock
 from src.auth_and_scraper import open_browser_session
 from src.config import AppConfig
 from src.database import Database
 from src.gphotos_rpc import BisectionStats, GPhotosRpcClient, apply_with_bisection
+from src.logging_utils import bind_run_context, create_rotating_jsonl_handler
 from src.models import PlanActionItem, PlanDocument
 from src.safety import (
     SafetyViolationError,
@@ -33,13 +39,10 @@ console = Console()
 _WRITABLE_ACTION_TYPES = frozenset({"add_to_existing", "create_and_add", "noise_album"})
 
 
-def _configure_execution_file_logger(logs_dir: Path) -> logging.FileHandler:
+def _configure_execution_file_logger(logs_dir: Path) -> logging.Handler:
     logs_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-    log_path = logs_dir / f"execute_{ts}.log"
-    handler = logging.FileHandler(log_path, encoding="utf-8")
-    handler.setLevel(logging.INFO)
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    log_path = logs_dir / "execute.jsonl"
+    handler = create_rotating_jsonl_handler(log_path, max_bytes=5 * 1024 * 1024, backup_count=5)
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     return handler
@@ -57,13 +60,21 @@ def create_sqlite_backup(
     backup_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     dest = backup_dir / f"organizer_{ts}.db"
+    tmp_dest = backup_dir / f".organizer_{ts}.{os.getpid()}.db.tmp"
     src_conn = sqlite3.connect(str(db_path), timeout=30.0)
-    dst_conn = sqlite3.connect(str(dest))
+    dst_conn = sqlite3.connect(str(tmp_dest))
     try:
         src_conn.backup(dst_conn)
-    finally:
+    except BaseException:
         dst_conn.close()
         src_conn.close()
+        with contextlib.suppress(OSError):
+            tmp_dest.unlink(missing_ok=True)
+        raise
+    else:
+        dst_conn.close()
+        src_conn.close()
+        os.replace(tmp_dest, dest)
 
     existing = sorted(
         backup_dir.glob("organizer_*.db"),
@@ -109,6 +120,8 @@ async def run_execute(
     only_albums: list[str] | None = None,
     jitter_range: tuple[float, float] = (0.6, 1.8),
     rpc_client: Any | None = None,
+    stop_event: threading.Event | None = None,
+    acquire_lock: bool = True,
 ) -> dict[str, int]:
     """
     Apply an approved plan.json via allowlisted batchexecute RPCs (OXvT9d, E1Cajb, optional laUYf).
@@ -122,9 +135,19 @@ async def run_execute(
         )
 
     doc = PlanDocument.model_validate_json(target_plan_path.read_text(encoding="utf-8"))
+    if execute and any(
+        a.action_type in _WRITABLE_ACTION_TYPES and a.media_key.startswith(("local:", "takeout:"))
+        for a in doc.actions
+    ):
+        raise SafetyViolationError("Local imports cannot be written to Google Photos.")
     db_path = config.resolve_path(config.paths.db_path)
+    lock_cm = (
+        PipelineLock(db_path.parent / ".pipeline.lock", phase="execute")
+        if (execute and acquire_lock)
+        else nullcontext()
+    )
 
-    with Database(db_path) as db:
+    with lock_cm, Database(db_path) as db:
         db.recompute_album_eligibility(
             exclude_dated=config.albums.exclude_dated_existing_albums,
             exclude_catchall=config.albums.exclude_catchall_existing_albums,
@@ -182,7 +205,30 @@ async def run_execute(
         organized_count = 0
         failed_count = 0
         skipped_count = 0
+        interrupted = False
         bisection_stats = BisectionStats()
+        drain_event = stop_event if stop_event is not None else threading.Event()
+        prev_sig_handlers: dict[int, Any] = {}
+
+        def _handle_shutdown_signal(signum: int, _frame: Any) -> None:
+            if drain_event.is_set():
+                raise KeyboardInterrupt
+            drain_event.set()
+            logger.warning(
+                "Shutdown signal (%s) received; draining active batch and committing checkpoint...",
+                signum,
+            )
+
+        if threading.current_thread() is threading.main_thread():
+            for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+                sig = getattr(signal, sig_name, None)
+                if sig is None:
+                    continue
+                with contextlib.suppress(ValueError, OSError):
+                    prev_sig_handlers[int(sig)] = signal.signal(sig, _handle_shutdown_signal)
+
+        run_ctx = bind_run_context(run_id=doc.plan_run_id, phase="execute")
+        run_ctx.__enter__()
 
         try:
             # Group writable actions and enforce all safety guards before launching browser
@@ -252,8 +298,11 @@ async def run_execute(
                             allow_shared_writes=config.albums.allow_shared_album_writes,
                             timeout_ms=config.browser.rpc_timeout_ms,
                         )
-                        gdata = await rpc.extract_wiz_global_data()
-                        logger.info("Executing plan %s as account %s", doc.plan_run_id, gdata.account)
+                        await rpc.extract_wiz_global_data()
+                        logger.info(
+                            "Executing plan %s (authenticated Google session verified)",
+                            doc.plan_run_id,
+                        )
 
                     batch_size = config.albums.write_batch_size
                     item_limit = config.albums.album_item_limit
@@ -335,6 +384,12 @@ async def run_execute(
                                     raise SafetyViolationError(f"Taşma albüm adı geçersiz: {reason}")
                                 existing_ov = db.get_album_by_title(overflow_title, include_shared=False)
                                 if existing_ov is not None:
+                                    if not bool(existing_ov["is_thematic_eligible"]):
+                                        logger.info(
+                                            "Skipping non-eligible overflow album '%s' (trying next index).",
+                                            overflow_title,
+                                        )
+                                        continue
                                     ov_key = str(existing_ov["album_media_key"])
                                     ov_cap = max(0, item_limit - int(existing_ov["item_count"] or 0))
                                     if ov_cap == 0:
@@ -372,11 +427,15 @@ async def run_execute(
                                     for i in range(0, len(keys_to_add), batch_size)
                                 ]
                                 for c_idx, chunk in enumerate(chunks):
+                                    chunk_stats = BisectionStats()
                                     outcome = await apply_with_bisection(
                                         _write_chunk,
                                         chunk,
-                                        stats=bisection_stats,
+                                        stats=chunk_stats,
                                     )
+                                    bisection_stats.applied += chunk_stats.applied
+                                    bisection_stats.rejected += chunk_stats.rejected
+                                    bisection_stats.not_isolated += chunk_stats.not_isolated
                                     if outcome.applied_items:
                                         db.mark_actions_completed(
                                             outcome.applied_items,
@@ -403,15 +462,26 @@ async def run_execute(
                                         )
 
                                     progress.advance(task_id, advance=len(chunk))
+                                    if drain_event.is_set():
+                                        interrupted = True
+                                        break
                                     has_more = (c_idx + 1 < len(chunks)) or (alloc_idx + 1 < len(allocations))
                                     if has_more and jitter_range[1] > 0:
                                         await asyncio.sleep(random.uniform(*jitter_range))
+                                if interrupted:
+                                    break
+                            if interrupted:
+                                break
 
-            # Handle skip actions locally in SQLite
-            if skip_actions:
+            # Handle skip actions locally in SQLite (skip if draining after interrupt)
+            if skip_actions and not interrupted:
                 skipped_count = db.mark_actions_skipped([a.media_key for a in skip_actions])
 
         finally:
+            for sig_num, prev_h in prev_sig_handlers.items():
+                with contextlib.suppress(ValueError, OSError):
+                    signal.signal(sig_num, prev_h)
+            run_ctx.__exit__(None, None, None)
             logger.removeHandler(file_handler)
             file_handler.close()
 
@@ -422,6 +492,7 @@ async def run_execute(
         "failed": failed_count,
         "skipped": skipped_count,
         "unassigned_review": len(unassigned_actions),
+        "interrupted": int(interrupted),
     }
 
     res_table = Table(title="Faz 4 — Uygulama Özeti")
