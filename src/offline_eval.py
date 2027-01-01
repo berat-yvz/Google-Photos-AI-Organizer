@@ -30,20 +30,13 @@ def compute_bcubed_f1(true_labels: list[int], pred_labels: list[int]) -> float:
     n = len(true_labels)
     if n == 0:
         return 0.0
-    true_groups: dict[int, set[int]] = {}
-    pred_groups: dict[int, set[int]] = {}
-    for idx, (t, p) in enumerate(zip(true_labels, pred_labels, strict=True)):
-        true_groups.setdefault(int(t), set()).add(idx)
-        pred_groups.setdefault(int(p), set()).add(idx)
-
-    prec_sum = 0.0
-    rec_sum = 0.0
-    for t, p in zip(true_labels, pred_labels, strict=True):
-        t_set = true_groups[int(t)]
-        p_set = pred_groups[int(p)]
-        inter = len(t_set & p_set)
-        prec_sum += inter / len(p_set)
-        rec_sum += inter / len(t_set)
+    # Each nonempty contingency cell contributes once per member. Avoid
+    # intersecting the same two large sets for every photo in the cell.
+    true_sizes = Counter(true_labels)
+    pred_sizes = Counter(pred_labels)
+    cells = Counter(zip(true_labels, pred_labels, strict=True))
+    prec_sum = sum(count * count / pred_sizes[p] for (_, p), count in cells.items())
+    rec_sum = sum(count * count / true_sizes[t] for (t, _), count in cells.items())
 
     precision = prec_sum / n
     recall = rec_sum / n
@@ -342,10 +335,16 @@ def _cluster_profile(
 
 def score_clustering_predictions(true_labels: list[int], pred_labels: list[int]) -> dict[str, float]:
     """Compute chance-adjusted clustering metrics, B-Cubed F1, and non-singleton coverage."""
+    def same_pairs(labels):
+        return sum(size * (size - 1) // 2 for size in Counter(labels).values())
+
+    shared = same_pairs(zip(true_labels, pred_labels, strict=True))
     counts = Counter(pred_labels)
     non_singleton = sum(1 for lbl in pred_labels if counts[lbl] >= 2)
     coverage = non_singleton / len(pred_labels) if pred_labels else 0.0
     return {
+        "false_merge_pairs": same_pairs(pred_labels) - shared,
+        "false_split_pairs": same_pairs(true_labels) - shared,
         "ari": round(float(adjusted_rand_score(true_labels, pred_labels)), 4),
         "ami": round(float(adjusted_mutual_info_score(true_labels, pred_labels)), 4),
         "homogeneity": round(float(homogeneity_score(true_labels, pred_labels)), 4),

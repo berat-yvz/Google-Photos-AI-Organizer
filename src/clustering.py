@@ -700,6 +700,7 @@ def build_sparse_knn_graph(
                 row_parts.append(src[mask])
                 col_parts.append(dst[mask])
                 val_parts.append(vals[mask])
+            del block
 
     if not row_parts:
         return csr_matrix((n, n), dtype=np.float32)
@@ -744,6 +745,17 @@ def coarse_micro_cluster_rows(
     groups: list[list[int]] = []
     centroids: list[np.ndarray] = []
     for idxs in buckets.values():
+        # A small coherent bucket only ever has one active anchor. Check it
+        # in bulk and retain the sequential path for borderline similarities.
+        if 1 < len(idxs) <= min(32, max_group_size):
+            block = np.asarray(vectors[idxs], dtype=np.float32)
+            norms = np.linalg.norm(block, axis=1)
+            if np.all(norms > 1e-12):
+                unit = block / norms[:, None]
+                scores = np.einsum("ij,j->i", unit[1:], unit[0])
+                if np.all(scores > min_sim + 1e-5):
+                    groups.append(idxs)
+                    continue
         # Bound coarse matching cost even when all metadata falls in one bucket.
         # Older groups still participate in the global graph via their centroids.
         capacity = min(256, len(idxs))
@@ -775,7 +787,7 @@ def coarse_micro_cluster_rows(
                 cursor = (cursor + 1) % capacity
     for group in groups:
         centroids.append(normalize_vector(np.mean(vectors[group], axis=0)))
-    return groups, np.stack(centroids).astype(np.float32)
+    return groups, np.stack(centroids)
 
 
 def _average_link_edges(mat: np.ndarray, graph: csr_matrix, threshold: float) -> np.ndarray:
@@ -840,6 +852,8 @@ def cluster_large_scale_vectors(
         rows,
         moment_id_by_media=moment_id_by_media,
         trip_id_by_media=trip_id_by_media,
+        # Coarse merges cannot be undone by the final linkage. Respect stricter cuts.
+        min_sim=max(0.88, 1.0 - float(distance_threshold)),
     )
     m = len(groups)
     rep_rows = [rows[g[0]] for g in groups]

@@ -61,21 +61,41 @@ console = create_cli_console(stderr=False)
 
 @app.command("init-login")
 def init_login(
-    cdp: bool = typer.Option(
-        False,
-        "--cdp",
-        help="Otomasyon bayrağı olmadan masaüstü Chrome'a CDP üzerinden bağlan.",
+    cdp: bool | None = typer.Option(
+        None,
+        "--cdp/--no-cdp",
+        help="Otomasyon bayrağı olmadan masaüstü Chrome ile aç (varsayılan: otomatik).",
     ),
     cdp_url: str | None = typer.Option(
         None,
         "--cdp-url",
         help="Açık bir Chrome remote-debugging adresine bağlan (ör. http://127.0.0.1:9222).",
     ),
+    timeout: int = typer.Option(
+        300,
+        "--timeout",
+        min=15,
+        max=900,
+        help="Giriş tamamlanması için maksimum bekleme süresi (saniye).",
+    ),
+    check_only: bool = typer.Option(
+        False,
+        "--check-only",
+        help="Yeni giriş beklemeden yalnızca mevcut oturumun aktif olup olmadığını doğrula.",
+    ),
     config_path: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="Yapılandırma dosyası."),
 ) -> None:
-    """Kalıcı Chrome profilinde Google Fotoğraflar oturumunu açar ve doğrular."""
+    """Kalıcı Chrome profilinde Google Fotoğraflar oturumunu açar ve otomatik doğrular."""
     config = load_config(config_path)
-    asyncio.run(run_init_login(config, cdp_mode=cdp, cdp_url=cdp_url))
+    asyncio.run(
+        run_init_login(
+            config,
+            cdp_mode=cdp,
+            cdp_url=cdp_url,
+            timeout_sec=timeout,
+            check_only=check_only,
+        )
+    )
 
 
 def _print_missing_api_key_panel(exc: Exception, env_target: Path) -> None:

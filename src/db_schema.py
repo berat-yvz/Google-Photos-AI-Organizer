@@ -30,6 +30,8 @@ def fold_turkish_search_text(text: str) -> str:
     """Fold Turkish characters (including İ/I/ı -> i) and strip diacritics for FTS5 indexing/querying."""
     if not text:
         return ""
+    if text.isascii():
+        return text.lower()
     mapped = text.translate(_TR_SEARCH_FOLD_MAP).lower()
     decomposed = unicodedata.normalize("NFKD", mapped)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import os
 import random
@@ -58,13 +59,15 @@ def create_sqlite_backup(
     if not db_path.exists():
         return None
     backup_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
     dest = backup_dir / f"organizer_{ts}.db"
     tmp_dest = backup_dir / f".organizer_{ts}.{os.getpid()}.db.tmp"
     src_conn = sqlite3.connect(str(db_path), timeout=30.0)
     dst_conn = sqlite3.connect(str(tmp_dest))
     try:
         src_conn.backup(dst_conn)
+        if dst_conn.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise sqlite3.DatabaseError("Backup integrity check failed")
     except BaseException:
         dst_conn.close()
         src_conn.close()
@@ -134,7 +137,12 @@ async def run_execute(
             f"Plan dosyası bulunamadı: {target_plan_path}. Lütfen önce 'plan' komutunu çalıştırın."
         )
 
-    doc = PlanDocument.model_validate_json(target_plan_path.read_text(encoding="utf-8"))
+    raw_plan = target_plan_path.read_bytes()
+    approved = os.environ.get("GPAO_APPROVED_PLAN_SHA256")
+    if execute and approved and hashlib.sha256(raw_plan).hexdigest() != approved:
+        raise RuntimeError("Onaylanan plan değişti. / Approved plan changed.")
+    doc = PlanDocument.model_validate_json(raw_plan)
+    del raw_plan
     if execute and any(
         a.action_type in _WRITABLE_ACTION_TYPES and a.media_key.startswith(("local:", "takeout:"))
         for a in doc.actions

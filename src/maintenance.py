@@ -558,6 +558,8 @@ def run_estimate(
     config.ensure_directories()
     eff_skip_albums = config.vision.skip_in_albums if skip_in_albums is None else skip_in_albums
     eff_skip_videos = config.vision.skip_videos if skip_videos is None else skip_videos
+    if config.vision.provider != "gemini" and embedding_provider is None and config.vision.embedding_provider == "gemini":
+        embedding_provider = "local_tfidf"
     eff_provider, eff_model, eff_expected_dim = resolve_effective_embedding_spec(
         config, embedding_provider=embedding_provider
     )
@@ -581,7 +583,14 @@ def run_estimate(
                 skip_videos=eff_skip_videos,
             )
             pending_reps = len(pending_rows)
+            from src.sensitive_shield import inspect_pre_cloud_sensitivity
+
             for r in pending_rows:
+                if config.vision.sensitive_shield and inspect_pre_cloud_sensitivity(
+                    file_name=r["file_name"], description=r["description"]
+                ).is_sensitive:
+                    prefilter_free += 1
+                    continue
                 hint = str(r["server_noise_hint"] or "").strip()
                 fname = str(r["file_name"] or "").lower()
                 if hint or "screenshot" in fname or "ekran" in fname:
@@ -644,12 +653,13 @@ def run_estimate(
             taxonomy_rows = len(db.get_analyses_needing_taxonomy_backfill())
             taxonomy_api_calls = math.ceil(taxonomy_rows / 40)
 
+    vision_model = config.vision.model if config.vision.provider == "gemini" else config.vision.local_vlm_model
     tbl = Table(title="API Kota ve Maliyet Tahmini (Çevrimdışı Dry-Run)")
     tbl.add_column("Aşama / İşlem", style="cyan")
     tbl.add_column("Öğe Adedi", justify="right")
     tbl.add_column("Tahmini API Çağrısı", style="bold green", justify="right")
     tbl.add_row(
-        f"Vision Analizi ({config.vision.mode}, {config.vision.model})",
+        f"Vision Analizi ({config.vision.provider}, {config.vision.mode}, {vision_model})",
         f"{vision_needed} (+{prefilter_free} ön-filtre, +{pending_burst_dups} burst ücretsiz)",
         str(vision_api_calls),
     )
@@ -670,6 +680,8 @@ def run_estimate(
         "pending_burst_dups": pending_burst_dups,
         "prefilter_free": prefilter_free,
         "vision_needed": vision_needed,
+        "vision_provider": config.vision.provider,
+        "cloud_vision_calls": vision_api_calls if config.vision.provider == "gemini" else 0,
         "vision_api_calls": vision_api_calls,
         "albums_need_emb": albums_need_emb,
         "photos_need_emb": photos_need_emb,

@@ -524,7 +524,8 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
-  overflow: hidden;
+  overflow: clip;
+  scroll-margin-top: 80px;
 }
 .album-head {
   position: sticky;
@@ -1941,6 +1942,135 @@ html {
   content:""; width:42px; aspect-ratio:1.4; border:2px solid currentColor;
   border-radius:6px; background:linear-gradient(145deg,transparent 48%,currentColor 49% 51%,transparent 52%);
 }
+
+/* Google Account Profile Pill & Connection Modal */
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  max-width: 190px;
+}
+.account-pill:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+.account-pill.connected {
+  border-color: color-mix(in srgb, var(--green) 38%, var(--border));
+}
+.account-pill.connecting {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.account-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--amber);
+}
+.account-dot.connected {
+  background: var(--green);
+}
+.account-dot.connecting {
+  background: var(--accent);
+  animation: pulseDot 1.3s ease-in-out infinite;
+}
+.account-status-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.account-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.account-identity {
+  font-weight: 600;
+  font-size: 0.92rem;
+  color: var(--text);
+  word-break: break-word;
+}
+.account-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.45;
+}
+.account-live-box {
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  font-size: 0.78rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+.account-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.account-secondary-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+.account-secondary-actions .btn {
+  flex: 1;
+}
+.account-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.account-advanced summary {
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+.account-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.account-cdp-row {
+  display: flex;
+  gap: 8px;
+}
+.account-cdp-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+.account-privacy-note {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
 #lb-unavailable { color:#ddd; }
 #lb-unavailable[hidden], #lb-img[hidden], #lb-link[hidden] { display:none; }
 
@@ -1967,3 +2097,6 @@ html {
 .triage-step[data-triage="priority_review"].is-empty {
   opacity: 0.55;
 }
+
+.sheet-pages { align-items: center; padding: 12px 0; font-variant-numeric: tabular-nums; }
+.sheet-pages button:disabled { opacity: .45; cursor: default; }

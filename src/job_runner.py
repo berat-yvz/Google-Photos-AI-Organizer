@@ -11,10 +11,13 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from src.logging_utils import redact_sensitive_text
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ALLOWED_ALGORITHMS = frozenset({"agglomerative", "hdbscan", "finch"})
@@ -34,8 +37,10 @@ def build_autopilot_steps(
     if embed_provider and embed_provider not in _ALLOWED_EMBED_PROVIDERS:
         raise ValueError(f"Geçersiz embedding sağlayıcısı: '{embed_provider}'")
     only_cached = bool(opts.get("only_cached_embeddings", False))
-    include_execute = bool(opts.get("include_execute", False))
-    if include_execute and not bool(opts.get("confirmed", False)):
+    if not isinstance(opts.get("include_execute", False), bool):
+        raise ValueError("include_execute must be a boolean")
+    include_execute = opts.get("include_execute", False)
+    if include_execute and opts.get("confirmed") is not True:
         raise ValueError(
             "Otopilot içinde Google Fotoğraflar'a yazma adımı için onay kutusu işaretlenmelidir."
         )
@@ -156,7 +161,7 @@ def build_allowlisted_cli_args(
         return args + cfg_arg
 
     if act == "execute":
-        if not bool(opts.get("confirmed")):
+        if opts.get("confirmed") is not True:
             raise ValueError("Google Fotoğraflar'a yazma işlemi için onay kutusu işaretlenmelidir.")
         args = ["execute", "--execute"]
         if opts.get("limit_actions"):
@@ -164,7 +169,22 @@ def build_allowlisted_cli_args(
         return args + cfg_arg
 
     if act == "init-login":
-        return ["init-login", *cfg_arg]
+        args = ["init-login"]
+        if opts.get("check_only"):
+            args.append("--check-only")
+        cdp_url_val = str(opts.get("cdp_url") or "").strip()
+        if cdp_url_val:
+            from src.auth_and_scraper import is_loopback_cdp_url
+
+            if not is_loopback_cdp_url(cdp_url_val):
+                raise ValueError(
+                    "CDP adresi yalnızca yerel loopback (http://127.0.0.1:<port> veya http://localhost:<port>) olabilir."
+                )
+            args.extend(["--cdp-url", cdp_url_val])
+        if opts.get("timeout") is not None:
+            timeout_val = max(15, min(900, int(opts["timeout"])))
+            args.extend(["--timeout", str(timeout_val)])
+        return args + cfg_arg
 
     if act == "sync-albums":
         return ["sync-albums", *cfg_arg]
@@ -213,7 +233,7 @@ class JobRecord:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "exit_code": self.exit_code,
-            "logs": list(self.logs),
+            "logs": [redact_sensitive_text(line) for line in self.logs],
             "steps": [dict(s) for s in self.steps],
             "summary": dict(self.summary) if self.summary is not None else None,
         }
@@ -305,6 +325,14 @@ class BackgroundJobManager:
             return [sys.executable, *cli_args]
         return [sys.executable, "-X", "utf8", "-u", str(Path(__file__).resolve().parents[1] / "main.py"), *cli_args]
 
+    @contextlib.contextmanager
+    def require_idle(self) -> Iterator[None]:
+        """Exclude concurrent starts for the entire profile reset."""
+        with self._lock:
+            if self._active_job is not None:
+                raise JobBusyError("Aktif işlem sürüyor. / A job is running.")
+            yield
+
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -324,6 +352,8 @@ class BackgroundJobManager:
         )
         cmd = self._build_cmd(cli_args)
         env = self._build_env()
+        if act == "execute" and options and options.get("_plan_digest"):
+            env["GPAO_APPROVED_PLAN_SHA256"] = options["_plan_digest"]
 
         with self._lock:
             if self._active_job is not None and self._active_job.status == "running":
@@ -563,6 +593,7 @@ class BackgroundJobManager:
                 f"adım sınırı={int(step_timeout_sec)} sn · donma sınırı={int(idle_timeout_sec)} sn"
             )
 
+        had_failure = False
         cancelled_midway = False
         try:
             for cycle_idx in range(1, max_cycles + 1):
@@ -585,6 +616,14 @@ class BackgroundJobManager:
                             cancelled_midway = True
                             break
                         step_rec = job.steps[idx]
+                        if spec["action"] == "execute" and (
+                            not any(step["action"] == "plan" for step in job.steps[:idx])
+                            or any(step["status"] != "completed" for step in job.steps[:idx])
+                        ):
+                            step_rec.update(status="failed", exit_code=2, note="Incomplete pipeline")
+                            job.logs.append("Uygulama durduruldu. / Incomplete pipeline, write blocked.")
+                            had_failure = True
+                            continue
                         step_rec["status"] = "running"
                         step_rec["started_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                         job.logs.append(
@@ -624,6 +663,7 @@ class BackgroundJobManager:
                         elif fb_outcome == "cancelled":
                             outcome, rc = "cancelled", fb_rc
 
+                    had_failure |= outcome in {"failed", "timed_out"}
                     dur = round(time.monotonic() - t0, 1)
                     with self._lock:
                         step_rec = job.steps[idx]
@@ -708,8 +748,8 @@ class BackgroundJobManager:
                     job.status = "cancelled"
                     job.exit_code = 130
                 elif ok_cnt > 0:
-                    job.status = "completed"
-                    job.exit_code = 0 if (fail_cnt == 0 and to_cnt == 0) else 2
+                    job.status = "failed" if had_failure else "completed"
+                    job.exit_code = 2 if had_failure else 0
                 else:
                     job.status = "failed"
                     job.exit_code = 1

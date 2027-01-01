@@ -539,7 +539,7 @@ class Database:
         if not rows:
             return 0
         placeholders = ",".join("?" for _ in _PROTECTED_RE_SCAN_STATUSES)
-        with self.conn:
+        with self.write_transaction():
             self.conn.executemany(
                 f"""
                 INSERT INTO photos (
@@ -1333,48 +1333,48 @@ class Database:
                     fold_turkish_search_text(raw_search),
                 )
             )
-        photo_keys = [(r["media_key"],) for r in records]
-        with self.conn:
-            self.conn.executemany(
-                """
-                INSERT INTO vision_analyses (
-                    media_key, visual_summary, primary_domain, social_context, activity_label,
-                    theme, tags_json, suggested_album,
-                    matched_existing_album, is_noise, noise_type, confidence, model_used,
-                    search_text_folded, analyzed_at
+        # Keep 14 bindings per row under the legacy 999-variable limit.
+        # One statement per chunk avoids flushing the FTS5 index for every row.
+        with self.write_transaction():
+            for start in range(0, len(analysis_rows), 64):
+                chunk = analysis_rows[start:start + 64]
+                values = ",".join(["(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"] * len(chunk))
+                self.conn.execute(
+                    f"""
+                    INSERT INTO vision_analyses (
+                        media_key, visual_summary, primary_domain, social_context, activity_label,
+                        theme, tags_json, suggested_album,
+                        matched_existing_album, is_noise, noise_type, confidence, model_used,
+                        search_text_folded, analyzed_at
+                    )
+                    VALUES {values}
+                    ON CONFLICT(media_key) DO UPDATE SET
+                        visual_summary = excluded.visual_summary,
+                        primary_domain = excluded.primary_domain,
+                        social_context = excluded.social_context,
+                        activity_label = excluded.activity_label,
+                        theme = excluded.theme,
+                        tags_json = excluded.tags_json,
+                        suggested_album = excluded.suggested_album,
+                        matched_existing_album = excluded.matched_existing_album,
+                        is_noise = excluded.is_noise,
+                        noise_type = excluded.noise_type,
+                        confidence = excluded.confidence,
+                        embedding_blob = NULL,
+                        embedding_model = NULL,
+                        embedding_dim = NULL,
+                        model_used = excluded.model_used,
+                        search_text_folded = excluded.search_text_folded,
+                        analyzed_at = CURRENT_TIMESTAMP
+                    """,
+                    [value for row in chunk for value in row],
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(media_key) DO UPDATE SET
-                    visual_summary = excluded.visual_summary,
-                    primary_domain = excluded.primary_domain,
-                    social_context = excluded.social_context,
-                    activity_label = excluded.activity_label,
-                    theme = excluded.theme,
-                    tags_json = excluded.tags_json,
-                    suggested_album = excluded.suggested_album,
-                    matched_existing_album = excluded.matched_existing_album,
-                    is_noise = excluded.is_noise,
-                    noise_type = excluded.noise_type,
-                    confidence = excluded.confidence,
-                    embedding_blob = NULL,
-                    embedding_model = NULL,
-                    embedding_dim = NULL,
-                    model_used = excluded.model_used,
-                    search_text_folded = excluded.search_text_folded,
-                    analyzed_at = CURRENT_TIMESTAMP
-                """,
-                analysis_rows,
-            )
-            self.conn.executemany(
-                """
-                UPDATE photos
-                SET status = 'analyzed',
-                    error_message = NULL,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE media_key = ?
-                """,
-                photo_keys,
-            )
+                placeholders = ",".join("?" for _ in chunk)
+                self.conn.execute(
+                    f"""UPDATE photos SET status = 'analyzed', error_message = NULL,
+                        updated_at = CURRENT_TIMESTAMP WHERE media_key IN ({placeholders})""",
+                    [row[0] for row in chunk],
+                )
         return len(records)
 
     def propagate_burst_analyses(
@@ -1471,7 +1471,7 @@ class Database:
         return len(rows)
 
     def set_scan_state(self, key: str, value: str) -> None:
-        with self.conn:
+        with self.write_transaction():
             self.conn.execute(
                 """
                 INSERT INTO scan_state (key, value, updated_at)
@@ -1855,7 +1855,7 @@ class Database:
             )
             for blob, mkey in items
         ]
-        with self.conn:
+        with self.write_transaction():
             self.conn.executemany(
                 """
                 UPDATE vision_analyses

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import hmac
 import io
 import json
@@ -32,6 +33,7 @@ from src.album_rebalancer import (
     apply_rebalance_plan_updates,
 )
 from src.atomic_io import atomic_write_chunks, atomic_write_text
+from src.auth_and_scraper import get_google_account_status, reset_google_browser_profile
 from src.config import AppConfig
 from src.database import Database
 from src.embeddings import apply_abtt
@@ -195,11 +197,13 @@ def compute_plan_silhouette_scores(
             vecs.append(vec)
 
     x_mat = np.vstack(vecs).astype(np.float32, copy=False)
+    del vecs, valid_albums, by_album, emb_map, candidates, mkeys
     if len(x_mat) >= 12 and x_mat.shape[1] >= 4:
         x_mat, _ = apply_abtt(x_mat, n_components=1)
     norms = np.linalg.norm(x_mat, axis=1, keepdims=True)
     norms[norms == 0.0] = 1.0
-    x_norm = x_mat / norms
+    x_norm = x_mat
+    x_norm /= norms
     labels_arr = np.asarray(labels, dtype=np.int32)
     n_items = len(keys)
     n_albs = len(album_names)
@@ -231,23 +235,26 @@ def compute_plan_silhouette_scores(
             mu = x_norm[labels_arr == c].mean(axis=0)
             nrm = float(np.linalg.norm(mu))
             centroids[c] = mu / nrm if nrm > 0.0 else mu
-        sim_to_c = x_norm @ centroids.T
-        for i in range(n_items):
-            c = int(labels_arr[i])
-            a_i = max(0.0, 1.0 - float(sim_to_c[i, c]))
-            row_sims = sim_to_c[i].copy()
-            row_sims[c] = -2.0
-            best_o = int(np.argmax(row_sims))
-            best_b = max(0.0, 1.0 - float(row_sims[best_o]))
-            denom = max(a_i, best_b, 1e-12)
-            s_i = (best_b - a_i) / denom
-            out[keys[i]] = (round(float(s_i), 4), album_names[best_o])
+        # Limit the similarity workspace to 16 MiB even with thousands of albums.
+        step = max(1, (16 << 20) // (4 * n_albs))
+        for start in range(0, n_items, step):
+            scores = x_norm[start:start + step] @ centroids.T
+            row_ids = np.arange(len(scores))
+            own = labels_arr[start:start + step]
+            a = np.maximum(0.0, 1.0 - scores[row_ids, own].astype(np.float64))
+            scores[row_ids, own] = -2.0
+            alt = scores.argmax(axis=1)
+            b = np.maximum(0.0, 1.0 - scores[row_ids, alt].astype(np.float64))
+            values = (b - a) / np.maximum(np.maximum(a, b), 1e-12)
+            for i, value in enumerate(values):
+                out[keys[start + i]] = (round(float(value), 4), album_names[alt[i]])
+            del scores
     return out
 
 
-def _safe_json_for_script(payload: Any) -> str:
+def _safe_json_for_script(payload: Any, *, ascii_only: bool = False) -> str:
     """Serialize JSON safely for inline <script> blocks (OWASP script-breakout escaping)."""
-    raw = json.dumps(payload, ensure_ascii=False)
+    raw = json.dumps(payload, ensure_ascii=ascii_only)
     return (
         raw.replace("<", "\\u003c")
         .replace(">", "\\u003e")
@@ -269,7 +276,7 @@ def generate_plan_preview_html(
 ) -> Path:
     """Generate a single-file offline HTML gallery for inspecting, editing, and filtering plan.json."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    meta_map = db.get_photo_preview_metadata([a.media_key for a in doc.actions])
+    compact = len(doc.actions) > 1000
     html_dir = output_path.parent
     preview_size = max(96, min(320, int((55_000_000 / max(len(doc.actions), 1)) ** 0.5)))
     preview_quality = 68 if len(doc.actions) > 300 else 76
@@ -279,7 +286,13 @@ def generate_plan_preview_html(
         silhouette_map = compute_plan_silhouette_scores(doc, db)
 
     def item_chunks() -> Iterator[bytes]:
+        meta_map = {}
+        batch = []
+        images = []
+        nonce = escape(csp_nonce, quote=True)
         for idx, act in enumerate(doc.actions):
+            if idx % 500 == 0:
+                meta_map = db.get_photo_preview_metadata([a.media_key for a in doc.actions[idx:idx+500]])
             meta = meta_map.get(act.media_key, {})
             orig_writable = act.action_type in _WRITABLE_ACTION_TYPES
             sil_entry = silhouette_map.get(act.media_key)
@@ -316,9 +329,37 @@ def generate_plan_preview_html(
                 "confidence": meta.get("confidence"),
                 "archetype": act.archetype or "",
             }
-            if idx:
-                yield b", "
-            yield _safe_json_for_script(item).encode("utf-8")
+            if not compact:
+                if idx:
+                    yield b", "
+                yield _safe_json_for_script(item).encode("utf-8")
+                continue
+            # Only our own base64 JPEGs enter the inert image bank. Leave
+            # server URLs and all user-controlled text in escaped JSON.
+            if not serve_mode and item["img_src"]:
+                uri = item["img_src"]
+                images.append(uri)
+                item["img_src"] = [idx // 64, len(images) - 1]
+            batch.append(list(item.values()))
+            if len(batch) == 64 or idx + 1 == len(doc.actions):
+                if images:
+                    yield f'<script nonce="{nonce}" type="application/octet-stream" id="jpeg-{idx // 64}">'.encode()
+                    yield "\n".join(images).encode("ascii")
+                    yield b"</script>"
+                yield f'<script nonce="{nonce}" type="application/json" class="plan-rows">'.encode()
+                yield _safe_json_for_script(batch, ascii_only=True).encode("ascii")
+                yield b"</script>"
+                images.clear()
+                batch.clear()
+        if compact:
+            # Field identifiers are fixed by the Python literal, never plan values.
+            fields = ", ".join(item)
+            yield f'<script nonce="{nonce}">const ITEMS = [];'.encode()
+            yield b'for (const block of document.querySelectorAll("script.plan-rows")) {'
+            yield f'for (const [{fields}] of JSON.parse(block.textContent)) ITEMS.push({{{fields}}});'.encode()
+            yield b'block.remove();}'
+        else:
+            yield b"]"
 
     plan_meta_payload = {
         "plan_run_id": doc.plan_run_id,
@@ -396,11 +437,11 @@ def generate_plan_preview_html(
 
     def html_chunks() -> Iterator[bytes]:
         # Split the trusted template, never user-provided titles or filenames.
-        before, after = html_tpl.split("__ITEMS_JSON__")
+        marker = "const ITEMS = __ITEMS_JSON__;" if compact else "__ITEMS_JSON__"
+        before, after = html_tpl.split(marker)
         yield placeholder_re.sub(lambda m: placeholders[m.group(0)], before).encode("utf-8")
-        yield b"["
+        yield b"</script>" if compact else b"["
         yield from item_chunks()
-        yield b"]"
         yield placeholder_re.sub(lambda m: placeholders[m.group(0)], after).encode("utf-8")
 
     atomic_write_chunks(output_path, html_chunks())
@@ -562,26 +603,39 @@ def create_preview_http_server(
     execute_nonces: dict[str, tuple[str, float]] = {}
     html_render_lock = threading.Lock()
 
-    def issue_execute_nonce(plan_run_id: str) -> str:
+    def approval_scope(action: str, plan_id: str | None = None) -> str:
+        if action == "autopilot":
+            # Explicit approval for a future plan cannot authorize direct execution.
+            return "autopilot"
+        if action != "execute":
+            return ""
+        try:
+            raw = src_plan.read_bytes()
+            if plan_id is not None and PlanDocument.model_validate_json(raw).plan_run_id != plan_id:
+                return ""
+            return hashlib.sha256(raw).hexdigest()
+        except (OSError, ValueError):
+            return ""
+
+    def issue_execute_nonce(scope: str) -> str:
         now = time.monotonic()
         token = secrets.token_urlsafe(24)
         with execute_nonce_lock:
             expired = [k for k, (_, exp) in execute_nonces.items() if exp <= now]
             for k in expired:
                 execute_nonces.pop(k, None)
-            execute_nonces[token] = (plan_run_id.strip(), now + _EXECUTE_NONCE_TTL_SECONDS)
+            execute_nonces[token] = (scope, now + _EXECUTE_NONCE_TTL_SECONDS)
         return token
 
-    def consume_execute_nonce(token: str) -> bool:
+    def consume_execute_nonce(token: str, action: str) -> str:
         if not token:
-            return False
-        now = time.monotonic()
+            return ""
         with execute_nonce_lock:
             entry = execute_nonces.pop(token, None)
-            if entry is None:
-                return False
-            _, expires_at = entry
-            return expires_at > now
+        if entry is None:
+            return ""
+        scope, expires_at = entry
+        return scope if scope == approval_scope(action) and expires_at > time.monotonic() else ""
 
     class PreviewRequestHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -693,9 +747,17 @@ def create_preview_http_server(
                 try:
                     with Database(config.resolve_path(config.paths.db_path)) as db:
                         stats = db.get_pipeline_stats()
-                    self._send_json(HTTPStatus.OK, {"ok": True, "stats": stats})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                    account = get_google_account_status(config)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "stats": stats, "account": account})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
+                return
+            if parsed.path == "/api/account":
+                try:
+                    account = get_google_account_status(config)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "account": account})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                 return
             if parsed.path == "/api/albums-overview":
                 try:
@@ -712,8 +774,8 @@ def create_preview_http_server(
                         )
                         stats = db.get_pipeline_stats()
                     self._send_json(HTTPStatus.OK, {"ok": True, "albums": albums, "stats": stats})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                 return
             if parsed.path == "/api/jobs":
                 self._send_json(HTTPStatus.OK, {"ok": True, **job_manager.get_snapshot()})
@@ -732,8 +794,8 @@ def create_preview_http_server(
                         HTTPStatus.OK,
                         {"ok": True, "query": query, "count": len(hits), "results": hits},
                     )
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                 return
             if parsed.path == "/api/analytics":
                 try:
@@ -743,8 +805,8 @@ def create_preview_http_server(
                     summary["health"] = health
                     summary["heatmap_svg"] = build_heatmap_svg(summary.get("heatmap_days") or [])
                     self._send_json(HTTPStatus.OK, {"ok": True, "analytics": summary})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                 return
             if parsed.path == "/api/rebalance-analyze":
                 try:
@@ -766,8 +828,8 @@ def create_preview_http_server(
                             html_dir=html_path.parent,
                         )
                     self._send_json(HTTPStatus.OK, {"ok": True, **report})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                 return
             rel_path = unquote(parsed.path or "/").lstrip("/")
             if not rel_path or rel_path == "index.html":
@@ -861,16 +923,24 @@ def create_preview_http_server(
                 payload_bytes = self._read_body(allow_empty=True)
                 if payload_bytes is None:
                     return
+                action = "execute"
                 plan_run_id = ""
                 if payload_bytes:
                     try:
                         body = json.loads(payload_bytes.decode("utf-8"))
                         if isinstance(body, dict):
+                            action = str(body.get("action", "execute"))
                             plan_run_id = str(body.get("plan_run_id") or "")
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Geçersiz JSON."})
                         return
-                exec_tok = issue_execute_nonce(plan_run_id)
+                scope = approval_scope(action, plan_run_id)
+                if not scope:
+                    self._send_json(HTTPStatus.CONFLICT, {
+                        "ok": False, "error": "Planı yeniden inceleyin. / Review the current plan again."
+                    })
+                    return
+                exec_tok = issue_execute_nonce(scope)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -901,7 +971,8 @@ def create_preview_http_server(
                     )
                     if needs_exec_token:
                         exec_tok = str(opts_dict.get("execute_token") or "")
-                        if not consume_execute_nonce(exec_tok):
+                        scope = consume_execute_nonce(exec_tok, act_norm)
+                        if not scope:
                             self._send_json(
                                 HTTPStatus.FORBIDDEN,
                                 {
@@ -910,6 +981,8 @@ def create_preview_http_server(
                                 },
                             )
                             return
+                        if act_norm == "execute":
+                            opts_dict["_plan_digest"] = scope
                     job = job_manager.start_job(action, opts_dict)
                 except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
@@ -925,6 +998,32 @@ def create_preview_http_server(
                     return
                 result = job_manager.cancel_active_job()
                 self._send_json(HTTPStatus.OK, {"ok": True, **result})
+                return
+
+            if parsed.path == "/api/account/reset":
+                body = self._read_body()
+                if body is None:
+                    return
+                try:
+                    confirmation = json.loads(body)
+                except (ValueError, UnicodeError):
+                    confirmation = None
+                if not isinstance(confirmation, dict) or confirmation.get("confirm") is not True:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Confirmation required"})
+                    return
+                try:
+                    with job_manager.require_idle():
+                        result = reset_google_browser_profile(config)
+                except RuntimeError:
+                    self._send_json(HTTPStatus.CONFLICT, {
+                        "ok": False,
+                        "error": "İşlem aktif veya profil yönetilemiyor. / Job active or profile unavailable.",
+                    })
+                    return
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Profile reset failed"})
+                    return
+                self._send_json(HTTPStatus.OK, result)
                 return
 
             if parsed.path == "/api/albums/eligibility":
@@ -955,8 +1054,8 @@ def create_preview_http_server(
                         HTTPStatus.OK,
                         {"ok": True, "album_media_key": album_key, "eligible": eligible, "stats": stats},
                     )
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                 return
 
             if parsed.path == "/api/rebalance-apply":
@@ -980,8 +1079,8 @@ def create_preview_http_server(
                 except (SafetyViolationError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
-                except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Local operation failed"})
                     return
                 self._send_json(HTTPStatus.OK, result)
                 return
@@ -1001,10 +1100,10 @@ def create_preview_http_server(
             except (SafetyViolationError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
-            except Exception as exc:
+            except Exception:
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"ok": False, "error": str(exc)},
+                    {"ok": False, "error": "Local operation failed"},
                 )
                 return
 

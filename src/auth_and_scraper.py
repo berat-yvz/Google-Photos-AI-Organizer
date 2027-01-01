@@ -8,18 +8,24 @@ import logging
 import os
 import re
 import shutil
+import socket
+import sqlite3
+import stat
 import subprocess
 import time
+import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import asynccontextmanager, closing, nullcontext, suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from patchright.async_api import BrowserContext, Page, async_playwright
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from src.atomic_io import PipelineLock
 from src.config import AppConfig
 from src.contact_sheet import (
     assign_burst_groups,
@@ -218,18 +224,199 @@ async def run_sync_people(
 
 
 def _find_chrome_executable() -> str | None:
-    """Locate a desktop Chrome executable on Windows/macOS/Linux for CDP fallback."""
+    """Locate a desktop Chrome (or Edge fallback) executable for clean CDP login."""
     candidates = [
         shutil.which("chrome"),
         shutil.which("google-chrome"),
+        shutil.which("chromium"),
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        shutil.which("msedge"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ]
     for candidate in candidates:
         if candidate and Path(candidate).exists():
             return str(candidate)
     return None
+
+
+def _pick_free_local_port() -> int:
+    """Reserve and return an available loopback TCP port for temporary CDP sessions."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def is_loopback_cdp_url(url: str) -> bool:
+    """Return True if *url* is an http(s) URL pointing strictly to localhost / 127.0.0.1 / ::1."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return False
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port is not None and 1 <= port <= 65535
+
+
+def mask_account_identifier(raw_account: str | None) -> str:
+    """Mask an email/account identifier for safe UI/log display (e.g. us***@example.com)."""
+    text = (raw_account or "").strip()
+    if not text:
+        return ""
+    if "@" in text:
+        local, domain = text.split("@", 1)
+        if not domain:
+            return "***"
+        prefix = local[:2] if len(local) > 2 else local[:1]
+        return f"{prefix}***@{domain}"
+    if len(text) <= 3:
+        return f"{text[:1]}***"
+    return f"{text[:2]}***"
+
+
+def _managed_profile(config: AppConfig) -> Path | None:
+    """Trust only the standard data root and its named profile layout."""
+    root = Path.cwd()
+    path = root / config.browser.profile_dir
+    if not path.is_relative_to(root) or config.browser.cdp_url:
+        return None
+    relative = path.relative_to(root).as_posix()
+    if not re.fullmatch(r"data/(?:profiles/[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}/)?\.browser_profile", relative):
+        return None
+    if root / config.paths.db_path != path.parent / "organizer.db":
+        return None
+    current = root
+    for part in path.relative_to(root).parts:
+        current /= part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+    return path if path.resolve() == path else None
+
+
+def _profile_identity(path: Path) -> str:
+    info = path.stat()
+    marker = path / ".organizer-owner"
+    if not info.st_ino or marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 32:
+        return ""
+    token = marker.read_text(encoding="ascii")
+    if not re.fullmatch("[0-9a-f]{32}", token):
+        return ""
+    return f"{info.st_dev}:{info.st_ino}:{token}"
+
+
+def _prepare_profile(config: AppConfig) -> None:
+    """Only register ownership after exclusive creation. Never adopt a legacy directory."""
+    path = _managed_profile(config)
+    if path is None:
+        return
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        return
+    with (path / ".organizer-owner").open("x", encoding="ascii") as marker:
+        marker.write(uuid.uuid4().hex)
+    with Database(config.resolve_path(config.paths.db_path)) as db:
+        db.set_scan_state("browser_profile_owner", _profile_identity(path))
+
+
+def _read_auth(config: AppConfig) -> dict[str, str]:
+    path = config.resolve_path(config.paths.db_path)
+    if not path.is_file():
+        return {}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        return dict(conn.execute(
+            "SELECT key, value FROM scan_state WHERE key IN "
+            "('google_auth_status','google_auth_verified_at','browser_profile_owner')"
+        ))
+
+
+def get_google_account_status(config: AppConfig) -> dict[str, Any]:
+    """A passive poll can report history, never a live Google session."""
+    profile = config.resolve_path(config.browser.profile_dir)
+    exists = profile.is_dir() and any(
+        (profile / name).is_file() for name in ("Default/Network/Cookies", "Default/Cookies", "Local State")
+    )
+    state = {}
+    can_reset = False
+    try:
+        state = _read_auth(config)
+        managed = _managed_profile(config)
+        can_reset = bool(managed and state.get("browser_profile_owner")
+                         and _profile_identity(managed) == state["browser_profile_owner"])
+    except (OSError, sqlite3.Error, UnicodeError):
+        logger.debug("Account metadata unavailable")
+    previous = state.get("google_auth_status")
+    verified = state.get("google_auth_verified_at", "")
+    return {
+        "connected": False,
+        "status": "unknown" if previous == "unknown" else ("profile_only" if exists else "disconnected"),
+        "account_masked": "",
+        "verified_at": verified if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", verified or "") else "",
+        "profile_exists": exists,
+        "can_reset": can_reset,
+        "chrome_available": _find_chrome_executable() is not None,
+        "cdp_url_configured": bool(config.browser.cdp_url),
+    }
+
+
+def _record_google_auth_state(config: AppConfig, *, status: str, reset: bool = False) -> None:
+    values = {"google_auth_status": status, "google_auth_account": ""}
+    if status == "connected":
+        values["google_auth_verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if reset:
+        values.update(google_auth_verified_at="", browser_profile_owner="")
+    with Database(config.resolve_path(config.paths.db_path)) as db, db.conn:
+        db.conn.executemany(
+            "INSERT OR REPLACE INTO scan_state(key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            values.items(),
+        )
+
+
+def reset_google_browser_profile(config: AppConfig) -> dict[str, Any]:
+    """Detach an owned profile reversibly without traversing its contents."""
+    refused = "Profil sahipliği doğrulanamadı. / Profile ownership could not be verified."
+    path = _managed_profile(config)
+    if not path or not get_google_account_status(config)["can_reset"]:
+        raise RuntimeError(refused)
+    with PipelineLock(path.parent / ".browser.lock", phase="reset"):
+        owner = _read_auth(config).get("browser_profile_owner")
+        if not owner or _managed_profile(config) != path or _profile_identity(path) != owner:
+            raise RuntimeError(refused)
+        if any(os.path.lexists(path / name) for name in ("SingletonLock", "SingletonSocket", "lockfile")):
+            raise RuntimeError("Chrome açık. / Close Chrome before resetting.")
+        backup = path.with_name(".browser-backup-" + uuid.uuid4().hex)
+        try:
+            path.rename(backup)
+        except OSError:
+            raise RuntimeError("Profil kullanımda veya kilitli. / Profile busy or locked.") from None
+        try:
+            if _profile_identity(backup) != owner:
+                raise RuntimeError(refused)
+            _record_google_auth_state(config, status="disconnected", reset=True)
+        except Exception:
+            if not os.path.lexists(path):
+                backup.rename(path)
+            raise RuntimeError("Sıfırlama tamamlanamadı. / Reset failed.") from None
+    return {"ok": True, "profile_cleared": True, "account": get_google_account_status(config)}
 
 
 def _select_evenly_spaced(items: list[RpcAlbumItem], count: int) -> list[RpcAlbumItem]:
@@ -259,8 +446,8 @@ async def _download_via_context_or_page(
             if body:
                 dest_path.write_bytes(body)
                 return True
-    except Exception as exc:
-        logger.debug("context.request.get failed for %s: %s", url, exc)
+    except Exception:
+        logger.debug("Thumbnail download failed")
 
     # Fallback: execute fetch inside the authenticated browser page
     try:
@@ -282,8 +469,8 @@ async def _download_via_context_or_page(
         if b64_data:
             dest_path.write_bytes(base64.b64decode(b64_data))
             return True
-    except Exception as exc:
-        logger.warning("In-page thumbnail fetch failed for %s: %s", url, exc)
+    except Exception:
+        logger.warning("In-page thumbnail download failed")
 
     return False
 
@@ -296,12 +483,27 @@ async def open_browser_session(
     cdp_url: str | None = None,
     launch_cdp_chrome: bool = False,
 ) -> AsyncIterator[tuple[BrowserContext, Page]]:
-    """Open or attach to an authenticated Patchright Chrome session on photos.google.com."""
+    """Open or attach to an authenticated Chrome session on photos.google.com."""
     config.ensure_directories()
     profile_dir = str(config.resolve_path(config.browser.profile_dir))
-    effective_cdp = cdp_url or config.browser.cdp_url
-    spawned_proc: subprocess.Popen[bytes] | None = None
+    effective_cdp = (cdp_url or config.browser.cdp_url or "").strip() or None
+    if effective_cdp and not is_loopback_cdp_url(effective_cdp):
+        raise ValueError(
+            "CDP adresi yalnızca yerel loopback (http://127.0.0.1:<port> veya http://localhost:<port>) olabilir."
+        )
+    lock = PipelineLock(config.resolve_path(config.paths.db_path).parent / ".browser.lock", phase="browser")
+    with lock:
+        if not effective_cdp:
+            _prepare_profile(config)
+        async with _browser_context(config, profile_dir, effective_cdp, launch_cdp_chrome, force_headed) as session:
+            yield session
 
+
+@asynccontextmanager
+async def _browser_context(
+    config: AppConfig, profile_dir: str, effective_cdp: str | None, launch_cdp_chrome: bool, force_headed: bool
+) -> AsyncIterator[tuple[BrowserContext, Page]]:
+    spawned_proc: subprocess.Popen[bytes] | None = None
     async with async_playwright() as pw:
         browser = None
         context: BrowserContext | None = None
@@ -309,32 +511,48 @@ async def open_browser_session(
 
         try:
             if effective_cdp or launch_cdp_chrome:
-                target_cdp = effective_cdp or DEFAULT_CDP_URL
-                try:
-                    browser = await pw.chromium.connect_over_cdp(target_cdp)
-                    attached_cdp = True
-                except Exception as exc:
-                    if not launch_cdp_chrome:
-                        raise
+                if effective_cdp:
+                    target_cdp = effective_cdp
+                    try:
+                        browser = await pw.chromium.connect_over_cdp(target_cdp)
+                        attached_cdp = True
+                    except Exception:
+                        if not launch_cdp_chrome:
+                            raise RuntimeError(
+                                 "Açık Chrome oturumuna bağlanılamadı. "
+                                "Chrome'un --remote-debugging-port ile açık olduğundan emin olun."
+                            ) from None
+                else:
+                    port = _pick_free_local_port()
+                    target_cdp = f"http://127.0.0.1:{port}"
+
+                if not attached_cdp:
                     chrome_exe = _find_chrome_executable()
                     if not chrome_exe:
                         raise RuntimeError(
-                            "Google Chrome kurulumu bulunamadı; --cdp olmadan normal modda deneyin."
-                        ) from exc
-                    port = target_cdp.rsplit(":", 1)[-1].split("/")[0]
+                            "Google Chrome veya Microsoft Edge kurulumu bulunamadı; "
+                            "--no-cdp ile gömülü tarayıcı modunu deneyin."
+                        )
+                    port_str = target_cdp.rsplit(":", 1)[-1].split("/")[0]
                     spawned_proc = subprocess.Popen(
                         [
                             chrome_exe,
-                            f"--remote-debugging-port={port}",
+                            f"--remote-debugging-port={port_str}",
                             f"--user-data-dir={profile_dir}",
                             "--no-first-run",
+                            "--no-default-browser-check",
                             PHOTOS_HOME_URL,
                         ],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
-                    for _ in range(25):
-                        await asyncio.sleep(0.5)
+                    for _ in range(40):
+                        await asyncio.sleep(0.4)
+                        if spawned_proc.poll() is not None:
+                            raise RuntimeError(
+                                "Chrome başlatılamadı (profil başka bir pencere tarafından kilitli olabilir). "
+                                "Açık olan Google Fotoğraflar Chrome penceresini kapatıp tekrar deneyin."
+                            )
                         try:
                             browser = await pw.chromium.connect_over_cdp(target_cdp)
                             attached_cdp = True
@@ -342,7 +560,7 @@ async def open_browser_session(
                         except Exception:
                             continue
                     if not attached_cdp or browser is None:
-                        raise RuntimeError(f"CDP Chrome bağlantısı kurulamadı: {target_cdp}") from exc
+                        raise RuntimeError("CDP Chrome bağlantısı kurulamadı")
 
                 if not browser.contexts:
                     raise RuntimeError("CDP tarayıcısında açık oturum (context) bulunamadı.")
@@ -362,35 +580,87 @@ async def open_browser_session(
                 page = context.pages[0] if context.pages else await context.new_page()
 
             cur_url = page.url or ""
-            if not cur_url.startswith("https://photos.google.com") or "/about" in cur_url:
-                await page.goto(PHOTOS_HOME_URL, wait_until="domcontentloaded")
-                await asyncio.sleep(1.5)
+            if urlparse(cur_url).scheme != "https" or urlparse(cur_url).netloc != "photos.google.com" or "/about" in cur_url:
+                try:
+                    await page.goto(PHOTOS_HOME_URL, wait_until="domcontentloaded")
+                    await asyncio.sleep(1.2)
+                except Exception:
+                    raise RuntimeError("Google Photos bağlantısı kurulamadı. / Connection failed.") from None
 
             yield context, page
         finally:
             if not attached_cdp and context is not None:
-                await context.close()
-            if spawned_proc is not None and spawned_proc.poll() is None:
-                spawned_proc.terminate()
-                try:
-                    spawned_proc.wait(timeout=3)
-                except Exception:
-                    spawned_proc.kill()
+                with suppress(Exception):
+                    await context.close()
+            if spawned_proc is not None:
+                if browser is not None:
+                    with suppress(Exception):
+                        await browser.close()
+                await asyncio.sleep(0.3)
+                if spawned_proc.poll() is None:
+                    spawned_proc.terminate()
+                    try:
+                        spawned_proc.wait(timeout=4)
+                    except Exception:
+                        spawned_proc.kill()
+
+
+async def _find_authenticated_session(
+    context: Any,
+    rpc: GPhotosRpcClient,
+) -> Any | None:
+    """Scan open browser tabs for an authenticated photos.google.com WIZ_global_data session."""
+    pages = list(getattr(context, "pages", []) or [])
+    failed = False
+    for candidate in reversed(pages):
+        c_url = str(getattr(candidate, "url", "") or "")
+        if (
+            urlparse(c_url).scheme != "https" or urlparse(c_url).netloc != "photos.google.com"
+            or "/about" in c_url
+            or "accounts.google.com" in c_url
+        ):
+            continue
+        rpc.page = candidate
+        try:
+            return await rpc.extract_wiz_global_data(force_refresh=True)
+        except AuthenticationRequiredError:
+            continue
+        except Exception:
+            failed = True
+    if failed:
+        raise RuntimeError("Oturum doğrulanamadı. / Session verification unavailable.") from None
+    return None
 
 
 async def run_init_login(
     config: AppConfig,
     *,
-    cdp_mode: bool = False,
+    cdp_mode: bool | None = None,
     cdp_url: str | None = None,
-) -> None:
-    """Open visible Chrome so the user can sign in once and persist session cookies."""
-    console.print("[bold cyan]Chrome oturumu başlatılıyor...[/bold cyan]")
+    timeout_sec: int = 300,
+    check_only: bool = False,
+    poll_interval_sec: float = 1.5,
+) -> dict[str, Any]:
+    """Open clean desktop Chrome (no automation flags) and auto-detect Google Photos sign-in."""
+    _record_google_auth_state(config, status="unknown")
+    use_cdp = (
+        bool(cdp_mode)
+        if cdp_mode is not None
+        else (cdp_url is not None or _find_chrome_executable() is not None)
+    )
+    launch_cdp = bool(use_cdp and not (cdp_url or config.browser.cdp_url))
+    mode_label = (
+        "Mevcut Chrome (CDP)"
+        if (cdp_url or config.browser.cdp_url)
+        else ("Temiz Masaüstü Chrome (Otomasyon Bayraksız)" if launch_cdp else "Gömülü Tarayıcı")
+    )
+    console.print(f"[bold cyan]Tarayıcı oturumu başlatılıyor ({mode_label})...[/bold cyan]")
+
     async with open_browser_session(
         config,
-        force_headed=True,
-        cdp_url=cdp_url or (DEFAULT_CDP_URL if cdp_mode else None),
-        launch_cdp_chrome=cdp_mode,
+        force_headed=not check_only,
+        cdp_url=cdp_url,
+        launch_cdp_chrome=launch_cdp,
     ) as (context, page):
         rpc = GPhotosRpcClient(
             page,
@@ -398,45 +668,59 @@ async def run_init_login(
             allow_shared_writes=False,
             timeout_ms=config.browser.rpc_timeout_ms,
         )
-        try:
-            gdata = await rpc.extract_wiz_global_data(force_refresh=True)
+        gdata = await _find_authenticated_session(context, rpc)
+        if gdata is not None:
+            masked = mask_account_identifier(gdata.account)
+            _record_google_auth_state(config, status="connected")
             console.print(
-                f"[bold green]Oturum zaten aktif![/bold green] Hesap: [yellow]{gdata.account or 'Bilinmiyor'}[/yellow]"
+                f"[bold green]Oturum zaten aktif![/bold green] "
+                f"Hesap: [yellow]{masked or 'Doğrulandı'}[/yellow]"
             )
-            return
-        except AuthenticationRequiredError:
-            pass
+            return {
+                "connected": True,
+                "already_authenticated": True,
+                "account_masked": masked,
+            }
+
+        if check_only:
+            _record_google_auth_state(config, status="disconnected")
+            raise AuthenticationRequiredError(
+                "Google Fotoğraflar oturumu açık değil. Lütfen 'Google Hesabına Bağlan' ile giriş yapın."
+            )
 
         console.print(
             "\n[bold yellow]Lütfen açılan Chrome penceresinde Google hesabınıza giriş yapın.[/bold yellow]\n"
-            "Google Fotoğraflar ana akışı tamamen yüklendikten sonra burada [bold]Enter[/bold] tuşuna basın..."
+            "Google Fotoğraflar ana akışı yüklendiğinde oturum [bold green]otomatik algılanacak[/bold green] "
+            "(Enter'a basmanıza gerek yok)..."
         )
-        await asyncio.to_thread(input)
 
-        # If Google opened Photos in a new tab after login or /about redirect, switch to it
-        for candidate in reversed(context.pages):
-            c_url = candidate.url or ""
-            if c_url.startswith("https://photos.google.com") and "/about" not in c_url:
-                page = candidate
-                rpc.page = page
-                break
+        deadline = time.monotonic() + max(5, int(timeout_sec))
+        sleep_step = max(0.05, float(poll_interval_sec))
+        while time.monotonic() < deadline:
+            await asyncio.sleep(sleep_step)
+            pages = list(getattr(context, "pages", []) or [])
+            if not pages:
+                raise AuthenticationRequiredError(
+                    "Giriş tamamlanmadan tarayıcı penceresi kapatıldı."
+                )
+            gdata = await _find_authenticated_session(context, rpc)
+            if gdata is not None:
+                # Give Chrome a brief moment to flush session cookies to the persistent profile
+                await asyncio.sleep(0.5)
+                masked = mask_account_identifier(gdata.account)
+                _record_google_auth_state(config, status="connected")
+                console.print(
+                    f"[bold green]Oturum doğrulandı ve kaydedildi.[/bold green] "
+                    f"Hesap: [yellow]{masked or 'Doğrulandı'}[/yellow]"
+                )
+                return {
+                    "connected": True,
+                    "already_authenticated": False,
+                    "account_masked": masked,
+                }
 
-        cur_url = page.url or ""
-        if (
-            not cur_url.startswith("https://photos.google.com")
-            or "/about" in cur_url
-            or "accounts.google.com" in cur_url
-        ):
-            await page.goto(PHOTOS_HOME_URL, wait_until="domcontentloaded")
-            await asyncio.sleep(2.0)
-
-        with suppress(Exception):
-            await page.wait_for_selector('script[data-id="_gd"]', state="attached", timeout=10_000)
-
-        gdata = await rpc.extract_wiz_global_data(force_refresh=True)
-        console.print(
-            f"[bold green]Oturum doğrulandı ve kaydedildi.[/bold green] "
-            f"Hesap: [yellow]{gdata.account or 'Doğrulandı'}[/yellow]"
+        raise AuthenticationRequiredError(
+            f"Google hesabına giriş {int(timeout_sec)} saniye içinde tamamlanmadı (zaman aşımı)."
         )
 
 
@@ -739,7 +1023,6 @@ async def run_scan(
                 )
                 if not page_items:
                     saved_cursor = ""
-                    db.set_scan_state(cursor_key, saved_cursor)
                     break
 
                 broke_mid_page = False
@@ -768,44 +1051,48 @@ async def run_scan(
 
                 if broke_mid_page:
                     saved_cursor = next_page_id or ""
-                    db.set_scan_state(cursor_key, saved_cursor)
                     break
 
                 saved_cursor = next_cursor or ""
-                db.set_scan_state(cursor_key, saved_cursor)
                 if not next_cursor or len(queued_items) >= limit:
                     break
                 next_page_id = next_cursor
 
-            if skipped_in_album_items:
-                override_map = {
-                    item.media_key: "skipped_in_album"
-                    for item in skipped_in_album_items
-                    if item.media_key not in protected_keys
-                }
-                db.upsert_photos_batch(
-                    skipped_in_album_items,
-                    albumed_dedup_keys=albumed_dedup_keys,
-                    status_override_map=override_map,
-                )
+            # A resumed scan must never skip rows lost before the cursor commit.
+            # No network requests while holding the SQLite writer lock.
+            with db.write_transaction():
+                if skipped_in_album_items:
+                    override_map = {
+                        item.media_key: "skipped_in_album"
+                        for item in skipped_in_album_items
+                        if item.media_key not in protected_keys
+                    }
+                    db.upsert_photos_batch(
+                        skipped_in_album_items,
+                        albumed_dedup_keys=albumed_dedup_keys,
+                        status_override_map=override_map,
+                    )
 
-            if skipped_video_items:
-                vid_override_map = {
-                    item.media_key: "skipped_video"
-                    for item in skipped_video_items
-                    if item.media_key not in protected_keys
-                }
-                db.upsert_photos_batch(
-                    skipped_video_items,
-                    albumed_dedup_keys=albumed_dedup_keys,
-                    status_override_map=vid_override_map,
-                )
+                if skipped_video_items:
+                    vid_override_map = {
+                        item.media_key: "skipped_video"
+                        for item in skipped_video_items
+                        if item.media_key not in protected_keys
+                    }
+                    db.upsert_photos_batch(
+                        skipped_video_items,
+                        albumed_dedup_keys=albumed_dedup_keys,
+                        status_override_map=vid_override_map,
+                    )
+
+                if queued_items:
+                    db.upsert_photos_batch(
+                        queued_items,
+                        albumed_dedup_keys=albumed_dedup_keys,
+                    )
+                db.set_scan_state(cursor_key, saved_cursor)
 
             if queued_items:
-                db.upsert_photos_batch(
-                    queued_items,
-                    albumed_dedup_keys=albumed_dedup_keys,
-                )
                 media_infos = await rpc.get_batch_media_info([i.media_key for i in queued_items])
                 db.update_photo_metadata_batch(media_infos)
 

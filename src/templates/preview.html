@@ -41,6 +41,10 @@ __INLINE_CSS__
     </div>
 
     <div class="header-right">
+      <button class="account-pill" id="account-btn" type="button" style="display:none;" title="Google Hesabı">
+        <span class="account-dot disconnected" id="account-dot" aria-hidden="true"></span>
+        <span class="account-label" id="account-btn-label">Google'a Bağlan</span>
+      </button>
       <button class="btn btn-ghost" id="status-btn" type="button" style="display:none;">Durum</button>
       <button class="btn btn-ghost" id="undo-btn" type="button" disabled title="Ctrl+Z">Geri Al</button>
       <button class="icon-btn" id="theme-toggle" type="button" title="Tema Değiştir" aria-label="Tema Değiştir"></button>
@@ -421,6 +425,44 @@ __INLINE_CSS__
       <button class="icon-btn" id="shortcuts-close" type="button" aria-label="Kapat">✕</button>
     </div>
     <ul id="shortcuts-list" class="shortcuts-list"></ul>
+  </div>
+</div>
+
+<div id="account-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="Google Hesap Bağlantısı">
+  <div class="modal-card modal-narrow">
+    <div class="modal-header">
+      <div>
+        <h2 id="account-modal-title">Google Hesabı</h2>
+        <p class="modal-sub" id="account-modal-sub">Otomasyon bayrağı olmadan temiz Chrome penceresiyle bağlanın; giriş otomatik algılanır.</p>
+      </div>
+      <button class="icon-btn" id="account-modal-close" type="button" aria-label="Kapat">✕</button>
+    </div>
+    <div class="account-status-card">
+      <div class="account-status-row">
+        <span class="account-identity" id="account-identity">Henüz bağlanmadı</span>
+        <span class="status-badge" id="account-status-badge" role="status">Bağlı Değil</span>
+      </div>
+      <div class="account-meta" id="account-meta" aria-live="polite"></div>
+    </div>
+    <div class="account-live-box" id="account-live-box" style="display:none;" aria-live="polite"></div>
+    <div class="account-actions">
+      <button class="btn btn-primary" id="account-connect-btn" type="button">Google Hesabına Bağlan</button>
+      <div class="account-secondary-actions">
+        <button class="btn btn-soft btn-sm" id="account-verify-btn" type="button">Bağlantıyı Doğrula</button>
+        <button class="btn btn-ghost btn-sm" id="account-reset-btn" type="button">Oturumu Sıfırla</button>
+      </div>
+    </div>
+    <details class="account-advanced">
+      <summary id="account-advanced-summary">Gelişmiş: Açık Chrome'a Bağlan (CDP)</summary>
+      <div class="account-advanced-body">
+        <p class="account-meta" id="account-cdp-hint">Chrome'u <code>--remote-debugging-port=9222</code> ile açtıysanız doğrudan bağlanabilirsiniz.</p>
+        <div class="account-cdp-row">
+          <input id="account-cdp-url" class="field-input" type="url" value="http://127.0.0.1:9222" placeholder="http://127.0.0.1:9222" autocomplete="off" />
+          <button class="btn btn-soft btn-sm" id="account-cdp-btn" type="button">Bağlan</button>
+        </div>
+      </div>
+    </details>
+    <p class="account-privacy-note" id="account-privacy-note">Yalnızca yerel tarayıcı profili kullanılır; Google şifreniz saklanmaz ve hiçbir fotoğraf silinmez.</p>
   </div>
 </div>
 

@@ -180,9 +180,8 @@ class AppConfig(BaseModel):
         return (root / p).resolve()
 
     def ensure_directories(self, base_dir: Path | None = None) -> None:
-        """Create required runtime cache, profile, and log directories."""
+        """Create required runtime cache and log directories."""
         dirs = [
-            self.resolve_path(self.browser.profile_dir, base_dir),
             self.resolve_path(self.paths.thumbnails_dir, base_dir),
             self.resolve_path(self.paths.album_samples_dir, base_dir),
             self.resolve_path(self.paths.contact_sheets_dir, base_dir),

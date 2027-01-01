@@ -64,6 +64,30 @@ const I18N = {
     jobs_execute_run: "Uygula",
     jobs_maint_label: "Yardımcı Komutlar",
     jobs_login_btn: "Google Oturumu Aç",
+    account_connect_short: "Google'a Bağlan",
+    account_connecting_short: "Bağlanıyor...",
+    account_connected_short: "Google Bağlı",
+    account_modal_title: "Google Hesabı",
+    account_modal_sub: "Otomasyon bayrağı olmadan temiz Chrome penceresiyle bağlanın; giriş otomatik algılanır.",
+    account_status_connected: "Bağlı",
+    account_status_disconnected: "Bağlı Değil",
+    account_status_profile_only: "Doğrulama Gerekli",
+    account_status_connecting: "Chrome Bekleniyor...",
+    account_not_connected: "Henüz Google hesabı bağlanmadı",
+    account_connected_fallback: "Doğrulanmış Google Hesabı",
+    account_connect_btn: "Google Hesabına Bağlan",
+    account_reconnect_btn: "Hesabı Yeniden Bağla / Değiştir",
+    account_verify_btn: "Bağlantıyı Doğrula",
+    account_reset_btn: "Oturumu Sıfırla",
+    account_advanced_summary: "Gelişmiş: Açık Chrome'a Bağlan (CDP)",
+    account_cdp_btn: "Bağlan",
+    account_privacy_note: "Yalnızca yerel tarayıcı profili kullanılır; Google şifreniz saklanmaz ve hiçbir fotoğraf silinmez.",
+    account_meta_verified: "Son doğrulama: {time}",
+    account_meta_profile_ready: "Yerel tarayıcı profili mevcut (doğrulamak için tıklayın).",
+    account_meta_no_profile: "İlk bağlantıda temiz Chrome penceresi açılır; giriş yaptığınızda otomatik algılanır.",
+    account_reset_confirm: "Eski profil ve oturum çerezleri yerel yedekte saklanacak. Yeni profille devam edilsin mi?",
+    account_reset_done: "Tarayıcı oturumu sıfırlandı. Yeniden bağlanabilirsiniz.",
+    account_live_waiting: "Chrome penceresinde Google hesabınıza giriş yapın; giriş tamamlandığında otomatik algılanacak...",
     jobs_sync_btn: "Albümleri Senkronize Et",
     jobs_audit_btn: "Albüm Denetimi",
     jobs_doctor_btn: "Sistem Kontrolü",
@@ -271,6 +295,30 @@ const I18N = {
     jobs_execute_run: "Apply",
     jobs_maint_label: "Utility Commands",
     jobs_login_btn: "Sign in to Google",
+    account_connect_short: "Connect Google",
+    account_connecting_short: "Connecting...",
+    account_connected_short: "Google Connected",
+    account_modal_title: "Google Account",
+    account_modal_sub: "Connect via a clean desktop Chrome window without automation flags; sign-in is detected automatically.",
+    account_status_connected: "Connected",
+    account_status_disconnected: "Not Connected",
+    account_status_profile_only: "Needs Verification",
+    account_status_connecting: "Waiting for Chrome...",
+    account_not_connected: "No Google account connected yet",
+    account_connected_fallback: "Verified Google Account",
+    account_connect_btn: "Connect Google Account",
+    account_reconnect_btn: "Reconnect / Switch Account",
+    account_verify_btn: "Verify Connection",
+    account_reset_btn: "Reset Session",
+    account_advanced_summary: "Advanced: Attach to Running Chrome (CDP)",
+    account_cdp_btn: "Connect",
+    account_privacy_note: "Uses only a local browser profile; your Google password is never stored and no photos are deleted.",
+    account_meta_verified: "Last verified: {time}",
+    account_meta_profile_ready: "Local browser profile found (click Verify to check session).",
+    account_meta_no_profile: "A clean Chrome window will open; sign-in is detected automatically with no terminal needed.",
+    account_reset_confirm: "Keep the old profile and cookies in a local backup and start with a new profile?",
+    account_reset_done: "Browser session reset. You can sign in again.",
+    account_live_waiting: "Sign in to Google in the opened Chrome window; connection will be detected automatically...",
     jobs_sync_btn: "Sync Albums",
     jobs_audit_btn: "Audit Albums",
     jobs_doctor_btn: "System Check",
@@ -458,7 +506,7 @@ const groupVisibleLimits = new Map();
 const undoStack = [];
 const selectedKeys = new Set();
 let renderedCardOrder = [];
-let lastSelectedIdx = null;
+let lastSelectedKey = null;
 let lbGroupItems = [];
 let lbIndex = -1;
 
@@ -598,8 +646,9 @@ function showToast(msg) {
   window.setTimeout(() => el.remove(), 2600);
 }
 
-function pushUndoSnapshot() {
-  const snap = ITEMS.map(it => ({
+function pushUndoSnapshot(affected) {
+  const snap = affected.map(it => ({
+    item: it,
     action_type: it.action_type,
     target_album_title: it.target_album_title,
     target_album_key: it.target_album_key,
@@ -618,7 +667,7 @@ function pushUndoSnapshot() {
 function undoLastAction() {
   if (!undoStack.length) return;
   const snap = undoStack.pop();
-  snap.forEach((s, i) => Object.assign(ITEMS[i], s));
+  snap.forEach(({ item, ...state }) => Object.assign(item, state));
   document.getElementById("undo-btn").disabled = undoStack.length === 0;
   showToast(T.undo_toast);
   renderAll();
@@ -838,7 +887,7 @@ function openSharedAlbumPopover(anchorEl, item) {
       const pct = typeof c.score === "number" ? ` (${Math.round(c.score * 100)}%)` : "";
       chip.textContent = `${c.title}${pct}`;
       chip.onclick = () => {
-        pushUndoSnapshot();
+        pushUndoSnapshot([item]);
         assignItemToAlbum(item, c.title);
         saveDraftToStorage();
         closeSharedAlbumPopover();
@@ -864,7 +913,7 @@ function openSharedAlbumPopover(anchorEl, item) {
       opt.role = "option";
       opt.textContent = alb.title;
       opt.onclick = () => {
-        pushUndoSnapshot();
+        pushUndoSnapshot([item]);
         assignItemToAlbum(item, alb.title);
         saveDraftToStorage();
         closeSharedAlbumPopover();
@@ -881,7 +930,7 @@ function openSharedAlbumPopover(anchorEl, item) {
   document.getElementById("sap-new-btn").onclick = () => {
     const created = promptNewAlbumTitle("");
     if (!created) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot([item]);
     assignItemToAlbum(item, created);
     saveDraftToStorage();
     closeSharedAlbumPopover();
@@ -1015,7 +1064,7 @@ function updateMultiSelectBar() {
   slot.textContent = "";
   slot.appendChild(
     buildAlbumSelect("", T.multi_move_placeholder, (targetTitle) => {
-      pushUndoSnapshot();
+      pushUndoSnapshot(ITEMS.filter(it => selectedKeys.has(it.media_key)));
       let moved = 0;
       for (const it of ITEMS) {
         if (selectedKeys.has(it.media_key)) {
@@ -1024,7 +1073,7 @@ function updateMultiSelectBar() {
         }
       }
       selectedKeys.clear();
-      lastSelectedIdx = null;
+      lastSelectedKey = null;
       showToast(fmt(T.multi_moved_toast, { count: moved, title: targetTitle }));
       renderAll();
     }, "album-select-inline")
@@ -1072,15 +1121,27 @@ function previewUnavailable(item) {
   if (!item.is_video) return T.no_preview;
   return english ? "Video · No local preview" : "Video · Yerel önizleme yok";
 }
+// Keep only the most recently requested JPEG block on the JS heap.
+let imageBlockId = -1;
+let imageBlock = [];
+function previewSource(src) {
+  if (!Array.isArray(src)) return src;
+  if (imageBlockId !== src[0]) {
+    imageBlock = document.getElementById("jpeg-" + src[0]).textContent.split("\n");
+    imageBlockId = src[0];
+  }
+  return imageBlock[src[1]];
+}
+const pendingImages = new WeakMap();
 const lazyImgObserver = typeof IntersectionObserver !== "undefined"
   ? new IntersectionObserver((entries, obs) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
         const img = entry.target;
-        const pendingSrc = img.dataset.src;
+        const pendingSrc = pendingImages.get(img);
         if (pendingSrc) {
-          img.src = pendingSrc;
-          delete img.dataset.src;
+          img.src = previewSource(pendingSrc);
+          pendingImages.delete(img);
         }
         obs.unobserve(img);
       }
@@ -1092,10 +1153,10 @@ function assignLazyImage(img, src, eager) {
   if (eager || !lazyImgObserver) {
     img.loading = eager ? "eager" : "lazy";
     if (eager) img.fetchPriority = "high";
-    img.src = src;
+    img.src = previewSource(src);
   } else {
     img.loading = "lazy";
-    img.dataset.src = src;
+    pendingImages.set(img, src);
     lazyImgObserver.observe(img);
   }
 }
@@ -1106,7 +1167,7 @@ function releaseContainerImages(container) {
   for (const img of imgs) {
     if (lazyImgObserver) lazyImgObserver.unobserve(img);
     img.removeAttribute("src");
-    delete img.dataset.src;
+    pendingImages.delete(img);
   }
 }
 
@@ -1157,7 +1218,40 @@ function renderCovers(container, groups) {
   }
 }
 
+let sheetPage = 0;
+let sheetContext = "";
+const albumPages = new Map();
+const GROUPS_PER_PAGE = 8;
+const CARD_WINDOW = 5 * PAGE_SIZE;
+
+function pageControls(page, pages, change) {
+  const bar = document.createElement("nav");
+  bar.className = "load-more-bar sheet-pages";
+  bar.setAttribute("aria-label", english ? "Pages" : "Sayfalar");
+  function button(label, target) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-soft btn-sm";
+    btn.disabled = target < 0 || target >= pages;
+    btn.textContent = label;
+    btn.onclick = () => change(target);
+    return btn;
+  }
+  const status = document.createElement("span");
+  status.textContent = (page + 1) + " / " + pages;
+  bar.append(button(english ? "← Previous" : "← Önceki", page - 1), status,
+    button(english ? "Next →" : "Sonraki →", page + 1));
+  return bar;
+}
+
 function renderAll() {
+  const context = JSON.stringify([activeTriageStep, activeFilter, activeArchetype, searchQuery,
+    sortMode, onlyModified, onlyExcluded, onlyLowSim, onlyJudgeApproved, selectedGroupKey, coverMode]);
+  if (sheetContext !== context) {
+    sheetContext = context;
+    sheetPage = 0;
+    albumPages.clear();
+  }
   updateSummaryAndCounts();
   updateMultiSelectBar();
   const container = document.getElementById("main-container");
@@ -1227,7 +1321,17 @@ function renderAll() {
     return;
   }
 
-  for (const grp of visibleGroups) {
+  const pageCount = Math.ceil(visibleGroups.length / GROUPS_PER_PAGE);
+  sheetPage = Math.min(sheetPage, pageCount - 1);
+  const begin = sheetPage * GROUPS_PER_PAGE;
+  const changePage = page => {
+    sheetPage = page;
+    renderAll();
+    container.querySelector(".sheet-pages button:not(:disabled)")?.focus({preventScroll:true});
+    folio.scrollIntoView({block:"start"});
+  };
+  if (pageCount > 1) container.append(pageControls(sheetPage, pageCount, changePage));
+  for (const grp of visibleGroups.slice(begin, begin + GROUPS_PER_PAGE)) {
     const isCollapsed = selectedGroupKey === null && collapsedGroups.has(grp.key);
     const sec = document.createElement("section");
     sec.className = "album-section" + (isCollapsed ? " collapsed" : "");
@@ -1282,9 +1386,9 @@ function renderAll() {
       btnRename.onclick = () => {
         const renamed = promptNewAlbumTitle(grp.title);
         if (!renamed || renamed === grp.title) return;
-        pushUndoSnapshot();
         const oldLower = grp.title.toLowerCase();
         const targetItems = ITEMS.filter(x => x.action_type === "create_and_add" && (x.target_album_title || "") === grp.title);
+        pushUndoSnapshot(targetItems);
         const idx = AVAILABLE_ALBUMS.findIndex(a => a.title.toLowerCase() === oldLower && a.kind === "new");
         if (idx !== -1) AVAILABLE_ALBUMS.splice(idx, 1);
         for (const it of targetItems) {
@@ -1301,7 +1405,7 @@ function renderAll() {
 
     actions.appendChild(
       buildAlbumSelect("", T.move_group_placeholder, (targetTitle) => {
-        pushUndoSnapshot();
+        pushUndoSnapshot(grp.items);
         for (const it of grp.items) assignItemToAlbum(it, targetTitle);
         showToast(fmt(T.moved_group_toast, { count: grp.items.length, title: targetTitle }));
         renderAll();
@@ -1314,7 +1418,7 @@ function renderAll() {
       btnAll.className = "btn btn-ghost btn-sm";
       btnAll.textContent = T.select_all;
       btnAll.onclick = () => {
-        pushUndoSnapshot();
+        pushUndoSnapshot(grp.items);
         for (const it of grp.items) it.included = true;
         renderAll();
       };
@@ -1323,7 +1427,7 @@ function renderAll() {
       btnNone.className = "btn btn-ghost btn-sm";
       btnNone.textContent = T.clear_all;
       btnNone.onclick = () => {
-        pushUndoSnapshot();
+        pushUndoSnapshot(grp.items);
         for (const it of grp.items) it.included = false;
         renderAll();
       };
@@ -1338,7 +1442,11 @@ function renderAll() {
       const orderedItems = activeTriageStep === "priority_review"
         ? grp.items.slice().sort((a, b) => (a.silhouette_score ?? 0) - (b.silhouette_score ?? 0))
         : grp.items;
-      const shown = orderedItems.slice(0, limit);
+      const paged = limit >= CARD_WINDOW && orderedItems.length > CARD_WINDOW;
+      const pages = Math.ceil(orderedItems.length / CARD_WINDOW);
+      const page = paged ? Math.min(albumPages.get(grp.key) || 0, pages - 1) : 0;
+      const offset = page * CARD_WINDOW;
+      const shown = orderedItems.slice(offset, offset + Math.min(limit, CARD_WINDOW));
       const grid = document.createElement("div");
       grid.className = "photo-grid";
 
@@ -1374,7 +1482,8 @@ function renderAll() {
         selCb.onclick = (e) => {
           e.stopPropagation();
           const want = selCb.checked;
-          if (e.shiftKey && lastSelectedIdx !== null) {
+          const lastSelectedIdx = renderedCardOrder.indexOf(lastSelectedKey);
+          if (e.shiftKey && lastSelectedIdx >= 0) {
             const a = Math.min(lastSelectedIdx, globalPos);
             const b = Math.max(lastSelectedIdx, globalPos);
             for (let k = a; k <= b; k++) {
@@ -1385,7 +1494,7 @@ function renderAll() {
             if (want) selectedKeys.add(it.media_key);
             else selectedKeys.delete(it.media_key);
           }
-          lastSelectedIdx = globalPos;
+          lastSelectedKey = it.media_key;
           renderAll();
         };
         selChip.append(selCb, T.card_select_label);
@@ -1399,7 +1508,7 @@ function renderAll() {
           incBtn.title = it.included ? T.lb_include_btn : T.lb_excluded_btn;
           incBtn.onclick = (e) => {
             e.stopPropagation();
-            pushUndoSnapshot();
+            pushUndoSnapshot([it]);
             it.included = !it.included;
             renderAll();
           };
@@ -1430,7 +1539,7 @@ function renderAll() {
           frame.appendChild(pr);
         }
 
-        frame.onclick = () => openLightbox(it, orderedItems, itemPos);
+        frame.onclick = () => openLightbox(it, orderedItems, offset + itemPos);
 
         const foot = document.createElement("div");
         foot.className = "card-foot";
@@ -1453,7 +1562,16 @@ function renderAll() {
 
       sec.appendChild(grid);
 
-      if (grp.items.length > shown.length) {
+      if (paged) {
+        const position = Array.from(container.children).length;
+        sec.append(pageControls(page, pages, target => {
+          albumPages.set(grp.key, target);
+          renderAll();
+          const current = container.children[position];
+          current?.querySelector(".sheet-pages button:not(:disabled)")?.focus({preventScroll:true});
+          current?.scrollIntoView({block:"start"});
+        }));
+      } else if (grp.items.length > shown.length) {
         const moreBar = document.createElement("div");
         moreBar.className = "load-more-bar";
         const rem = grp.items.length - shown.length;
@@ -1469,7 +1587,9 @@ function renderAll() {
         const btnAllItems = document.createElement("button");
         btnAllItems.type = "button";
         btnAllItems.className = "btn btn-ghost btn-sm";
-        btnAllItems.textContent = fmt(T.show_all, { total: grp.items.length });
+        btnAllItems.textContent = grp.items.length > CARD_WINDOW
+          ? (english ? "Browse pages" : "Sayfalara göz at")
+          : fmt(T.show_all, { total: grp.items.length });
         btnAllItems.onclick = () => {
           groupVisibleLimits.set(grp.key, grp.items.length);
           renderAll();
@@ -1481,6 +1601,7 @@ function renderAll() {
 
     container.appendChild(sec);
   }
+  if (pageCount > 1) container.append(pageControls(sheetPage, pageCount, changePage));
 }
 
 function getSafeExternalUrl(raw) {
@@ -1519,7 +1640,7 @@ function renderLightboxCurrent() {
   unavailable.hidden = Boolean(it.img_src);
   unavailable.textContent = previewUnavailable(it);
   image.alt = cleanCaption(it) || T.no_preview;
-  if (it.img_src) image.src = it.img_src;
+  if (it.img_src) image.src = previewSource(it.img_src);
   else image.removeAttribute("src");
   document.getElementById("lb-counter").textContent = `${lbIndex + 1} / ${lbGroupItems.length}`;
   document.getElementById("lb-prev").disabled = lbIndex <= 0;
@@ -1537,7 +1658,7 @@ function renderLightboxCurrent() {
     it.target_album_title || "",
     T.move_card_placeholder,
     (targetTitle) => {
-      pushUndoSnapshot();
+      pushUndoSnapshot([it]);
       assignItemToAlbum(it, targetTitle);
       showToast(fmt(T.moved_card_toast, { title: targetTitle }));
       renderAll();
@@ -1553,7 +1674,7 @@ function renderLightboxCurrent() {
     toggleBtn.className = it.included ? "btn btn-soft btn-sm" : "btn btn-danger btn-sm";
     toggleBtn.textContent = it.included ? T.lb_include_btn : T.lb_excluded_btn;
     toggleBtn.onclick = () => {
-      pushUndoSnapshot();
+      pushUndoSnapshot([it]);
       it.included = !it.included;
       showToast(it.included ? T.included_toast : T.excluded_toast);
       renderAll();
@@ -1626,20 +1747,20 @@ document.getElementById("lightbox").onclick = (e) => { if (e.target.id === "ligh
 
 // Multi-select buttons
 document.getElementById("multi-include-btn").onclick = () => {
-  pushUndoSnapshot();
+  pushUndoSnapshot(ITEMS.filter(it => selectedKeys.has(it.media_key)));
   for (const it of ITEMS) if (selectedKeys.has(it.media_key) && isWritableType(it.action_type)) it.included = true;
   selectedKeys.clear();
   renderAll();
 };
 document.getElementById("multi-exclude-btn").onclick = () => {
-  pushUndoSnapshot();
+  pushUndoSnapshot(ITEMS.filter(it => selectedKeys.has(it.media_key)));
   for (const it of ITEMS) if (selectedKeys.has(it.media_key) && isWritableType(it.action_type)) it.included = false;
   selectedKeys.clear();
   renderAll();
 };
 document.getElementById("multi-clear-btn").onclick = () => {
   selectedKeys.clear();
-  lastSelectedIdx = null;
+  lastSelectedKey = null;
   renderAll();
 };
 
@@ -1738,9 +1859,11 @@ document.addEventListener("keydown", (e) => {
 
   if (e.key === "Escape") {
     closeSharedAlbumPopover();
+    const accModalEl = document.getElementById("account-modal");
+    if (accModalEl && accModalEl.classList.contains("open")) { document.getElementById("account-modal-close").click(); return; }
     if (scModal.classList.contains("open")) { scModal.classList.remove("open"); return; }
     if (lbEl.classList.contains("open")) { lbEl.classList.remove("open"); return; }
-    if (selectedKeys.size > 0) { selectedKeys.clear(); lastSelectedIdx = null; renderAll(); return; }
+    if (selectedKeys.size > 0) { selectedKeys.clear(); lastSelectedKey = null; renderAll(); return; }
   }
   if (inInput) return;
   if (e.key === "/") {
@@ -1760,7 +1883,7 @@ document.addEventListener("keydown", (e) => {
     const it = lbGroupItems[lbIndex];
     if (it && isWritableType(it.action_type)) {
       e.preventDefault();
-      pushUndoSnapshot();
+      pushUndoSnapshot([it]);
       it.included = kLow === "a";
       saveDraftToStorage();
       showToast(it.included ? T.included_toast : T.excluded_toast);
@@ -1776,7 +1899,7 @@ document.addEventListener("keydown", (e) => {
     const it = lbGroupItems[lbIndex];
     if (it && isWritableType(it.action_type)) {
       e.preventDefault();
-      pushUndoSnapshot();
+      pushUndoSnapshot([it]);
       it.included = !it.included;
       saveDraftToStorage();
       showToast(it.included ? T.included_toast : T.excluded_toast);
@@ -1977,6 +2100,7 @@ if (SERVE_MODE) {
       const resp = await fetch("/api/status");
       const data = await resp.json();
       if (!resp.ok || !data.ok) return;
+      if (data.account) renderAccountState(data.account);
       const st = data.stats || {};
       const by = st.photos_by_status || {};
       const total = Number(st.total_photos ?? 0);
@@ -2302,8 +2426,10 @@ if (SERVE_MODE) {
     const justFinished = wasRunning && !running;
     if (justFinished) {
       refreshOpsStats();
+      refreshAccountStatus();
     }
     wasRunning = running;
+    updateAccountModalFromJob(job, running);
 
     if (running) {
       if (!pollTimer) pollTimer = window.setInterval(refreshJobs, 1500);
@@ -2367,7 +2493,7 @@ if (SERVE_MODE) {
         const tokResp = await fetch("/api/execute-token", {
           method: "POST",
           headers: buildPostHeaders(),
-          body: JSON.stringify({ plan_run_id: PLAN_META.plan_run_id || "" })
+          body: JSON.stringify({ action, plan_run_id: PLAN_META.plan_run_id || "" })
         });
         const tokData = await tokResp.json();
         if (!tokResp.ok || !tokData.ok || !tokData.execute_token) {
@@ -2438,6 +2564,158 @@ if (SERVE_MODE) {
   document.getElementById("job-run-backfill").onclick = () => startJob("backfill-metadata", {});
   document.getElementById("job-run-geo").onclick = () => startJob("geo-enrich", {});
   document.getElementById("job-run-cleanup").onclick = () => startJob("cleanup", {});
+
+  // Google Account Profile Pill & Connection Modal
+  const accountBtn = document.getElementById("account-btn");
+  const accountDot = document.getElementById("account-dot");
+  const accountBtnLabel = document.getElementById("account-btn-label");
+  const accountModal = document.getElementById("account-modal");
+  const accountCloseBtn = document.getElementById("account-modal-close");
+  const accountIdentityEl = document.getElementById("account-identity");
+  const accountStatusBadge = document.getElementById("account-status-badge");
+  const accountMetaEl = document.getElementById("account-meta");
+  const accountLiveBox = document.getElementById("account-live-box");
+  const accountConnectBtn = document.getElementById("account-connect-btn");
+  const accountVerifyBtn = document.getElementById("account-verify-btn");
+  const accountResetBtn = document.getElementById("account-reset-btn");
+  const accountCdpInput = document.getElementById("account-cdp-url");
+  const accountCdpBtn = document.getElementById("account-cdp-btn");
+  let lastAccountState = null;
+
+  if (accountBtn && accountModal) {
+    accountBtn.style.display = "inline-flex";
+    document.getElementById("account-modal-title").textContent = T.account_modal_title;
+    document.getElementById("account-modal-sub").textContent = T.account_modal_sub;
+    document.getElementById("account-verify-btn").textContent = T.account_verify_btn;
+    document.getElementById("account-reset-btn").textContent = T.account_reset_btn;
+    document.getElementById("account-advanced-summary").textContent = T.account_advanced_summary;
+    document.getElementById("account-cdp-btn").textContent = T.account_cdp_btn;
+    document.getElementById("account-privacy-note").textContent = T.account_privacy_note;
+  }
+
+  function renderAccountState(acc, isLoginRunning = false) {
+    if (acc) lastAccountState = acc;
+    const state = acc || lastAccountState || { connected: false, status: "disconnected" };
+    if (!accountBtn) return;
+
+    const connected = Boolean(state.connected);
+    accountBtn.classList.toggle("connected", connected && !isLoginRunning);
+    accountBtn.classList.toggle("connecting", isLoginRunning);
+    if (accountDot) {
+      accountDot.className = "account-dot " + (isLoginRunning ? "connecting" : (connected ? "connected" : "disconnected"));
+    }
+    if (accountBtnLabel) {
+      if (isLoginRunning) {
+        accountBtnLabel.textContent = T.account_connecting_short;
+      } else if (connected) {
+        accountBtnLabel.textContent = state.account_masked || T.account_connected_short;
+      } else {
+        accountBtnLabel.textContent = state.profile_exists || state.status === "unknown" ? T.account_status_profile_only : T.account_connect_short;
+      }
+    }
+    if (accountIdentityEl) {
+      accountIdentityEl.textContent = connected
+        ? (state.account_masked || T.account_connected_fallback)
+        : state.status === "unknown" ? (english ? "Verification inconclusive" : "Doğrulama sonuçlanmadı")
+          : state.profile_exists ? (english ? "Local Chrome profile" : "Yerel Chrome profili") : T.account_not_connected;
+    }
+    if (accountStatusBadge) {
+      if (isLoginRunning) {
+        accountStatusBadge.className = "status-badge running";
+        accountStatusBadge.textContent = T.account_status_connecting;
+      } else if (connected) {
+        accountStatusBadge.className = "status-badge completed";
+        accountStatusBadge.textContent = T.account_status_connected;
+      } else if (state.profile_exists || state.status === "unknown") {
+        accountStatusBadge.className = "status-badge";
+        accountStatusBadge.textContent = T.account_status_profile_only;
+      } else {
+        accountStatusBadge.className = "status-badge";
+        accountStatusBadge.textContent = T.account_status_disconnected;
+      }
+    }
+    if (accountMetaEl) {
+      if (state.verified_at) {
+        accountMetaEl.textContent = fmt(T.account_meta_verified, { time: state.verified_at.replace("T", " ").replace("Z", " UTC") });
+      } else if (state.profile_exists) {
+        accountMetaEl.textContent = T.account_meta_profile_ready;
+      } else {
+        accountMetaEl.textContent = T.account_meta_no_profile;
+      }
+    }
+    if (accountConnectBtn) {
+      accountConnectBtn.textContent = connected ? T.account_reconnect_btn : T.account_connect_btn;
+      accountConnectBtn.disabled = isLoginRunning;
+    }
+    if (accountVerifyBtn) accountVerifyBtn.disabled = isLoginRunning;
+    if (accountResetBtn) {
+      accountResetBtn.disabled = isLoginRunning || !state.can_reset;
+      if (!state.can_reset && state.profile_exists && accountMetaEl) {
+        accountMetaEl.textContent += english ? " · Reset unavailable for unmanaged profiles." : " · Yönetilmeyen profil sıfırlanamaz.";
+      }
+    }
+    if (accountCdpBtn) accountCdpBtn.disabled = isLoginRunning;
+  }
+
+  function updateAccountModalFromJob(job, running) {
+    const isLoginJob = Boolean(job && job.action === "init-login");
+    renderAccountState(lastAccountState, Boolean(running && isLoginJob));
+    if (!accountLiveBox) return;
+    if (!isLoginJob) {
+      if (!running) accountLiveBox.style.display = "none";
+      return;
+    }
+    const lines = Array.isArray(job.logs) ? job.logs.filter(Boolean) : [];
+    const tail = lines.slice(-3).join("\n");
+    accountLiveBox.style.display = "block";
+    accountLiveBox.textContent = tail || (running ? T.account_live_waiting : "");
+  }
+
+  async function refreshAccountStatus() {
+    try {
+      const resp = await fetch("/api/account");
+      const data = await resp.json();
+      if (resp.ok && data.ok && data.account) {
+        renderAccountState(data.account);
+      }
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  if (accountBtn && accountModal) {
+    accountBtn.onclick = () => {
+      accountModal.classList.add("open");
+      accountCloseBtn.focus();
+      refreshAccountStatus();
+    };
+    accountCloseBtn.onclick = () => { accountModal.classList.remove("open"); accountBtn.focus(); };
+    accountModal.onclick = (e) => { if (e.target === accountModal) accountCloseBtn.click(); };
+    accountConnectBtn.onclick = () => startJob("init-login", {});
+    accountVerifyBtn.onclick = () => startJob("init-login", { check_only: true });
+    accountCdpBtn.onclick = () => {
+      const urlVal = (accountCdpInput && accountCdpInput.value || "").trim();
+      startJob("init-login", urlVal ? { cdp_url: urlVal } : {});
+    };
+    accountResetBtn.onclick = async () => {
+      if (!window.confirm(T.account_reset_confirm)) return;
+      try {
+        const resp = await fetch("/api/account/reset", {
+          method: "POST",
+          headers: buildPostHeaders(),
+          body: JSON.stringify({ confirm: true })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+        if (data.account) renderAccountState(data.account);
+        if (accountLiveBox) accountLiveBox.style.display = "none";
+        showToast(T.account_reset_done);
+      } catch (err) {
+        showToast(err && err.message ? err.message : String(err));
+      }
+    };
+    refreshAccountStatus();
+  }
 
   // If no plan exists yet, open directly on the Operations view
   if (ITEMS.length === 0) {
