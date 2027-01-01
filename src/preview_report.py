@@ -138,6 +138,8 @@ def _embedded_preview(path: str | None, size: int, *, quality: int = 72) -> str:
 def compute_plan_silhouette_scores(
     doc: PlanDocument,
     db: Database,
+    *,
+    suggestions: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, tuple[float, str]]:
     """Compute ABTT cosine silhouette scores for comparable album placements (read-only, zero auto-move).
 
@@ -209,6 +211,24 @@ def compute_plan_silhouette_scores(
     n_albs = len(album_names)
     out: dict[str, tuple[float, str]] = {}
 
+    rejected = db.get_user_feedback_maps()[1] if suggestions is not None else {}
+
+    def recommend(key: str, own_distance: float, distances: np.ndarray) -> None:
+        if suggestions is None:
+            return
+        choices = []
+        for index in np.argsort(distances, kind="stable"):
+            delta = own_distance - float(distances[index])
+            if delta <= 0:
+                break
+            title = album_names[index]
+            if title.lower() in rejected.get(key, ()) or not validate_thematic_album_title(title)[0]:
+                continue
+            choices.append({"title": title, "gain": round(delta, 5)})
+            if len(choices) == 3:
+                break
+        suggestions[key] = choices
+
     if n_items <= 4000:
         dist = np.clip(1.0 - (x_norm @ x_norm.T), 0.0, 2.0)
         alb_masks = [labels_arr == c for c in range(n_albs)]
@@ -216,18 +236,22 @@ def compute_plan_silhouette_scores(
         for i in range(n_items):
             c = int(labels_arr[i])
             a_i = float(dist[i, alb_masks[c]].sum() - dist[i, i]) / max(alb_counts[c] - 1, 1)
+            distances = np.full(n_albs, np.inf)
             best_b = float("inf")
             best_alt = ""
             for o in range(n_albs):
                 if o == c:
                     continue
                 b_cand = float(dist[i, alb_masks[o]].mean())
+                distances[o] = b_cand
                 if b_cand < best_b:
                     best_b = b_cand
                     best_alt = album_names[o]
             denom = max(a_i, best_b, 1e-12)
             s_i = (best_b - a_i) / denom
             out[keys[i]] = (round(float(s_i), 4), best_alt)
+            if out[keys[i]][0] < 0:
+                recommend(keys[i], a_i, distances)
     else:
         # Bounded-memory O(N * K) centroid silhouette for very large plans (>4K comparable items)
         centroids = np.zeros((n_albs, x_norm.shape[1]), dtype=np.float32)
@@ -248,6 +272,8 @@ def compute_plan_silhouette_scores(
             values = (b - a) / np.maximum(np.maximum(a, b), 1e-12)
             for i, value in enumerate(values):
                 out[keys[start + i]] = (round(float(value), 4), album_names[alt[i]])
+                if out[keys[start + i]][0] < 0 and suggestions is not None:
+                    recommend(keys[start + i], float(a[i]), 1.0 - scores[i])
             del scores
     return out
 
@@ -282,8 +308,9 @@ def generate_plan_preview_html(
     preview_quality = 68 if len(doc.actions) > 300 else 76
     eff_lang = "en" if (language or "tr").strip().lower() == "en" else "tr"
     silhouette_map: dict[str, tuple[float, str]] = {}
+    suggestions: dict[str, list[dict[str, Any]]] = {}
     with contextlib.suppress(Exception):
-        silhouette_map = compute_plan_silhouette_scores(doc, db)
+        silhouette_map = compute_plan_silhouette_scores(doc, db, suggestions=suggestions)
 
     def item_chunks() -> Iterator[bytes]:
         meta_map = {}
@@ -298,7 +325,8 @@ def generate_plan_preview_html(
             sil_entry = silhouette_map.get(act.media_key)
             sil_score = sil_entry[0] if sil_entry is not None else None
             is_priority_review = bool(sil_score is not None and sil_score < 0.0)
-            nearest_alt = sil_entry[1] if (sil_entry is not None and is_priority_review) else ""
+            alternatives = suggestions.get(act.media_key, []) if is_priority_review else []
+            nearest_alt = alternatives[0]["title"] if alternatives else ""
             item = {
                 "idx": idx,
                 "media_key": act.media_key,
@@ -310,6 +338,7 @@ def generate_plan_preview_html(
                 "silhouette_score": sil_score,
                 "priority_review": is_priority_review,
                 "nearest_alt_album": nearest_alt,
+                "review_alternatives": alternatives,
                 "reason": act.reason,
                 "score_breakdown": dict(act.score_breakdown or {}),
                 "candidate_albums": list(act.candidate_albums or []),

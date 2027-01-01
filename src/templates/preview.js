@@ -649,6 +649,9 @@ function showToast(msg) {
 function pushUndoSnapshot(affected) {
   const snap = affected.map(it => ({
     item: it,
+    priority_review: it.priority_review,
+    nearest_alt_album: it.nearest_alt_album,
+    review_alternatives: it.review_alternatives,
     action_type: it.action_type,
     target_album_title: it.target_album_title,
     target_album_key: it.target_album_key,
@@ -669,6 +672,8 @@ function undoLastAction() {
   const snap = undoStack.pop();
   snap.forEach(({ item, ...state }) => Object.assign(item, state));
   document.getElementById("undo-btn").disabled = undoStack.length === 0;
+  saveDraftToStorage();
+  if (document.getElementById("lightbox").classList.contains("open")) renderLightboxCurrent();
   showToast(T.undo_toast);
   renderAll();
 }
@@ -700,6 +705,9 @@ function assignItemToAlbum(item, targetTitle) {
     item.target_album_key = null;
     AVAILABLE_ALBUMS.push({ title: cleanTitle, album_media_key: null, kind: "new" });
   }
+  item.priority_review = false;
+  item.review_alternatives = [];
+  item.nearest_alt_album = "";
   item.included = true;
   item.user_modified = true;
   item.reason = T.manual_assigned_reason;
@@ -838,6 +846,11 @@ function checkDraftRecovery() {
       for (const d of parsed.deltas) {
         const it = byKey.get(d.media_key);
         if (!it) continue;
+        if (it.target_album_title !== d.target_album_title) {
+          it.priority_review = false;
+          it.nearest_alt_album = "";
+          it.review_alternatives = [];
+        }
         it.action_type = d.action_type;
         it.target_album_title = d.target_album_title;
         it.target_album_key = d.target_album_key;
@@ -872,7 +885,7 @@ function openSharedAlbumPopover(anchorEl, item) {
 
   const top3Wrap = document.getElementById("sap-top3-wrap");
   const baseCands = Array.isArray(item.candidate_albums) ? item.candidate_albums.slice(0, 3) : [];
-  const cands = baseCands.slice();
+  const cands = item.review_alternatives?.length ? item.review_alternatives.slice() : baseCands.slice();
   if (item.nearest_alt_album && !cands.some(c => (c.title || "").toLowerCase() === item.nearest_alt_album.toLowerCase())) {
     cands.unshift({ title: item.nearest_alt_album, score: null });
     if (cands.length > 3) cands.length = 3;
@@ -885,7 +898,8 @@ function openSharedAlbumPopover(anchorEl, item) {
       chip.type = "button";
       chip.className = "sap-top3-chip";
       const pct = typeof c.score === "number" ? ` (${Math.round(c.score * 100)}%)` : "";
-      chip.textContent = `${c.title}${pct}`;
+      chip.textContent = c.gain !== undefined
+        ? c.title + " · Δ +" + c.gain.toFixed(3) : c.title + pct;
       chip.onclick = () => {
         pushUndoSnapshot([item]);
         assignItemToAlbum(item, c.title);
@@ -1654,6 +1668,25 @@ function renderLightboxCurrent() {
 
   const actBox = document.getElementById("lb-quick-actions");
   actBox.textContent = "";
+  if (it.priority_review && it.review_alternatives?.length) {
+    const hint = document.createElement("small");
+    hint.textContent = english ? "Suggested moves · gain in cosine similarity" : "Taşıma önerileri · kosinüs benzerliği artışı";
+    actBox.append(hint);
+    for (const choice of it.review_alternatives) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-soft review-move";
+      btn.textContent = "→ " + choice.title + "  (+" + choice.gain.toFixed(3) + ")";
+      btn.onclick = () => {
+        pushUndoSnapshot([it]);
+        assignItemToAlbum(it, choice.title);
+        saveDraftToStorage();
+        renderAll();
+        renderLightboxCurrent();
+      };
+      actBox.append(btn);
+    }
+  }
   const moveSel = buildAlbumSelect(
     it.target_album_title || "",
     T.move_card_placeholder,

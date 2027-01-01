@@ -372,6 +372,9 @@ def test_priority_review_negative_silhouette_flag_without_auto_move(tmp_path: Pa
     assert outlier["priority_review"] is True
     assert outlier["silhouette_score"] is not None and outlier["silhouette_score"] < 0.0
     assert outlier["nearest_alt_album"] == "Deniz Kıyısı"
+    assert outlier["review_alternatives"][0]["title"] == "Deniz Kıyısı"
+    assert outlier["review_alternatives"][0]["gain"] > 0
+    assert items["A1"]["review_alternatives"] == []
     assert outlier["target_album_title"] == "Doğa Yürüyüşü"
     assert outlier["action_type"] == "create_and_add"
 
@@ -394,6 +397,7 @@ def test_priority_review_lightbox_follows_sorted_cards(tmp_path: Path) -> None:
             "action_type": "create_and_add",
             "target_album_title": "Trail walks",
             "silhouette_score": score,
+            "review_alternatives": [{"title": "Mountain light", "gain": .22}],
             "priority_review": True,
             "included": True,
         }
@@ -425,6 +429,12 @@ def test_priority_review_lightbox_follows_sorted_cards(tmp_path: Path) -> None:
             assert image.get_attribute("alt") == "Forest path"
             page.locator("#lb-prev").click()
             assert image.get_attribute("alt") == "Rocky summit"
+            page.locator(".review-move").click()
+            assert not page.locator(".review-move").count()
+            page.locator("#lb-close").click()
+            assert page.locator(".photo-card").count() == 1
+            page.locator("#undo-btn").click()
+            assert page.locator(".photo-card").count() == 2
         finally:
             browser.close()
 
