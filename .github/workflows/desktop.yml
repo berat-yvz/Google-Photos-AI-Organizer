@@ -49,7 +49,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Get-Item Organizer-*-Windows-x64-TEST.zip
+          $packages = @(Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Recurse -File -Filter 'Organizer-*-Windows-x64-TEST.zip')
+          if ($packages.Count -ne 1) { throw "Expected one candidate ZIP, found $($packages.Count)" }
+          $zip = $packages[0]
           $expected = (Get-Content -LiteralPath ($zip.FullName + '.sha256')).Split(' ')[0]
           if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'Checksum mismatch' }
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $env:RUNNER_TEMP\candidate

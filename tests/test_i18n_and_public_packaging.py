@@ -175,4 +175,7 @@ def test_candidate_version_and_clean_windows_job():
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     assert jobs["clean-windows"]["needs"] == "desktop"
+    verify = jobs["clean-windows"]["steps"][-1]["run"]
+    assert "-Recurse -File -Filter" in verify and "$packages.Count -ne 1" in verify
+    assert "$zip.FullName + '.sha256'" in verify
     assert "tools.windows_candidate" in str(jobs["desktop"]["steps"])
