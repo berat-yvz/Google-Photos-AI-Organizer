@@ -934,6 +934,19 @@ def cluster_large_scale_vectors(
     return out_labels
 
 
+def density_threshold(similarities: np.ndarray, floor: float, *, max_raise: float = 0.08) -> float:
+    """Estimate a conservative lower bound from a theme's centroid similarities."""
+    scores = np.asarray(similarities, dtype=np.float32)
+    if scores.size < 8 or not np.isfinite(scores).all() or max_raise <= 0:
+        return floor
+    median = float(np.median(scores))
+    mad = float(np.median(np.abs(scores - median)))
+    # Outliers should not determine the cut. Keep the configured minimum and
+    # leave headroom for new pictures even when a burst is nearly identical.
+    lower = median - max(0.05, 3 * 1.4826 * mad)
+    return floor + min(max_raise, max(0.0, lower - floor) * 0.25)
+
+
 def apply_cohesion_guard(
     members: list[Any],
     vectors_by_key: dict[str, np.ndarray],
@@ -942,6 +955,7 @@ def apply_cohesion_guard(
     min_cohesion: float,
     min_member_sim: float,
     max_iters: int = 3,
+    adaptive: bool = False,
 ) -> tuple[list[Any], list[Any], float]:
     """
     Iteratively prune low-similarity outlier members from a candidate umbrella cluster
@@ -964,10 +978,11 @@ def apply_cohesion_guard(
         sims = mat @ centroid
         cohesion = float(np.mean(sims))
 
+        cut = density_threshold(sims, min_member_sim) if adaptive else min_member_sim
         next_kept: list[Any] = []
         round_outliers: list[Any] = []
         for row, sim in zip(current, sims, strict=True):
-            if float(sim) >= min_member_sim:
+            if float(sim) >= cut:
                 next_kept.append(row)
             else:
                 round_outliers.append(row)

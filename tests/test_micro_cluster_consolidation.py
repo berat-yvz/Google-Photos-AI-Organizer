@@ -373,3 +373,18 @@ def test_hysteresis_csls_margin_prevents_borderline_album_oscillation(tmp_path: 
     assert by_key["P_BORDER"].action_type == "add_to_existing"
     # Hysteresis keeps P_BORDER on ALB_A instead of oscillating to ALB_B
     assert by_key["P_BORDER"].target_album_key == "ALB_A"
+
+
+def test_theme_density_cut_and_fixed_mode():
+    from src.clustering import apply_cohesion_guard, density_threshold
+
+    assert density_threshold(np.ones(7), .6) == .6
+    assert density_threshold(np.array([np.nan] * 9), .6) == .6
+    assert density_threshold(np.linspace(.2, .9, 20), .6) == .6
+    assert .6 < density_threshold(np.ones(20), .6) <= .681
+    rows = [{"media_key": str(i)} for i in range(21)]
+    vectors = {str(i): np.array([1., 0.]) for i in range(20)}
+    vectors["20"] = np.array([.6, .8])
+    kwargs = dict(min_album_size=8, min_cohesion=.6, min_member_sim=.6)
+    assert not apply_cohesion_guard(rows, vectors, **kwargs)[1]
+    assert apply_cohesion_guard(rows, vectors, adaptive=True, **kwargs)[1] == rows[-1:]

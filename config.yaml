@@ -106,6 +106,7 @@ clustering:
   existing_album_min_similarity: 0.89
   merge_min_similarity: 0.86
   enable_cohesion_guard: true
+  adaptive_cluster_thresholds: true
   min_cluster_cohesion_abtt: 0.32
   min_cluster_cohesion_raw: 0.78
   min_member_centroid_sim_abtt: 0.18

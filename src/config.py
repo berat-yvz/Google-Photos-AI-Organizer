@@ -122,6 +122,7 @@ class ClusteringConfig(BaseModel):
     existing_album_min_similarity: float = Field(default=0.89, ge=0.0, le=1.0)
     merge_min_similarity: float = Field(default=0.86, ge=0.0, le=1.0)
     enable_cohesion_guard: bool = True
+    adaptive_cluster_thresholds: bool = True
     min_cluster_cohesion_abtt: float = Field(default=0.32, ge=0.0, le=1.0)
     min_cluster_cohesion_raw: float = Field(default=0.78, ge=0.0, le=1.0)
     min_member_centroid_sim_abtt: float = Field(default=0.18, ge=-1.0, le=1.0)
