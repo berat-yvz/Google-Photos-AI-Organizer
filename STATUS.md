@@ -1,8 +1,8 @@
 # STATUS.md — Canlı Proje Durumu ve AI Oturum Hafızası
 
 ## TL;DR (AI Hızlı Özet)
-Kod tabanı `v1.0.0` aşamasındadır: 41 Python kaynak modülü, 25 CLI komutu, 14 SQLite WAL tablosu (FTS5 dahil), 14 loopback Web UI API ucu, 3 salt-okunur MCP aracı ve 263 çevrimdışı pytest testi aktiftir.
-WP-4.3/4.4 CLI ve yerel akışa bağlandı. Windows x64 paketi yerel tarama ve HTTP 200 kontrollerinden geçti. İmzalama ve diğer işletim sistemlerinin doğrulaması bekliyor.
+Kod tabanı `v1.2.0rc1` aşamasındadır: 41 Python kaynak modülü, 25 CLI komutu, 14 SQLite WAL tablosu (FTS5 dahil), 14 loopback Web UI API ucu, 3 salt-okunur MCP aracı ve 265 çevrimdışı pytest testi aktiftir.
+WP-4.3/4.4 CLI ve yerel akışa bağlandı. Windows x64 paketi yerel tarama ve HTTP 200 kontrollerinden geçti. Aday yerel test sertifikası ile imzalandı. Güvenilir yayıncı imzası bekliyor.
 Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çıkış/şirketleşme bilgileri `[TODO]` olarak işaretlidir.
 
 **Bağımlı/İlgili Dosyalar:** [AGENTS.md](AGENTS.md) · [docs/00-agents/00_ORCHESTRATOR_AND_HANDOFF.md](docs/00-agents/00_ORCHESTRATOR_AND_HANDOFF.md) · [docs/02-architecture/performance-and-status.md](docs/02-architecture/performance-and-status.md) · [docs/03-legal-and-compliance/launch-readiness-checklist.md](docs/03-legal-and-compliance/launch-readiness-checklist.md)
@@ -19,7 +19,7 @@ Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çı
 ## 1. Oturum Özeti
 
 - **Son Güncelleme:** 2026-12-15
-- **Sürüm:** `1.0.0` ([pyproject.toml](pyproject.toml))
+- **Sürüm:** `1.2.0rc1` ([pyproject.toml](pyproject.toml))
 - **Çalışma Ağacı Durumu:** Aktif geliştirme (WP-4.x modülleri + kurumsal dokümantasyon mimarisi commit öncesi doğrulama aşamasında)
 
 ---
@@ -57,7 +57,7 @@ Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çı
 | CLI Komut Sayısı (`main.py`) | **25 komut** | Doğrudan kod taraması |
 | Loopback HTTP API Uçları (`preview_report.py`) | **14 uç** | Doğrudan kod taraması |
 | SQLite WAL Şeması (`db_schema.py`) | **14 tablo, 11 indeks, 3 FTS5 trigger** | Doğrudan kod taraması |
-| Çevrimdışı Test Paketi (`tests/`) | **263 test / 49 dosya** | `pytest -v` |
+| Çevrimdışı Test Paketi (`tests/`) | **265 test / 49 dosya** | `pytest -v` |
 | Araştırma Bilgi Havuzu (`kaynakca/`) | **87 alan / 288 konu / `K-001`–`K-187`** | `kaynakca/ARASTIRMA_DURUMU.md` |
 | Aktif Kullanıcı / GitHub Yıldız / İndirme | `[TODO: Canlı GitHub/telemetri ölçümü yok]` | Manuel güncelleme |
 | MRR / ARR / Dönüşüm Oranı / CAC / LTV | `[TODO: Henüz ticari fiyatlandırma/ödeme yok]` | Manuel güncelleme |

@@ -67,7 +67,7 @@ Aşağıdaki sürümler [pyproject.toml](../../pyproject.toml), [requirements.tx
 | **Dayanıklılık** | `tenacity` | `>=9.0.0` | `9.1.4` | Yeniden deneme & üstel geri çekilme |
 | **CLI & Arayüz** | `typer` / `rich` | `>=0.12.5` / `>=13.9.0` | `0.29.3` / `15.0.0` | 25 CLI komutu, ilerleme çubukları ve tablolar |
 | **Opsiyonel Ölçek** | `usearch` (`[scale]`) | `>=2.16.0` | Opsiyonel | Büyük kütüphanelerde (`>=5000`) yaklaşık komşu (ANN) |
-| **Kalite & Test** | `pytest` / `pytest-asyncio` / `ruff` | `>=8.3` / `>=0.24` / `>=0.8` | `9.2.0` / kurulu / `0.17.6` | 263 çevrimdışı test & statik lint |
+| **Kalite & Test** | `pytest` / `pytest-asyncio` / `ruff` | `>=8.3` / `>=0.24` / `>=0.8` | `9.2.0` / kurulu / `0.17.6` | 265 çevrimdışı test & statik lint |
 
 ---
 

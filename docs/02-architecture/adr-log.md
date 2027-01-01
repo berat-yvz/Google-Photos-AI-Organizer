@@ -59,7 +59,7 @@ Her karar doğrudan ilgili kaynak modüllere ve `kaynakca/` bilimsel/teknik daya
 ## ADR-009: Çevrimdışı Altın-Set Regresyon Kapısı ve Sıfır-Canlı-API CI
 - **Durum:** Kabul Edildi ve Üretimde (`src/offline_eval.py`, `tests/`, `.github/workflows/ci.yml`)
 - **Bağlam:** Kümeleme ve prompt değişiklikleri canlı API testleri olmadan sessiz kalite düşüşlerine yol açabilir.
-- **Karar:** Tüm `pytest` testleri (263 test) tamamen çevrimdışı çalışır; `tests/fixtures/baseline_metrics.json` üzerinden ARI/AMI/V-Measure regresyonu CI'da otomatik doğrulanır.
+- **Karar:** Tüm `pytest` testleri (265 test) tamamen çevrimdışı çalışır; `tests/fixtures/baseline_metrics.json` üzerinden ARI/AMI/V-Measure regresyonu CI'da otomatik doğrulanır.
 - **Sonuçlar:** Hızlı, ücretsiz, deterministik Windows + Linux CI güvencesi sağlandı.
 
 ---

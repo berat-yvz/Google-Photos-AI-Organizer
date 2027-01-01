@@ -2,13 +2,17 @@
 
 ## TL;DR (AI Hızlı Özet)
 Bu dosya [Keep a Changelog](https://keepachangelog.com/) ve Semantic Versioning düzeninde projenin doğrulanmış Git geçmişini ve güncel çalışma ağacı eklentilerini izler.
-Güncel geliştirme dalı 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tablolu SQLite WAL + FTS5 şeması, 25 CLI komutu, 3 salt-okunur MCP aracı ve 263 çevrimdışı testi kapsar.
+Güncel geliştirme dalı 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tablolu SQLite WAL + FTS5 şeması, 25 CLI komutu, 3 salt-okunur MCP aracı ve 265 çevrimdışı testi kapsar.
 
 **Bağımlı/İlgili Dosyalar:** [STATUS.md](STATUS.md) · [README.md](README.md) · [docs/02-architecture/adr-log.md](docs/02-architecture/adr-log.md)
 
 ---
 
 ## [Unreleased] — Hesap güvenliği ve v1.2 performans çalışmaları
+
+- Öncelikli incelemede fotoğraf başına en fazla üç daha yakın albüm ve kosinüs benzerliği farkı gösteriliyor. Kullanıcı onayı olmadan taşıma yapılmıyor.
+- Yoğunluğa duyarlı üyelik ve birleştirme eşikleri, son kullanıcı tercihi ve uyumlu geçmiş örneklerle yerel Rocchio güncellemesi eklendi.
+- Windows adayına otomatik sürüm, geçici test imzası, SHA-256 ve ayrı Windows çalıştırıcısında paket kontrolü eklendi.
 
 - [v1.2 üçüncü tur](docs/02-architecture/round3.md) yerel örneklemde kümeleme karşılaştırmasını ve Chrome bellek ölçümünü kapsar. Büyük önizlemeler JPEG bloklarını ihtiyaç oldukça okur.
 - [v1.2 ikinci tur](docs/02-architecture/round2.md) SQLite toplu yazımı, katı kümeleme eşiği ve 100K çevrimdışı panel ölçümlerini kapsar.
@@ -32,7 +36,7 @@ Güncel geliştirme dalı 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tab
 ### Changed
 - Seyrek graf üzerinde gruplar arası ortalama kosinüs eşiği, zayıf bağlantılar üzerinden zincirleme birleşmeyi sınırlar.
 - Çevrimdışı rapor, görselleri tek tek geçici dosyaya yazıp tamamlandığında atomik olarak yayımlar. Önbellekte karesi olmayan videolar kapakta ve büyük görünümde belirtilir.
-- `README.md`, `README.en.md` ve `tests/test_i18n_and_public_packaging.py` canlı kod metrikleriyle (25 CLI komutu, 14 SQLite tablosu, 263 test / 49 dosya, MRL `768`) senkronize edildi.
+- `README.md`, `README.en.md` ve `tests/test_i18n_and_public_packaging.py` canlı kod metrikleriyle (25 CLI komutu, 14 SQLite tablosu, 265 test / 49 dosya, MRL `768`) senkronize edildi.
 - `pyproject.toml` bağımlılık sürümleri `requirements.txt` ile eşitlendi; eksik `pytest-asyncio>=0.24.0` dev grubuna eklendi.
 - `src/cluster_planner.py` (`I001`) ve `src/clustering.py` (`SIM118` güvenli `dict(v).get(...)`) Ruff bulguları giderildi.
 

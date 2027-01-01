@@ -34,7 +34,7 @@ Kod tabanında bulunmayan tüm kurumsal, finansal, ekip ve hibe/ödül bilgileri
 
 | Program / Yarışma | Kapsam / Uygunluk | Başvuru Durumu | Tutar / Ödül | Notlar |
 | :--- | :--- | :---: | :---: | :--- |
-| **TÜBİTAK 1512 (BiGG)** | Yenilikçi AI & gizlilik-öncelikli yazılım girişimi | `[TODO: Planlanıyor / Başvuruldu / N/A]` | `[TODO]` | Akademik temelli `kaynakca/` + çalışan MVP + 263 test güçlü teknik dosya sunar |
+| **TÜBİTAK 1512 (BiGG)** | Yenilikçi AI & gizlilik-öncelikli yazılım girişimi | `[TODO: Planlanıyor / Başvuruldu / N/A]` | `[TODO]` | Akademik temelli `kaynakca/` + çalışan MVP + 265 test güçlü teknik dosya sunar |
 | **KOSGEB Ar-Ge / İnovasyon** | Yerel-öncelikli hibrit VLM & kişisel bellek yazılımı | `[TODO]` | `[TODO]` | `[TODO]` |
 | **TEKNOFEST / Üniversite / Hackathon** | Yapay zekâ / kişisel verimlilik / gizlilik | `[TODO]` | `[TODO]` | `[TODO]` |
 | **Global Hibe / Open-Source Sponsorluk (NLnet, GitHub Sponsors)** | Açık kaynak, veri taşınabilirliği (XMP/BagIt), gizlilik | `[TODO]` | `[TODO]` | MIT lisansı + standart ihracatçılar açık kaynak hibelerine uygundur |
@@ -44,7 +44,7 @@ Kod tabanında bulunmayan tüm kurumsal, finansal, ekip ve hibe/ödül bilgileri
 ## 4. Yatırımcı / Hibe Due Diligence Data Room Kontrol Listesi
 
 - [x] **Teknik Mimari & ADR Dokümantasyonu:** [system-architecture.md](../02-architecture/system-architecture.md), [adr-log.md](../02-architecture/adr-log.md)
-- [x] **Kod Kalitesi & Otomatik Test Kanıtı:** `ruff check` (0 hata), 263 çevrimdışı test, GitHub Actions CI
+- [x] **Kod Kalitesi & Otomatik Test Kanıtı:** `ruff check` (0 hata), 265 çevrimdışı test, GitHub Actions CI
 - [x] **Güvenlik & Gizlilik Çerçevesi:** [SECURITY.md](../../SECURITY.md), [data-privacy-and-kvkk.md](../03-legal-and-compliance/data-privacy-and-kvkk.md)
 - [x] **Bilimsel / Teknik Literatür Kanıtı:** [kaynakca/KAYNAK_ENVANTERI.md](../../kaynakca/KAYNAK_ENVANTERI.md)
 - [ ] **Pitch Deck & 3 Yıllık Finansal Projeksiyon:** `[TODO: Hazırlanacak]`

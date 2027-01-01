@@ -8,12 +8,20 @@
 
 ## TL;DR (AI Hızlı Özet)
 Google Fotoğraflar kütüphanenizi tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve kişi/evcil hayvan temalı albümlere ayıran, GPU gerektirmeyen, yerel öncelikli Python CLI (**25 komut**) + yerel Web Kontrol Paneli (**14 API ucu**) + salt-okunur MCP sunucusu (**3 araç**) platformudur.
-SQLite WAL (**14 tablo + FTS5**), allowlist korumalı yıkıcı-olmayan `batchexecute` RPC (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planlayıcı ve **263 çevrimdışı test** (49 dosya) ile çalışır.
+SQLite WAL (**14 tablo + FTS5**), allowlist korumalı yıkıcı-olmayan `batchexecute` RPC (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planlayıcı ve **265 çevrimdışı test** (49 dosya) ile çalışır.
 Bağımsız, açık kaynaklı (MIT) bir üçüncü parti araçtır; Google LLC ile ilişkisi yoktur.
 
 **Bağımlı/İlgili Dosyalar:** [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/README.md](docs/README.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [kaynakca/README.md](kaynakca/README.md)
 
 [Sentetik arşivler](docs/02-architecture/scale-validation.md) · [SQLite ve 100K panel](docs/02-architecture/round2.md) · [Yerel pilot ve Windows paketi](docs/02-architecture/round3.md)
+
+## 1.2.0rc1 sürüm adayı
+
+**Öncelikli İnceleme** bölümünde fotoğrafı açarak en fazla üç alternatif albümü karşılaştırın. Pozitif fark, kosinüs benzerliğindeki artıştır. Olasılık göstermez. Öneriye tıklamak yalnızca planı düzenler. Sonraki planlamada tercihlerin kullanılabilmesi için yerel sunucudaki panelde planı kaydedin. Çevrimdışı HTML tek başına veritabanına yazmaz.
+
+`clustering.adaptive_cluster_thresholds` en az sekiz üyeli temalarda benzerlik dağılımına göre üye kabulü ve küçük kümelerin büyük kümelere katılması için eşikleri en fazla 0,08 artırır. Sabit eşikler için `false` seçin. Rocchio, aynı model ve boyuttaki son 512 uygun düzenlenmiş fotoğraftan da yararlanır. Her çalışmada sözlüğü değişebilen yerel TF-IDF için geçmiş vektörler kullanılmaz.
+
+Windows'ta PyInstaller ve PowerShell 7 ile `python -m tools.windows_candidate` çalıştırılabilir. [İş akışı](.github/workflows/desktop.yml) sürümü proje ve derleme numarasından oluşturur. TEST paketinde geçici, güvenilmeyen bir imza vardır. Güven kökü eklenmez. Üretim dağıtımı için yayıncı imzası gerekir.
 
 ---
 
@@ -467,7 +475,7 @@ Google-Photos-AI-Organizer/
 ├── src/                         # 40 Python çekirdek modülü + 3 Web UI şablonu (preview.{html,css,js})
 │   ├── backends/                # Pluggable Local FS ve Google Takeout arka uç adaptörleri
 │   └── templates/               # Çevrimdışı uyumlu, tr/en i18n, Light/Dark Web Kontrol Paneli
-├── tests/                       # Çevrimdışı pytest test paketi (263 test, 49 dosya) + fixtures/baseline_metrics.json
+├── tests/                       # Çevrimdışı pytest test paketi (265 test, 49 dosya) + fixtures/baseline_metrics.json
 └── data/                        # Yerel çalışma verileri (.gitignore'da: organizer.db, plan.json, .cache/, .browser_profile/)
 ```
 
@@ -510,7 +518,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **263 birim ve entegrasyon testi** (`pytest`, 49 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **265 birim ve entegrasyon testi** (`pytest`, 49 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

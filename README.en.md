@@ -8,12 +8,20 @@
 
 ## TL;DR (AI Quick Summary)
 Local-first, non-destructive Python CLI (**25 commands**) + loopback Web Control Center (**14 HTTP API routes**) + read-only MCP server (**3 tools**) that organizes Google Photos into subject-, trip-, event-, and people-based thematic albums instead of date folders.
-Runs without a GPU on 4–8 GB RAM using SQLite WAL (**14 tables + FTS5**), allowlist-guarded `batchexecute` RPCs (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planning, and **263 offline tests** (49 files).
+Runs without a GPU on 4–8 GB RAM using SQLite WAL (**14 tables + FTS5**), allowlist-guarded `batchexecute` RPCs (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planning, and **265 offline tests** (49 files).
 Independent MIT open-source tool; not affiliated with or endorsed by Google LLC.
 
 **Related Files:** [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/README.md](docs/README.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [kaynakca/README.md](kaynakca/README.md)
 
 [Synthetic archives](docs/02-architecture/scale-validation.md) · [SQLite and the 100K dashboard](docs/02-architecture/round2.md) · [Local pilot and Windows build](docs/02-architecture/round3.md)
+
+## 1.2.0rc1 release candidate
+
+Open a photo in **Priority Review** to compare up to three closer albums. The gain measures cosine similarity, not probability. Choosing a suggestion edits the plan only. Save the plan in the local server dashboard to retain preferences for future planning. Standalone HTML cannot write to SQLite.
+
+`clustering.adaptive_cluster_thresholds` raises membership and small-to-large merge thresholds by up to 0.08 for themes with eight or more members. Set it to `false` for fixed thresholds. Rocchio can also use up to 512 eligible previously organized examples with matching models and dimensions. Local TF-IDF skips historical vectors because its vocabulary can change between runs.
+
+On Windows with PyInstaller and PowerShell 7, run `python -m tools.windows_candidate`. The [workflow](.github/workflows/desktop.yml) combines the project version with a build number. TEST archives carry a temporary untrusted signature. No trust root is installed. Production distribution requires a publisher signature.
 
 ---
 
@@ -467,7 +475,7 @@ Google-Photos-AI-Organizer/
 │   ├── offline_eval.py          # Deterministic 4-profile offline golden-set clustering benchmark
 │   ├── maintenance.py           # Offline doctor, cleanup, and backfill-metadata helpers
 │   └── executor.py              # Phase 4: --execute-locked, safety-guarded, checkpointed RPC executor
-├── tests/                       # Offline pytest test suite (263 unit and integration tests across 49 files)
+├── tests/                       # Offline pytest test suite (265 unit and integration tests across 49 files)
 └── data/                        # Local runtime artifacts (gitignored)
     ├── organizer.db
     ├── plan.json
@@ -492,7 +500,7 @@ Google-Photos-AI-Organizer/
 
 ### Offline Test Suite & CI
 
-All **263 unit and integration tests** (`pytest`, 49 files) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Ubuntu & Windows (Python 3.11 & 3.13):
+All **265 unit and integration tests** (`pytest`, 49 files) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Ubuntu & Windows (Python 3.11 & 3.13):
 
 ```bash
 pytest -v

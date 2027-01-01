@@ -1,7 +1,7 @@
 # 04 — QA, Performance & Security Agent SOP
 
 ## TL;DR (AI Hızlı Özet)
-Bu ajan çevrimdışı test paketinden (263 test / 49 dosya), altın-set değerlendirme regresyon kapısından (`src/offline_eval.py`), Ruff linter & GitHub Actions CI hattından, SQLite/ölçek performansından ve uygulama güvenliğinden sorumludur.
+Bu ajan çevrimdışı test paketinden (265 test / 49 dosya), altın-set değerlendirme regresyon kapısından (`src/offline_eval.py`), Ruff linter & GitHub Actions CI hattından, SQLite/ölçek performansından ve uygulama güvenliğinden sorumludur.
 Tek bir test hatası, Ruff ihlali, kırık doküman bağlantısı, gizli anahtar sızıntısı veya güvenlik regresyonu durumunda merge işlemini doğrudan veto eder.
 
 **Bağımlı/İlgili Dosyalar:** [SECURITY.md](../../SECURITY.md) · [performance-and-status.md](../02-architecture/performance-and-status.md) · [.github/workflows/ci.yml](../../.github/workflows/ci.yml) · [tests/fixtures/baseline_metrics.json](../../tests/fixtures/baseline_metrics.json)

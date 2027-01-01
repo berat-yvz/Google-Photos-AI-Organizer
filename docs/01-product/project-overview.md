@@ -3,7 +3,7 @@
 ## TL;DR (AI Hızlı Özet)
 Google Photos AI Organizer (`v1.0.0`, MIT), binlerce fotoğrafı tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve kişi/evcil hayvan temalı albümlere ayıran yerel-öncelikli (local-first) Python + Web Kontrol Paneli + MCP platformudur.
 31 Mart 2025 Google Photos Library API kısıtını aşan yıkıcı-olmayan RPC mimarisi, 3×3 contact-sheet ile ~9× VLM maliyet düşüşü ve ABTT+CSLS+PhotoTOC+HITL algoritmik hendeği ürünün temel farklılaştırıcılarıdır.
-WP-4.3/4.4 modülleri CLI ve yerel akışa bağlandı. 263 çevrimdışı test geçiyor. Windows paketi için temiz ortam doğrulaması ve imzalama bekliyor.
+WP-4.3/4.4 modülleri CLI ve yerel akışa bağlandı. 265 çevrimdışı test geçiyor. Windows paketi için temiz ortam doğrulaması ve imzalama bekliyor.
 
 **Bağımlı/İlgili Dosyalar:** [README.md](../../README.md) · [STATUS.md](../../STATUS.md) · [target-audience-and-market.md](target-audience-and-market.md) · [system-architecture.md](../02-architecture/system-architecture.md)
 
@@ -42,7 +42,7 @@ Kişisel fotoğraf arşivleri (10.000–200.000+ öğe) zamanla ekran görüntü
 | **Veritabanı (`src/db_schema.py`)** | Üretime Hazır | SQLite WAL Şema v4: 14 tablo, 11 indeks, `vision_fts` (3 trigger + TR katlama) |
 | **Veri Taşınabilirliği & MCP** | Üretime Hazır | `export` (XMP/GeoJSON/BagIt/SQLite), `verify-archive`, `mcp` (3 salt-okunur araç) |
 | **WP-4.3 / WP-4.4 Modülleri** | CLI bağlantısı tamamlandı | `local_vlm.py`, `sensitive_shield.py`, `smart_albums.py`, `video_keyframes.py`, `backends/` |
-| **Çevrimdışı Test & CI** | Yeşil | 263 test / 49 dosya (`pytest`), Ruff linter, GitHub Actions (Win + Ubuntu, Py 3.11/3.13) |
+| **Çevrimdışı Test & CI** | Yeşil | 265 test / 49 dosya (`pytest`), Ruff linter, GitHub Actions (Win + Ubuntu, Py 3.11/3.13) |
 | **Ticarileşme / Ödeme / Hukuk** | Taslak (`[TODO]`) | Ödeme, şirketleşme, sözleşme ve canlı analitik kodda yoktur; uyum çerçevesi `docs/03-legal-and-compliance/` altındadır |
 
 ---
