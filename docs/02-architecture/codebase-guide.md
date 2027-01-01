@@ -1,7 +1,7 @@
 # Kod Tabanı Rehberi (`codebase-guide.md`)
 
 ## TL;DR (AI Hızlı Özet)
-Bu rehber projedeki **25 CLI komutunu**, **12 yerel Web API ucunu**, **3 salt-okunur MCP aracını**, **41 Python kaynak modülünü** (`main.py` + `src/`) ve **3 Web şablon dosyasını** nokta atışı sorumluluklarıyla haritalar.
+Bu rehber projedeki **25 CLI komutunu**, **14 yerel Web API ucunu**, **3 salt-okunur MCP aracını**, **41 Python kaynak modülünü** (`main.py` + `src/`) ve **3 Web şablon dosyasını** nokta atışı sorumluluklarıyla haritalar.
 [Masaüstü başlatıcısı](../../desktop.py) aynı CLI işçilerini ayrı kullanıcı profilinde çalıştırır.
 
 **Bağımlı/İlgili Dosyalar:** [system-architecture.md](system-architecture.md) · [pipelines-and-automation.md](pipelines-and-automation.md) · [STATUS.md](../../STATUS.md) · [main.py](../../main.py)
@@ -22,13 +22,15 @@ Bu rehber projedeki **25 CLI komutunu**, **12 yerel Web API ucunu**, **3 salt-ok
 
 ---
 
-## 2. Yerel Web Kontrol Paneli HTTP API Uçları (`src/preview_report.py` — 12 Uç)
+## 2. Yerel Web Kontrol Paneli HTTP API Uçları (`src/preview_report.py` — 14 Uç)
 
 Sunucu yalnızca `127.0.0.1:8765` (varsayılan) üzerinde çalışır:
 
 | Metod & Yol | İşlev | Güvenlik |
 | :--- | :--- | :--- |
 | `GET /` | Etkileşimli Web Kontrol Paneli HTML (inline CSS/JS, CSP nonce, CSRF token) | Host allowlist + OWASP başlıkları |
+| `GET /api/account` | Yerel profil ve son doğrulama zamanı. Canlı oturum kanıtı değildir. | Loopback |
+| `POST /api/account/reset` | Yönetilen profili aynı dizinde yedeğe taşır | CSRF, açık onay, boş iş kuyruğu ve profil kilidi |
 | `GET /api/status` | DB istatistikleri, tarama imleci, önerilen sonraki adım ve sağlık özeti | Loopback |
 | `GET /api/albums-overview` | Mevcut albümlerin uygunluk/dondurulma durumu ve sayıları | Loopback |
 | `POST /api/albums/eligibility` | Albüm uygunluk (`is_thematic_eligible`) güncellemesi | 4 katmanlı CSRF |
@@ -36,7 +38,7 @@ Sunucu yalnızca `127.0.0.1:8765` (varsayılan) üzerinde çalışır:
 | `GET /api/jobs` | Aktif/geçmiş arka plan CLI işleri ve UTF-8 log akışı | Loopback |
 | `POST /api/jobs/run` | Allowlist CLI aksiyonu veya otopilot zinciri başlatır | 4 katmanlı CSRF + `execute` için nonce |
 | `POST /api/jobs/cancel` | Çalışan arka plan işini iptal eder | 4 katmanlı CSRF |
-| `POST /api/execute-token` | `execute --execute` için 120s ömürlü tek kullanımlık onay jetonu üretir | 4 katmanlı CSRF |
+| `POST /api/execute-token` | `execute --execute` için plan içeriğine veya ayrı otopilot işlemine bağlı 120s ömürlü tek kullanımlık onay jetonu üretir | 4 katmanlı CSRF |
 | `GET /api/search` | FTS5 Türkçe/İngilizce tam metin fotoğraf araması | Loopback + parametreli SQL |
 | `GET /api/analytics` | Kütüphane analitiği, aktivite heatmap SVG ve sağlık skoru | Loopback |
 | `POST /api/rebalance-analyze` & `POST /api/rebalance-apply` | Benzer albümleri analiz eder ve seçili yeniden dengeleme güncellemelerini uygular | 4 katmanlı CSRF |
@@ -95,3 +97,15 @@ Sunucu yalnızca `127.0.0.1:8765` (varsayılan) üzerinde çalışır:
 - [src/smart_albums.py](../../src/smart_albums.py) — Turing-tamamlanmamış allowlist JSON-AST → parametreli SQL dinamik akıllı albüm derleyicisi.
 - [src/video_keyframes.py](../../src/video_keyframes.py) — IG-VLM 2×2 video keyframe ızgara birleştirici + opsiyonel sistem `ffmpeg` çıkarıcısı.
 - `src/backends/` ([base.py](../../src/backends/base.py), [local_fs.py](../../src/backends/local_fs.py), [takeout_importer.py](../../src/backends/takeout_importer.py)) — Google Photos dışında yerel dosya sistemi ve Google Takeout JSON sidecar okuma adaptörleri.
+
+## Hesap ve entegrasyon sınırları
+
+Canlı doğrulama yalnızca açık oturum kontrolünün sonucudur. Ağ hatası oturumun kapandığını kanıtlamaz. Eski veya harici profiller otomatik sahiplenilmez. Yeni yerel profillerde yol, dizin kimliği ve veritabanı kaydı birlikte denetlenir. Sıfırlama Google oturumunu uzaktan iptal etmez. `.browser-backup-*` klasöründe çerezler kalabilir. Bu klasörü paylaşmayın.
+
+| Yol | Kapsam |
+| --- | --- |
+| Mevcut Chrome oturumu | Uygulamanın [izin listesi](../../src/safety.py) ile sınırlı, resmi API kapsamı dışında kalan RPC akışı. |
+| [Picker](https://developers.google.com/photos/picker/guides/sessions) | Kullanıcının seçtiği öğeleri sağlar. Tüm arşivi kendiliğinden taramaz. |
+| [Library API](https://developers.google.com/photos/library/reference/rest/v1/albums/batchAddMediaItems) | Albüme ekleme için hem albümü hem öğeleri uygulama oluşturmuş olmalıdır. |
+
+Resmi API geçişi öncesi [kapsam değişiklikleri](https://developers.google.com/photos/support/updates) ve [OAuth gereksinimleri](https://developers.google.com/photos/overview/authorization) yeniden değerlendirilmelidir.

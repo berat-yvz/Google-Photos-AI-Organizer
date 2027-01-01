@@ -12,7 +12,7 @@ Teknik çekirdek ve çevrimdışı test kapısı büyük ölçüde tamamlanmış
 
 ### Teknik & Kalite
 - [x] `ruff check src tests main.py` sıfır hatayla geçiyor.
-- [x] `pytest -v` (230 çevrimdışı test / 47 dosya) sıfır canlı API ile geçiyor.
+- [x] `pytest -v` (263 çevrimdışı test / 49 dosya) sıfır canlı API ile geçiyor.
 - [x] Altın-set değerlendirme regresyon kapısı (`tests/fixtures/baseline_metrics.json`) CI'da aktif.
 - [x] Tüm aktif `.md` dokümanlarında 0 kırık iç link, 0 eksik `## TL;DR`, 0 gizli anahtar sızıntısı.
 - [ ] Çalışma ağacındaki bekleyen değişikliklerin temiz commit'lerle `main` dalına alınması ve GitHub Actions CI'ın (Win + Ubuntu, Py 3.11/3.13) yeşil doğrulanması.

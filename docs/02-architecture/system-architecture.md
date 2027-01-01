@@ -13,8 +13,8 @@ GPU/PyTorch gerektirmez (Python 3.11+, 4–8 GB RAM); Google Fotoğraflar ile a�
 ```mermaid
 flowchart TD
     subgraph UI["Kullanıcı & Ajan Arayüz Katmanı"]
-        CLI["CLI: main.py (23 Typer Komutu)"]
-        WEB["Yerel Web Kontrol Paneli (127.0.0.1:8765, 12 API Ucu)"]
+        CLI["CLI: main.py (25 Typer Komutu)"]
+        WEB["Yerel Web Kontrol Paneli (127.0.0.1:8765, 14 API Ucu)"]
         MCP["Salt-Okunur MCP Sunucusu (3 Araç)"]
     end
 
@@ -67,7 +67,7 @@ Aşağıdaki sürümler [pyproject.toml](../../pyproject.toml), [requirements.tx
 | **Dayanıklılık** | `tenacity` | `>=9.0.0` | `9.1.4` | Yeniden deneme & üstel geri çekilme |
 | **CLI & Arayüz** | `typer` / `rich` | `>=0.12.5` / `>=13.9.0` | `0.29.3` / `15.0.0` | 25 CLI komutu, ilerleme çubukları ve tablolar |
 | **Opsiyonel Ölçek** | `usearch` (`[scale]`) | `>=2.16.0` | Opsiyonel | Büyük kütüphanelerde (`>=5000`) yaklaşık komşu (ANN) |
-| **Kalite & Test** | `pytest` / `pytest-asyncio` / `ruff` | `>=8.3` / `>=0.24` / `>=0.8` | `9.2.0` / kurulu / `0.17.6` | 241 çevrimdışı test & statik lint |
+| **Kalite & Test** | `pytest` / `pytest-asyncio` / `ruff` | `>=8.3` / `>=0.24` / `>=0.8` | `9.2.0` / kurulu / `0.17.6` | 263 çevrimdışı test & statik lint |
 
 ---
 

@@ -19,9 +19,9 @@ Ayrıntı gerektiğinde yalnızca ilgili uzman dokümana atlayın; tüm kod taba
 - **Modeller (`config.yaml`):** Vision `gemini-3.5-flash-lite` (fallback: `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemma-4-31b-it`; yerel VLM: `gemma4:e4b`), Text/Judge/Naming `gemma-4-31b-it`, Embedding `gemini-embedding-001` (`768` MRL) / `ollama` (`bge-m3`) / `local_tfidf`.
 
 ## 3. Mimari Özet & Yüzeyler
-- **Kod Ölçeği:** 41 Python kaynak dosyası (`main.py` + `src/`), 3 Web şablonu (`src/templates/preview.{html,css,js}`), 48 test dosyası (**243 çevrimdışı test**), 94 kaynakça belgesi (`kaynakca/`, 87 alan / 288 konu / `K-001`–`K-187`).
+- **Kod Ölçeği:** 41 Python kaynak dosyası (`main.py` + `src/`), 3 Web şablonu (`src/templates/preview.{html,css,js}`), 49 test dosyası (**263 çevrimdışı test**), 94 kaynakça belgesi (`kaynakca/`, 87 alan / 288 konu / `K-001`–`K-187`).
 - **25 CLI Komutu (`main.py`):** `init-login`, `import-takeout`, `smart-albums`, `scan`, `sync-albums`, `sync-people`, `audit-albums`, `geo-enrich`, `analyze`, `plan`, `preview`, `ui`, `execute`, `status`, `setup`, `compare-plans`, `backfill-metadata`, `backfill-taxonomy`, `cleanup`, `doctor`, `estimate`, `export`, `verify-archive`, `mcp`, `run`.
-- **12 Loopback HTTP API Ucu (`127.0.0.1:8765`, `src/preview_report.py`):** `/api/status`, `/api/save-plan`, `/api/jobs`, `/api/jobs/run`, `/api/jobs/cancel`, `/api/execute-token`, `/api/search`, `/api/analytics`, `/api/albums-overview`, `/api/albums/eligibility`, `/api/rebalance-analyze`, `/api/rebalance-apply`.
+- **14 Loopback HTTP API Ucu (`127.0.0.1:8765`, `src/preview_report.py`):** `/api/account`, `/api/account/reset`, `/api/status`, `/api/save-plan`, `/api/jobs`, `/api/jobs/run`, `/api/jobs/cancel`, `/api/execute-token`, `/api/search`, `/api/analytics`, `/api/albums-overview`, `/api/albums/eligibility`, `/api/rebalance-analyze`, `/api/rebalance-apply`.
 - **3 Salt-Okunur MCP Aracı (`src/mcp_server.py`):** `search_photos`, `list_albums`, `get_library_stats`.
 - **14 SQLite WAL Tablosu (`src/db_schema.py`, Şema v4):** `albums`, `album_photos`, `photos`, `vision_analyses`, `plan_actions`, `scan_state`, `people_clusters`, `photo_people`, `user_feedback`, `api_usage_log`, `llm_decision_cache`, `pending_micro_clusters`, `library_health_snapshots`, `vision_fts` (+ 11 indeks, 3 FTS5 trigger, Türkçe karakter katlama).
 

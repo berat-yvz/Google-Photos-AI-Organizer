@@ -7,11 +7,13 @@
 **Dil / Language:** Türkçe | [English](README.en.md)
 
 ## TL;DR (AI Hızlı Özet)
-Google Fotoğraflar kütüphanenizi tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve kişi/evcil hayvan temalı albümlere ayıran, GPU gerektirmeyen, yerel öncelikli Python CLI (**25 komut**) + yerel Web Kontrol Paneli (**12 API ucu**) + salt-okunur MCP sunucusu (**3 araç**) platformudur.
-SQLite WAL (**14 tablo + FTS5**), allowlist korumalı yıkıcı-olmayan `batchexecute` RPC (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planlayıcı ve **243 çevrimdışı test** (48 dosya) ile çalışır.
+Google Fotoğraflar kütüphanenizi tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve kişi/evcil hayvan temalı albümlere ayıran, GPU gerektirmeyen, yerel öncelikli Python CLI (**25 komut**) + yerel Web Kontrol Paneli (**14 API ucu**) + salt-okunur MCP sunucusu (**3 araç**) platformudur.
+SQLite WAL (**14 tablo + FTS5**), allowlist korumalı yıkıcı-olmayan `batchexecute` RPC (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planlayıcı ve **263 çevrimdışı test** (49 dosya) ile çalışır.
 Bağımsız, açık kaynaklı (MIT) bir üçüncü parti araçtır; Google LLC ile ilişkisi yoktur.
 
 **Bağımlı/İlgili Dosyalar:** [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/README.md](docs/README.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [kaynakca/README.md](kaynakca/README.md)
+
+[Sentetik arşivler](docs/02-architecture/scale-validation.md) · [SQLite ve 100K panel](docs/02-architecture/round2.md) · [Yerel pilot ve Windows paketi](docs/02-architecture/round3.md)
 
 ---
 
@@ -465,7 +467,7 @@ Google-Photos-AI-Organizer/
 ├── src/                         # 40 Python çekirdek modülü + 3 Web UI şablonu (preview.{html,css,js})
 │   ├── backends/                # Pluggable Local FS ve Google Takeout arka uç adaptörleri
 │   └── templates/               # Çevrimdışı uyumlu, tr/en i18n, Light/Dark Web Kontrol Paneli
-├── tests/                       # Çevrimdışı pytest test paketi (243 test, 48 dosya) + fixtures/baseline_metrics.json
+├── tests/                       # Çevrimdışı pytest test paketi (263 test, 49 dosya) + fixtures/baseline_metrics.json
 └── data/                        # Yerel çalışma verileri (.gitignore'da: organizer.db, plan.json, .cache/, .browser_profile/)
 ```
 
@@ -486,7 +488,7 @@ Google-Photos-AI-Organizer/
 | :--- | :--- | :--- |
 | **AI İşletim Sistemi** | [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/04-ai-context/MASTER-PROMPT.md](docs/04-ai-context/MASTER-PROMPT.md) | Görev → dosya yönlendirme, 8 departmanlı ajan SOP'leri (`docs/00-agents/`) ve minimum tokenlı bağlam |
 | **Ürün & Tasarım** | [docs/01-product/project-overview.md](docs/01-product/project-overview.md) · [brand-and-design-system.md](docs/01-product/brand-and-design-system.md) | Ürün tezi, personalar, dürüst rakip analizi, HEX/RGBA Light/Dark tasarım sistemi |
-| **Teknik Mimari** | [docs/02-architecture/system-architecture.md](docs/02-architecture/system-architecture.md) · [adr-log.md](docs/02-architecture/adr-log.md) | Katmanlı mimari, 14 tablolu ERD, 25 CLI / 12 API / 3 MCP rehberi, ADR-001..009 |
+| **Teknik Mimari** | [docs/02-architecture/system-architecture.md](docs/02-architecture/system-architecture.md) · [adr-log.md](docs/02-architecture/adr-log.md) | Katmanlı mimari, 14 tablolu ERD, 25 CLI / 14 API / 3 MCP rehberi, ADR-001..009 |
 | **Hukuk & Gizlilik** | [SECURITY.md](SECURITY.md) · [docs/03-legal-and-compliance/data-privacy-and-kvkk.md](docs/03-legal-and-compliance/data-privacy-and-kvkk.md) | KVKK/GDPR veri envanteri, Google ToS sınırları, ticari Go-Live kontrol listesi |
 | **Araştırma & RAG** | [kaynakca/README.md](kaynakca/README.md) · [kaynakca/KATALOG.md](kaynakca/KATALOG.md) | 87 alan, 288 konu (`K-001`–`K-187`), 3 kademeli kaynak güvenilirliği ve YAML şablonları |
 
@@ -508,7 +510,7 @@ Projenin algoritmik ve mimari gelişimini sistematik olarak desteklemek için de
 
 ### Çevrimdışı Test Paketi & CI
 
-Projedeki tüm fazları kapsayan **243 birim ve entegrasyon testi** (`pytest`, 48 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
+Projedeki tüm fazları kapsayan **263 birim ve entegrasyon testi** (`pytest`, 49 test dosyası) ve `ruff check` kontrolleri Google hesabına veya canlı Gemini API anahtarına ihtiyaç duymadan tamamen çevrimdışı çalışır ve [.github/workflows/ci.yml](.github/workflows/ci.yml) üzerinden Python 3.11 & 3.13 ortamlarında otomatik doğrulanır:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

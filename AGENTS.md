@@ -11,7 +11,7 @@ Kod değişikliği sonrası `ruff check src tests main.py` ve `pytest -v` kapıs
 
 ## 1. Proje Özeti
 
-**Google Photos AI Organizer** (`v1.0.0`, MIT Lisansı), Google Fotoğraflar kütüphanelerini tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve sosyal bağlam temalı albümlere ayıran, yerel-öncelikli (local-first), kaldığı yerden devam edebilen (resumable) bir Python CLI (25 komut) + yerel Web Kontrol Paneli (12 API ucu) + salt-okunur MCP sunucusu (3 araç) platformudur. Google Photos Library API'nin 31 Mart 2025 sonrası `photoslibrary.readonly` kısıtına takılmadan, açık Chrome oturumu içinden yalnızca allowlist kapsamındaki RPC çağrılarını çalıştırır ve fotoğraf silme/arşivleme/albümden çıkarma işlemlerini kod seviyesinde kalıcı olarak engeller (`src/safety.py`).
+**Google Photos AI Organizer** (`v1.0.0`, MIT Lisansı), Google Fotoğraflar kütüphanelerini tarih klasörleri yerine konu, mekân, seyahat, etkinlik ve sosyal bağlam temalı albümlere ayıran, yerel-öncelikli (local-first), kaldığı yerden devam edebilen (resumable) bir Python CLI (25 komut) + yerel Web Kontrol Paneli (14 API ucu) + salt-okunur MCP sunucusu (3 araç) platformudur. Google Photos Library API'nin 31 Mart 2025 sonrası `photoslibrary.readonly` kısıtına takılmadan, açık Chrome oturumu içinden yalnızca allowlist kapsamındaki RPC çağrılarını çalıştırır ve fotoğraf silme/arşivleme/albümden çıkarma işlemlerini kod seviyesinde kalıcı olarak engeller (`src/safety.py`).
 
 ---
 
@@ -64,7 +64,7 @@ Bir göreve başlarken tüm repoyu tarama; önce yalnızca satırdaki dosyaları
 # Linter (0 hata zorunlu)
 .\.venv\Scripts\ruff.exe check src tests main.py
 
-# Çevrimdışı test paketi (243 test, 48 dosya)
+# Çevrimdışı test paketi (263 test, 49 dosya)
 .\.venv\Scripts\python.exe -m pytest -v
 
 # Sağlık & CLI kontrolü

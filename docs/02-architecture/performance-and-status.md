@@ -2,10 +2,14 @@
 
 ## TL;DR (AI Hızlı Özet)
 Sistem 4–8 GB RAM'li standart bilgisayarlarda GPU olmadan 200K+ fotoğraf ölçeğini hedefleyecek şekilde SQLite WAL + 11 bileşik indeks + MRL 768 vektörler + `llm_decision_cache` + seyrek kümeleme (`sparse_clustering_threshold: 5000`) ile optimize edilmiştir.
-241 çevrimdışı test ve altın-set regresyon kapısı (`baseline_metrics.json`) aktiftir; gerçek 100K+ yük/süre benchmarkları henüz canlı ortamda ölçülmediği için `[TODO]` olarak işaretlenmiştir.
-WP-4.3/4.4 modülleri bağlıdır. Gerçek arşivlerde bellek ve kalite doğrulaması bekleniyor.
+263 çevrimdışı test ve altın-set regresyon kapısı (`baseline_metrics.json`) aktiftir; gerçek 100K+ yük/süre benchmarkları henüz canlı ortamda ölçülmediği için `[TODO]` olarak işaretlenmiştir.
+WP-4.3/4.4 modülleri bağlıdır. İzole yerel pilot tamamlandı. Bağımsız etiketlerle doğrulama bekliyor.
 
 **Bağımlı/İlgili Dosyalar:** [STATUS.md](../../STATUS.md) · [system-architecture.md](system-architecture.md) · [tests/fixtures/baseline_metrics.json](../../tests/fixtures/baseline_metrics.json) · [kaynakca/GELISTIRME_ONERILERI.md](../../kaynakca/GELISTIRME_ONERILERI.md)
+
+- [v1.2 üçüncü tur](round3.md) yerel örneklemde kümeleme karşılaştırmasını ve Chrome bellek ölçümünü kapsar. Büyük önizlemeler JPEG bloklarını ihtiyaç oldukça okur.
+- [v1.2 ikinci tur](round2.md) SQLite toplu yazımı, katı kümeleme eşiği ve 100K çevrimdışı panel ölçümlerini kapsar.
+- [v1.2 sentetik ölçümleri](scale-validation.md) tamamlandı. 18 koşuda aynı ölçekteki küme üyelikleri korundu. 100K kalite hesabı medyanı 11,128 saniyeden 0,399 saniyeye indi.
 
 ---
 
@@ -34,7 +38,7 @@ WP-4.3/4.4 modülleri bağlıdır. Gerçek arşivlerde bellek ve kalite doğrula
 
 ## 3. Değerlendirme, Regresyon ve Yük Testi Durumu
 
-- **Çevrimdışı Birim & Entegrasyon Testleri:** **241 test / 48 dosya** (`pytest -v`), ~100% çevrimdışı ve deterministik.
+- **Çevrimdışı Birim & Entegrasyon Testleri:** **263 test / 49 dosya** (`pytest -v`), ~100% çevrimdışı ve deterministik.
 - **Altın-Set Regresyon Kapısı (`src/offline_eval.py`, `tests/test_golden_eval_regression.py`):** [tests/fixtures/baseline_metrics.json](../../tests/fixtures/baseline_metrics.json) eşiklerine karşı ARI, AMI, Homogeneity, Completeness ve V-Measure regresyonu CI'da otomatik denetlenir.
 - **Gerçek Büyük Ölçek (50K–200K Fotoğraf) Uçtan Uca Yük / Süre Benchmarkı:** `[TODO: 50K/100K/200K sentetik veya gerçek kütüphane üzerinde p50/p95 plan süresi, pik RAM ve SQLite FTS5 sorgu gecikmesi ölçülüp kaydedilecek]`
 

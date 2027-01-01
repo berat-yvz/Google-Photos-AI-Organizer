@@ -31,9 +31,12 @@ Akademik literatür ve araştırma kartları çifte kopya oluşturulmadan [kayna
 
 ### 02 — Teknik Mimari, Kod, Pipeline, Performans & ADR
 - [system-architecture.md](02-architecture/system-architecture.md) — Katmanlı mimari Mermaid diyagramı, paket sürümleri, 14 tablolu ERD ve güvenlik katmanları
-- [codebase-guide.md](02-architecture/codebase-guide.md) — 23 CLI komutu, 12 HTTP API ucu, 3 MCP aracı ve 40 Python modülü rehberi
+- [codebase-guide.md](02-architecture/codebase-guide.md) — 25 CLI komutu, 14 HTTP API ucu, 3 MCP aracı ve 41 Python modülü rehberi
 - [pipelines-and-automation.md](02-architecture/pipelines-and-automation.md) — Faz 0–4, hibrit VLM/embedding, otopilot, export ve CI akış diyagramları
 - [performance-and-status.md](02-architecture/performance-and-status.md) — Önbellek/TTL stratejisi, gözlemlenebilirlik, altın-set eval ve önceliklendirilmiş teknik borçlar
+- [Sentetik arşivler](02-architecture/scale-validation.md) — 1K, 10K ve 100K kayıtla 18 ölçüm
+- [SQLite ve 100K panel](02-architecture/round2.md) — Toplu yazma, karma temalar ve tarayıcı gecikmeleri
+- [Yerel pilot ve Windows paketi](02-architecture/round3.md) — Kümeleme eşikleri, Chrome belleği ve paket doğrulaması
 - [adr-log.md](02-architecture/adr-log.md) — Kod tabanından çıkarılmış gerçek Mimari Karar Kayıtları (ADR-001..ADR-009) + şablon
 
 ### 03 — Hukuk, Gizlilik & Ticari Çıkış Hazırlığı

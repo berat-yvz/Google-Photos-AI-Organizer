@@ -1,7 +1,7 @@
 # CONTRIBUTING.md — Katkı ve Geliştirme Kılavuzu
 
 ## TL;DR (AI Hızlı Özet)
-Katkılar MIT lisansı altında kabul edilir; her PR öncesi `ruff check src tests main.py` ve `pytest -v` (230 çevrimdışı test) sıfır hatayla geçmelidir.
+Katkılar MIT lisansı altında kabul edilir; her PR öncesi `ruff check src tests main.py` ve `pytest -v` (263 çevrimdışı test) sıfır hatayla geçmelidir.
 Yıkıcı Google Photos RPC'si eklenmesi, tarih bazlı albüm üretimi, gizlilik varsayılanlarının zayıflatılması veya canlı API/hesap gerektiren test yazılması kesinlikle kabul edilmez.
 Yeni özellik veya mimari karar eklerken ilgili `docs/` dosyalarını, [STATUS.md](STATUS.md) ve [CHANGELOG.md](CHANGELOG.md) kayıtlarını güncelleyin.
 
