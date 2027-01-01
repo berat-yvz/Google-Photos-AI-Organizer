@@ -2028,7 +2028,13 @@ class Database:
             (str(mk), str(ft), ak, str(at or "").strip())
             for mk, ft, ak, at in entries
         ]
-        with self.conn:
+        with self.write_transaction():
+            # SQLite timestamps have second resolution. Replace the previous decision
+            # so a rapid A -> B -> A round trip cannot leave B as the winner.
+            self.conn.executemany(
+                "DELETE FROM user_feedback WHERE media_key=? AND feedback_type IN ('prefer_album','exclude')",
+                [(mk,) for mk, ft, _, _ in cleaned if ft in ("prefer_album", "exclude")],
+            )
             self.conn.executemany(
                 """
                 INSERT INTO user_feedback (
@@ -2067,10 +2073,28 @@ class Database:
                 preferred.pop(mk, None)
             elif ft == "prefer_album" and at:
                 preferred[mk] = (ak, at)
+                if mk in rejected:
+                    rejected[mk].discard(at.lower())
                 excluded.discard(mk)
             elif ft == "reject_album" and at:
                 rejected.setdefault(mk, set()).add(at.lower())
         return preferred, rejected, excluded
+
+    def organized_feedback_vectors(self, model: str, dim: int) -> dict[str, bytes]:
+        """Load at most 512 compatible, explicitly corrected examples outside the queue."""
+        rows = self.conn.execute(
+            """
+            SELECT f.media_key, v.embedding_blob
+            FROM user_feedback f JOIN photos p USING(media_key)
+            JOIN vision_analyses v USING(media_key)
+            WHERE p.status='organized' AND p.is_owned=1 AND p.is_archived=0 AND v.is_noise=0
+              AND f.feedback_type='prefer_album' AND v.embedding_model=?
+              AND v.embedding_dim=? AND length(v.embedding_blob)=?
+            ORDER BY f.created_at DESC, f.rowid DESC LIMIT 512
+            """,
+            (model, dim, 4 * dim),
+        )
+        return {row["media_key"]: row["embedding_blob"] for row in rows}
 
     def log_api_usage(
         self,

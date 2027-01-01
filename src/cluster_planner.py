@@ -29,6 +29,7 @@ from src.clustering import (
     _dominant_non_other_domain,
     cluster_large_scale_vectors,
     consolidate_micro_clusters,
+    density_threshold,
 )
 from src.clustering import (
     _has_trip_cannot_link_conflict as _has_trip_cannot_link_conflict,
@@ -1799,26 +1800,35 @@ def run_plan(
         if config.clustering.enable_rocchio_tip_feedback and album_centroids and (
             preferred_by_media or rejected_titles_by_media
         ):
+            # TF-IDF bases change on every fit. Only stable models may reuse
+            # completed photos as examples, never as new plan actions.
+            examples = dict(photo_vectors)
+            if eff_provider != "local_tfidf":
+                dim = len(next(iter(album_centroids.values())))
+                for mk, blob in db.organized_feedback_vectors(eff_emb_model, dim).items():
+                    vec = unpack_vector(blob)
+                    if mk in preferred_by_media and np.isfinite(vec).all() and np.linalg.norm(vec) > 0:
+                        examples.setdefault(mk, normalize_vector(vec))
             pos_vecs_by_album: dict[str, list[np.ndarray]] = {}
             neg_vecs_by_album: dict[str, list[np.ndarray]] = {}
             for fb_mk, (fb_akey, fb_title) in preferred_by_media.items():
-                if fb_mk not in photo_vectors:
+                if fb_mk not in examples:
                     continue
                 target_k = album_key_by_title_lower.get(fb_title.lower()) or (
                     fb_akey if fb_akey in album_centroids else None
                 )
                 if target_k is not None:
                     pos_vecs_by_album.setdefault(_resolve_canonical_album_key(target_k), []).append(
-                        photo_vectors[fb_mk]
+                        examples[fb_mk]
                     )
             for fb_mk, rej_titles in rejected_titles_by_media.items():
-                if fb_mk not in photo_vectors:
+                if fb_mk not in examples:
                     continue
                 for rt in rej_titles:
                     rk = album_key_by_title_lower.get(rt.lower())
                     if rk is not None:
                         neg_vecs_by_album.setdefault(_resolve_canonical_album_key(rk), []).append(
-                            photo_vectors[fb_mk]
+                            examples[fb_mk]
                         )
             if pos_vecs_by_album or neg_vecs_by_album:
                 album_centroids = apply_damped_rocchio_feedback(
@@ -2331,6 +2341,8 @@ def run_plan(
                         return tail_min
                 return effective_min_album_size
 
+            adaptive = config.clustering.adaptive_cluster_thresholds
+            target_cuts: dict[str, float] = {}
             large_idx = 1
             micro_idx = 1
             for _, members in sorted(raw_clusters.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -2350,6 +2362,7 @@ def run_plan(
                             min_album_size=cluster_min_size,
                             min_cohesion=min_cohesion,
                             min_member_sim=min_member_sim,
+                            adaptive=adaptive,
                         )
                         if not kept:
                             cid = f"C{len(cohesion_rejected_clusters) + 1}"
@@ -2371,6 +2384,10 @@ def run_plan(
                     )
                     large_clusters[cid] = members
                     large_centroids[cid] = centroid
+                    if adaptive:
+                        # Freeze the estimate before incremental merges to avoid order drift.
+                        sims = np.array([np.dot(stage3_vectors[r["media_key"]], centroid) for r in members])
+                        target_cuts[cid] = density_threshold(sims, stage3_merge_threshold)
                     large_archetypes[cid] = (arch, arch_meta)
                 else:
                     centroid = normalize_vector(
@@ -2445,6 +2462,8 @@ def run_plan(
                     ):
                         continue
                     sim = float(np.dot(m_centroid, u_centroid))
+                    if stage3_merge_threshold <= sim < target_cuts.get(u_id, stage3_merge_threshold):
+                        continue
                     if sim > best_sim:
                         best_sim = sim
                         best_target_type = "umbrella"
@@ -2596,6 +2615,7 @@ def run_plan(
                                     min_album_size=m_min_size,
                                     min_cohesion=min_cohesion,
                                     min_member_sim=min_member_sim,
+                                    adaptive=adaptive,
                                 )
                             if kept_comb:
                                 c_arch, c_arch_meta = infer_cluster_archetype(

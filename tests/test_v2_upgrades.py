@@ -293,6 +293,25 @@ def test_medoid_diversity_sampling_and_user_feedback_loop(tmp_path: Path, monkey
     assert by_k2["UF_MOVE"].target_album_key == "ALB_WORK"
     assert by_k2["UF_EXCL"].action_type == "skip"
 
+    with Database(cfg.paths.db_path) as db:
+        for title in ("Coffee", "Work", "Coffee"):
+            db.record_user_feedback_batch([("UF_MOVE", "prefer_album", None, title)])
+            if title == "Work":
+                db.record_user_feedback_batch([("UF_MOVE", "reject_album", None, "Coffee")])
+        preferred, rejected, excluded = db.get_user_feedback_maps()
+        assert preferred["UF_MOVE"][1] == "Coffee" and "coffee" not in rejected["UF_MOVE"]
+        assert "UF_EXCL" in excluded
+        blob = pack_vector(_unit([1.0, 0.0, 0.0, 0.0]))
+        db.update_photo_embeddings_batch([(blob, "UF_MOVE")], embedding_model="stable", embedding_dim=4)
+        with db.conn:
+            db.conn.execute("UPDATE photos SET status='organized' WHERE media_key='UF_MOVE'")
+        assert db.organized_feedback_vectors("stable", 4) == {"UF_MOVE": blob}
+        assert not db.organized_feedback_vectors("stable", 3)
+        assert not db.organized_feedback_vectors("other", 4)
+        with db.conn:
+            db.conn.execute("UPDATE photos SET status='sensitive_excluded' WHERE media_key='UF_MOVE'")
+        assert not db.organized_feedback_vectors("stable", 4)
+
 
 def test_estimate_setup_selective_execute_backup_compare_and_preview_pro(
     tmp_path: Path, monkeypatch
