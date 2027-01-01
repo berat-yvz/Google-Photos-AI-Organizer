@@ -147,14 +147,32 @@ def test_readme_references_test_count_and_no_stale_local_uris() -> None:
     root = Path(__file__).resolve().parent.parent
     readme_txt = (root / "README.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_txt
-    assert "263 birim ve entegrasyon testi" in readme_txt
+    assert "265 birim ve entegrasyon testi" in readme_txt
     assert "MIT Lisansı" in readme_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_txt
     assert "[English](README.en.md)" in readme_txt
 
     readme_en_txt = (root / "README.en.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_en_txt
-    assert "263 unit and integration tests" in readme_en_txt
+    assert "265 unit and integration tests" in readme_en_txt
     assert "[MIT License](LICENSE)" in readme_en_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_en_txt
     assert "[Türkçe](README.md)" in readme_en_txt
+
+
+def test_candidate_version_and_clean_windows_job():
+    import pytest
+    import yaml
+
+    from src import __version__
+    from tools.windows_candidate import version_info
+
+    display, resource = version_info(52)
+    assert display == f"{__version__}.52"
+    assert "filevers=(1, 2, 0, 52)" in resource
+    with pytest.raises(ValueError):
+        version_info(65536)
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["clean-windows"]["needs"] == "desktop"
+    assert "tools.windows_candidate" in str(jobs["desktop"]["steps"])

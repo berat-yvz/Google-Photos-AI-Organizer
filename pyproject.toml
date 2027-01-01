@@ -1,6 +1,6 @@
 [project]
 name = "google-photos-ai-organizer"
-version = "1.0.0"
+version = "1.2.0rc1"
 description = "Non-destructive, privacy-first thematic album organizer for Google Photos"
 readme = "README.md"
 license = { text = "MIT" }
