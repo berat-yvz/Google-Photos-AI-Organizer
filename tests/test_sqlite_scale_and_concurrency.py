@@ -23,6 +23,13 @@ from src.maintenance import run_doctor
 from src.models import PlanActionItem, PlanDocument, RpcAlbum, RpcLibraryItem
 
 
+def test_ascii_and_turkish_search_folding() -> None:
+    from src.db_schema import fold_turkish_search_text
+
+    assert fold_turkish_search_text("ISTANBUL I/2") == "istanbul i/2"
+    assert fold_turkish_search_text("İSTANBUL Çığ") == "istanbul cig"
+
+
 def test_sqlite_user_version_fast_path_and_legacy_upgrade(tmp_path: Path) -> None:
     db_path = tmp_path / "organizer.db"
 
@@ -286,3 +293,22 @@ async def test_executor_graceful_shutdown_drain_commits_active_batch_and_doctor_
     assert diag["schema_version"] == CURRENT_SCHEMA_VERSION
     assert diag["pipeline_locked"] is False
     assert diag["unfinished_plan_pending"] == 2
+
+
+def test_bulk_analysis_fts_chunk_boundary_and_transaction_rollback(tmp_path):
+    from benchmarks.round2 import populate
+
+    with Database(tmp_path / "batch.db") as db:
+        with pytest.raises(RuntimeError, match="abort"), db.write_transaction():
+            populate(db, 129, 8, True)
+            raise RuntimeError("abort")
+        assert db.get_scan_state("cursor") is None
+        assert db.conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0
+        populate(db, 129, 8, True)
+        assert db.conn.execute("SELECT count(*) FROM vision_fts WHERE vision_fts MATCH 'yuruyus'").fetchone()[0] == 129
+        record = dict(media_key="m000064", visual_summary="Işık", theme="gece", tags=[],
+                      suggested_album="Sokak", confidence=0.8)
+        db.save_vision_analyses_batch([record, dict(record, visual_summary="Köprü")])
+        assert db.conn.execute("SELECT count(*) FROM vision_fts WHERE vision_fts MATCH 'kopru'").fetchone()[0] == 1
+        assert db.conn.execute("SELECT count(*) FROM vision_fts WHERE vision_fts MATCH 'yuruyus'").fetchone()[0] == 128
+        assert db.conn.execute("SELECT count(*) FROM vision_analyses WHERE embedding_blob IS NULL").fetchone()[0] == 1

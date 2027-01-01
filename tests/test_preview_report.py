@@ -427,3 +427,84 @@ def test_priority_review_lightbox_follows_sorted_cards(tmp_path: Path) -> None:
             assert image.get_attribute("alt") == "Rocky summit"
         finally:
             browser.close()
+
+
+def test_compact_panel_pages_undo_and_lightbox(tmp_path):
+    path = tmp_path / "large.html"
+    doc = PlanDocument(
+        plan_run_id="large", generated_at="2026-01-01", total_photos=4500,
+        actions=[
+            PlanActionItem(media_key=f"k{i}", dedup_key=f"d{i}", action_type="create_and_add",
+                           target_album_title=f"Garden {i // 500}", reason="İz 🌿 </script> & <tag>")
+            for i in range(4500)
+        ],
+    )
+    with Database(tmp_path / "panel.db") as db:
+        for i, color in ((0, "red"), (64, "green"), (4240, "blue")):
+            thumb = tmp_path / f"thumb{i}.jpg"
+            Image.new("RGB", (20, 20), color).save(thumb)
+            db.upsert_photos_batch([RpcLibraryItem(media_key=f"k{i}", dedup_key=f"d{i}", thumbnail_url="")])
+            with db.conn:
+                db.conn.execute("UPDATE photos SET thumb_path=? WHERE media_key=?", (str(thumb), f"k{i}"))
+        generate_plan_preview_html(doc, db, path, language="en")
+        live = tmp_path / "live.html"
+        generate_plan_preview_html(doc, db, live, serve_mode=True, csp_nonce="testnonce")
+        served = live.read_text(encoding="utf-8")
+        assert 'id="jpeg-' not in served and "thumb4240.jpg" in served
+        assert 'nonce="testnonce" type="application/json"' in served
+    html = path.read_text(encoding="utf-8")
+    assert "</script> & <tag>" not in html and "k4499" in html
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(channel="chrome")
+        except BrowserError as exc:
+            if "distribution 'chrome' is not found" in str(exc):
+                pytest.skip("Requires local Chrome")
+            raise
+        try:
+            page = browser.new_page(offline=True)
+            page.set_default_timeout(5000)
+            page.goto(path.as_uri())
+            assert page.locator("script.plan-rows").count() == 0
+            assert page.locator("#jpeg-1").count() == 1
+            image_src = page.locator("#jpeg-66").text_content()
+            assert image_src.startswith("data:image/jpeg;base64,")
+            page.locator("#folio-switch").click()
+            assert page.locator(".photo-card").count() == 384
+            page.locator(".sheet-pages").first.locator("button").last.click()
+            assert page.locator(".album-title").all_text_contents() == ["Garden 8"]
+            page.get_by_text("Browse pages", exact=True).click()
+            page.locator("section .sheet-pages button").last.click()
+            assert page.locator(".photo-card").count() == 240
+            page.locator(".card-include-btn").first.click()
+            assert page.locator(".photo-card.excluded").count() == 1
+            page.locator("#undo-btn").click()
+            assert page.locator(".photo-card.excluded").count() == 0
+            page.locator(".photo-frame").first.click()
+            assert page.locator("#lb-link").get_attribute("href").endswith("/k4240")
+            assert page.locator("#lb-img").get_attribute("src") == image_src
+            assert "İz 🌿 </script> & <tag>" in page.locator("#lightbox").text_content()
+        finally:
+            browser.close()
+
+
+def test_large_silhouette_keeps_outlier_and_nearest_album(tmp_path):
+    from src.preview_report import compute_plan_silhouette_scores
+
+    actions = []
+    with Database(tmp_path / "large.db") as db:
+        from benchmarks.round2 import populate
+
+        populate(db, 4002, 2, True)
+        a, b = np.eye(2, dtype=np.float32)
+        blobs = []
+        for i in range(4002):
+            key = f"m{i:06}"
+            actions.append(PlanActionItem(media_key=key, dedup_key=key, action_type="create_and_add",
+                                          target_album_title="A" if i < 2001 else "B"))
+            blobs.append(((a if 0 < i < 2001 else b).tobytes(), key))
+        db.update_photo_embeddings_batch(blobs)
+        doc = PlanDocument(plan_run_id="s", generated_at="now", total_photos=len(actions), actions=actions)
+        scores = compute_plan_silhouette_scores(doc, db)
+        assert scores["m000000"] == (-1.0, "B")
+        assert scores["m004001"] == (1.0, "A")

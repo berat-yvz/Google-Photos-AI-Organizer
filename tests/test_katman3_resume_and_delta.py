@@ -180,3 +180,28 @@ def test_run_scan_resume_cursor_and_protected_skip(tmp_path: Path) -> None:
     assert pages_seen[0] is None
     assert res3["skipped_already_processed"] == 3
     assert res3["queued"] == 1  # Re-queues M4 (pending) after skipping M1..M3 (protected)
+
+
+def test_failed_scan_does_not_advance_cursor_or_commit_rows(tmp_path, monkeypatch):
+    import pytest
+
+    cfg = _make_test_config(tmp_path)
+    key = f"library_scan_cursor:{cfg.scan.library_source}"
+
+    class Scan:
+        async def get_library_page(self, **kwargs):
+            return [RpcLibraryItem(media_key="photo", dedup_key="key", thumbnail_url="")], "next", None
+
+    original = Database.set_scan_state
+
+    def fail(db, name, value):
+        original(db, name, value)
+        if name == key:
+            raise RuntimeError("injected interruption")
+
+    monkeypatch.setattr(Database, "set_scan_state", fail)
+    with pytest.raises(RuntimeError, match="injected interruption"):
+        asyncio.run(run_scan(cfg, limit=1, sync_albums=False, resume=True, rpc_client=Scan()))
+    with Database(cfg.paths.db_path) as db:
+        assert db.get_scan_state(key) is None
+        assert db.conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0

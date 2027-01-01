@@ -94,7 +94,7 @@ def _seed_photos_and_plan(cfg: AppConfig, actions: list[PlanActionItem], albums:
 
 
 @pytest.mark.asyncio
-async def test_dry_run_makes_zero_rpc_calls(tmp_path: Path):
+async def test_dry_run_makes_zero_rpc_calls(tmp_path: Path, monkeypatch):
     cfg = _make_test_config(tmp_path)
     actions = [
         PlanActionItem(
@@ -109,6 +109,9 @@ async def test_dry_run_makes_zero_rpc_calls(tmp_path: Path):
 
     summary = await run_execute(cfg, execute=False, jitter_range=(0.0, 0.0), rpc_client=fake_rpc)
     assert summary["dry_run_pending"] == 1
+    monkeypatch.setenv("GPAO_APPROVED_PLAN_SHA256", "0" * 64)
+    with pytest.raises(RuntimeError, match="Approved plan changed"):
+        await run_execute(cfg, execute=True, rpc_client=fake_rpc)
     assert fake_rpc.created_albums == []
     assert fake_rpc.added_batches == []
 

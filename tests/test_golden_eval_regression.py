@@ -13,12 +13,16 @@ from src.offline_eval import (
     compute_bcubed_f1,
     evaluate_clustering_stability,
     run_offline_golden_eval,
+    score_clustering_predictions,
 )
 
 _BASELINE_PATH = Path(__file__).resolve().parent / "fixtures" / "baseline_metrics.json"
 
 
 def test_offline_golden_set_regression_gate_against_baseline() -> None:
+    pairs = score_clustering_predictions([0, 0, 1, 1], [0, 0, 0, 1])
+    assert pairs["false_merge_pairs"] == 2
+    assert pairs["false_split_pairs"] == 1
     baseline = json.loads(_BASELINE_PATH.read_text(encoding="utf-8"))
     max_drop = float(baseline["max_allowed_drop"])
     seed = int(baseline["seed"])
@@ -58,6 +62,29 @@ def test_clustering_order_invariance_and_incremental_stability() -> None:
         assert stab["incremental_stability_ari"] >= float(floors["incremental_stability_ari"]), (
             f"{algo} incremental stability dropped: {stab}"
         )
+
+
+def test_bcubed_asymmetric_cells_match_itemwise_definition() -> None:
+    import math
+
+    # Compare against the item-wise definition on asymmetric splits and merges.
+    truth = [0, 0, 0, 1, 1, 2, 2, 2, 3]
+    pred = [4, 5, 5, 5, 5, 5, 6, 7, 7]
+    p = r = 0.0
+    for a, b in zip(truth, pred, strict=True):
+        overlap = list(zip(truth, pred, strict=True)).count((a, b))
+        p += overlap / pred.count(b)
+        r += overlap / truth.count(a)
+    assert math.isclose(compute_bcubed_f1(truth, pred), 2 * p * r / ((p + r) * len(pred)))
+    assert compute_bcubed_f1([], []) == 0
+
+
+def test_synthetic_archive_resume_and_repeatability() -> None:
+    from benchmarks.scale import run
+
+    small = run(128, dim=64)
+    assert small["disk"] > 0 and small["peak"] > 0
+    assert small["times"]["resume"] > 0 and small["partition"] == run(128, dim=64)["partition"]
 
 
 def test_bcubed_f1_and_compare_plans_stability_and_doctor_eval_offline(tmp_path: Path) -> None:

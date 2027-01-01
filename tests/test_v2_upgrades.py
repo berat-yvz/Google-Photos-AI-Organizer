@@ -337,6 +337,15 @@ def test_estimate_setup_selective_execute_backup_compare_and_preview_pro(
     assert est["prefilter_free"] == 1
     assert est["vision_needed"] == 1
     assert est["vision_api_calls"] == 1
+    local = cfg.model_copy(deep=True)
+    local.vision.provider = "ollama"
+    local.vision.embedding_provider = "gemini"
+    local_est = run_estimate(local)
+    assert local_est["cloud_vision_calls"] == 0
+    assert local_est["embedding_provider"] == "local_tfidf"
+    with Database(cfg.paths.db_path) as db, db.conn:
+        db.conn.execute("UPDATE photos SET file_name='passport.png' WHERE media_key='E2'")
+    assert run_estimate(cfg)["vision_needed"] == 0
 
     # Preview Pro HTML features + /api/status
     plan_a_path = Path(cfg.paths.plan_path)

@@ -175,3 +175,13 @@ def test_sharded_thumbnails_single_decode_metrics_and_lru_eviction(tmp_path: Pat
     assert not old_f.exists()
     assert not mid_f.exists()
     assert new_f.exists()
+
+
+def test_coarse_groups_respect_strict_cosine_cut():
+    from benchmarks.mixed import evaluate
+
+    mat = np.array([[1, 0], [.92, np.sqrt(1 - .92**2)]], dtype=np.float32)
+    for threshold in (0, 5000):
+        labels = cluster_large_scale_vectors(mat, [{}, {}], distance_threshold=.05, sparse_threshold=threshold)
+        assert labels[0] != labels[1]
+    assert evaluate("neighbors", 42, 600)["ari"] > .98

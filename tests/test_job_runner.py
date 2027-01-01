@@ -378,6 +378,8 @@ def test_preview_server_security_host_csrf_owasp_and_execute_nonce(
             headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_token},
             method="POST",
         )
+        plan = {"plan_run_id": "plan_sec_1", "generated_at": "2026-01-01", "total_photos": 0}
+        _plan_path.write_text(json.dumps(plan), encoding="utf-8")
         with urllib.request.urlopen(tok_req, timeout=5) as resp:
             tok_data = json.loads(resp.read().decode("utf-8"))
         assert tok_data["ok"] is True
@@ -391,6 +393,15 @@ def test_preview_server_security_host_csrf_owasp_and_execute_nonce(
             headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_token},
             method="POST",
         )
+        _plan_path.write_text(json.dumps(dict(plan, total_photos=1)), encoding="utf-8")
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            urllib.request.urlopen(exec_once, timeout=5)
+        assert stale.value.code == 403
+        with urllib.request.urlopen(tok_req, timeout=5) as resp:
+            exec_nonce = json.load(resp)["execute_token"]
+        exec_once.data = json.dumps({
+            "action": "execute", "options": {"confirmed": True, "execute_token": exec_nonce}
+        }).encode()
         with urllib.request.urlopen(exec_once, timeout=5) as resp:
             assert resp.status == 202
 

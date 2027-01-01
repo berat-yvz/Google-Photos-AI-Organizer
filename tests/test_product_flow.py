@@ -125,6 +125,15 @@ async def test_local_plan_cannot_execute(tmp_path, monkeypatch):
         await run_execute(AppConfig(), plan_path=path, execute=True)
 
 
+def test_coherent_bucket_size_limit_and_zero_vectors():
+    for size in (1, 7, 32, 33):
+        same = np.tile([2., 0.], (size, 1)).astype(np.float32)
+        sets, centers = coarse_micro_cluster_rows(same, [{}] * size)
+        assert sets == [list(range(i, min(i + 32, size))) for i in range(0, size, 32)]
+        np.testing.assert_allclose(centers, [[1., 0.]] * len(sets))
+    assert coarse_micro_cluster_rows(np.zeros((2, 8)), [{}, {}])[0] == [[0], [1]]
+
+
 def test_best_anchor_and_sparse_chunk_equivalence():
     angles = np.deg2rad([0, 40, 24])
     mat = np.column_stack([np.cos(angles), np.sin(angles)]).astype(np.float32)

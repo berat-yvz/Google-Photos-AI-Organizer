@@ -84,7 +84,7 @@ def test_autopilot_continues_after_error_and_uses_plan_fallback(tmp_path: Path) 
         ],
     )
     job = _wait_until_idle(mgr)
-    assert job["status"] == "completed"
+    assert job["status"] == "failed"
     assert job["exit_code"] == 2  # partial failure recorded while pipeline completed
     statuses = [(s["action"], s["status"]) for s in job["steps"]]
     assert statuses == [
@@ -111,7 +111,7 @@ def test_autopilot_recovers_from_hung_step_via_idle_watchdog(tmp_path: Path) -> 
         ],
     )
     job = _wait_until_idle(mgr)
-    assert job["status"] == "completed"
+    assert job["status"] == "failed"
     assert job["steps"][0]["status"] == "timed_out"
     assert job["steps"][1]["status"] == "completed"
 
@@ -190,3 +190,31 @@ def test_autopilot_ui_markup_and_execute_token_enforcement(tmp_path: Path) -> No
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_autopilot_blocks_stale_plan_and_sanitizes_output(tmp_path):
+    from src.job_runner import JobRecord, build_allowlisted_cli_args
+
+    for value in ("false", 1, "true"):
+        with pytest.raises(ValueError):
+            build_allowlisted_cli_args("execute", {"confirmed": value})
+        with pytest.raises(ValueError):
+            build_autopilot_steps({"include_execute": value, "confirmed": True})
+    job = JobRecord("id", "scan", [])
+    job.logs.append("sample@example.com")
+    assert "sample@example.com" not in job.to_dict()["logs"][0]
+    calls = []
+
+    def command(args):
+        calls.append(args[0])
+        return [sys.executable, "-c", "raise SystemExit(1)"]
+
+    mgr = BackgroundJobManager(workdir=tmp_path, cmd_builder=command)
+    mgr.start_autopilot({}, custom_steps=[
+        {"action": "plan", "args": ["plan"]},
+        {"action": "execute", "args": ["execute"]},
+    ])
+    result = _wait_until_idle(mgr)
+    assert calls == ["plan"]
+    assert result["status"] == "failed"
+    assert result["steps"][1]["note"] == "Incomplete pipeline"
