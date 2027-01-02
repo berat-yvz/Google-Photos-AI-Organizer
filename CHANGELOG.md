@@ -10,6 +10,8 @@ Güncel geliştirme dalı 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tab
 
 ## [Unreleased] — Hesap güvenliği ve v1.2 performans çalışmaları
 
+- [RC3](docs/02-architecture/desktop-rc3.md) ile macOS arm64 ve Ubuntu x64 paketlerine yerel modeller, FFmpeg, temiz ortam kontrolleri ve isteğe bağlı yayıncı imzalama desteği eklendi.
+
 - 1.2.0rc2 ile [artımlı dizin](docs/02-architecture/scene-review.md#index), Windows model paketi, dört zaman noktasından yerel video örneklemesi ve sentetik medya ile paket doğrulaması eklendi.
 
 - CLI ve panelde yerel öneri yenileme, gerekçe görünümü, kalıcı tercih ve tek eşleşmeyi reddetme desteği eklendi. Profil değişikliklerinde yenileme durdurulur.

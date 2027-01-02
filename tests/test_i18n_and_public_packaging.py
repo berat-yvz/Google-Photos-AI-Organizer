@@ -147,14 +147,14 @@ def test_readme_references_test_count_and_no_stale_local_uris() -> None:
     root = Path(__file__).resolve().parent.parent
     readme_txt = (root / "README.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_txt
-    assert "291 birim ve entegrasyon testi" in readme_txt
+    assert "293 birim ve entegrasyon testi" in readme_txt
     assert "MIT Lisansı" in readme_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_txt
     assert "[English](README.en.md)" in readme_txt
 
     readme_en_txt = (root / "README.en.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_en_txt
-    assert "291 unit and integration tests" in readme_en_txt
+    assert "293 unit and integration tests" in readme_en_txt
     assert "[MIT License](LICENSE)" in readme_en_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_en_txt
     assert "[Türkçe](README.md)" in readme_en_txt
@@ -199,6 +199,48 @@ def test_rc3_platforms_and_signing_permissions():
     for term in ("onnxruntime", "tokenizers", "imageio-ffmpeg", "tools.windows_candidate"):
         step, = [s for s in build["steps"] if term in s.get("run", "")]
         assert "if" not in step
-    assert jobs["provenance"]["needs"] == "clean-windows"
+    assert set(jobs["provenance"]["needs"]) == {"clean-windows", "clean-unix"}
+    assert "index_cached" in jobs["clean-unix"]["steps"][-1]["run"]
     assert jobs["provenance"]["permissions"]["attestations"] == "write"
     assert not any("run" in step for step in jobs["provenance"]["steps"])
+
+
+def test_publisher_requires_explicit_identity(monkeypatch):
+    import pytest
+
+    from tools import publisher
+
+    for system, var in (("darwin", "MAC_IDENTITY"), ("win32", "WIN_THUMBPRINT"), ("linux", "GPG_FINGERPRINT")):
+        monkeypatch.delenv("ORGANIZER_" + var, raising=False)
+        with pytest.raises(ValueError):
+            publisher.identity(system)
+    monkeypatch.setenv("ORGANIZER_MAC_IDENTITY", "Developer ID Application: Test (ABCDEFGHIJ)")
+    monkeypatch.delenv("ORGANIZER_NOTARY_PROFILE", raising=False)
+    with pytest.raises(ValueError, match="NOTARY"):
+        publisher.identity("darwin")
+
+
+def test_publisher_verification_gates(tmp_path, monkeypatch):
+    import pytest
+
+    from tools import publisher
+
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return '{"status": "Invalid"}'
+
+    monkeypatch.setattr(publisher, "run", run)
+    publisher.sign_windows(tmp_path / "Organizer.exe", "A" * 40)
+    assert "/tr" in calls[0] and "/td" in calls[0]
+    assert calls[1][:3] == ("signtool", "verify", "/pa")
+    monkeypatch.setenv("ORGANIZER_NOTARY_PROFILE", "profile")
+    (tmp_path / "Organizer").write_bytes(bytes.fromhex("cffaedfe"))
+    with pytest.raises(RuntimeError, match="notarization"):
+        publisher.sign_mac(tmp_path, "Test")
+    assert any(c[0] == "codesign" and "--timestamp" in c for c in calls)
+    with pytest.raises(RuntimeError, match="key"):
+        publisher.sign_linux(tmp_path / "app.tar.gz", "A" * 40)
+    monkeypatch.setattr(publisher, "run", lambda *args: "[GNUPG:] VALIDSIG " + "A" * 40)
+    assert publisher.sign_linux(tmp_path / "app.tar.gz", "A" * 40).suffix == ".asc"

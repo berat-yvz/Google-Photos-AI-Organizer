@@ -68,8 +68,41 @@ jobs:
           }
           Write-Host 'Clean profile: first inference and cache reuse passed'
 
+  clean-unix:
+    needs: desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Organizer-${{ matrix.os }}
+          path: archives
+      - name: Check package and run offline scans without installing dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd archives/candidate-*
+          shasum -a 256 -c *.sha256
+          tar -xzf Organizer-*.tar.gz
+          exe="$PWD/Organizer/Organizer"
+          ffmpeg=("$PWD"/Organizer/_internal/imageio_ffmpeg/binaries/ffmpeg-*)
+          test "${#ffmpeg[@]}" = 1
+          test -x "${ffmpeg[0]}"
+          mkdir -p "$RUNNER_TEMP/profile/photos"
+          cd "$RUNNER_TEMP/profile"
+          "${ffmpeg[0]}" -loglevel error -f lavfi -i testsrc2=size=320x240:rate=8 -t 3 -c:v mpeg4 photos/test.mp4
+          "${ffmpeg[0]}" -loglevel error -i photos/test.mp4 -frames:v 1 photos/frame.jpg
+          for expected in 5 0; do
+            HOME="$PWD" PATH="" "$exe" scan --backend local --root "$PWD/photos" --no-skip-videos > stats.json
+            jq -e --argjson n "$expected" '.index_encoded == $n and .index_cached == (5 - $n)' stats.json
+          done
+          echo "Clean profile verified photo + four video frames and cache reuse"
+
   provenance:
-    needs: clean-windows
+    needs: [clean-windows, clean-unix]
     runs-on: ubuntu-latest
     permissions:
       contents: read

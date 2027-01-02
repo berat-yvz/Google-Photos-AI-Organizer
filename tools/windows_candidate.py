@@ -1,5 +1,6 @@
 """Build a versioned desktop candidate and exercise its extracted application."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import zipfile
 from pathlib import Path
 
 from src.atomic_io import atomic_write_text
+from tools import publisher
 from tools.model_assets import stage_models
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,8 +164,11 @@ def smoke_index(exe, root, opts):
     print("Offline index smoke: photo + 4 frames, cache hit, 1 new photo")
 
 
-def build_candidate():
+def build_candidate(*, trusted=False):
+    signer = publisher.identity(sys.platform) if trusted else None
     target_platform = target_name(sys.platform, platform.machine())
+    if trusted:
+        target_platform = target_platform.removesuffix("-TEST") + "-signed"
     os.chdir(ROOT)
     build = int(
         os.environ.get("GITHUB_RUN_NUMBER")
@@ -210,7 +215,9 @@ def build_candidate():
             check=True,
         )
         app = tmp / "dist" / "Organizer"
-        if os.name == "nt":
+        if signer and os.name == "nt":
+            publisher.sign_windows(app / "Organizer.exe", signer)
+        elif os.name == "nt":
             subprocess.run(
                 [
                     "pwsh",
@@ -235,6 +242,8 @@ def build_candidate():
                 "plan_preview.html",
             } or file.suffix.lower() in {".db", ".pfx", ".sqlite", ".key", ".npz", ".npy"}:
                 raise RuntimeError("Unexpected private file in candidate")
+        if signer and sys.platform == "darwin":
+            publisher.sign_mac(app, signer)
         archive = Path(
             shutil.make_archive(
                 str(tmp / f"Organizer-{version}-{target_platform}"),
@@ -249,10 +258,19 @@ def build_candidate():
         target = output / archive.name
         if target.exists():
             raise FileExistsError("Use a new build number")
+        if signer and sys.platform == "linux":
+            signature = publisher.sign_linux(archive, signer)
+            signature.rename(output / signature.name)
         archive.rename(target)
         atomic_write_text(str(target) + ".sha256", digest + "  " + target.name + "\n", encoding="utf-8")
         print(target.name, target.stat().st_size, digest)
 
 
 if __name__ == "__main__":
-    build_candidate()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--publisher",
+        action="store_true",
+        help="Use configured signing identities and submit macOS binaries to Apple",
+    )
+    build_candidate(trusted=parser.parse_args().publisher)

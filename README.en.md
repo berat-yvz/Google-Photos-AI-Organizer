@@ -8,7 +8,7 @@
 
 ## TL;DR (AI Quick Summary)
 Local-first, non-destructive Python CLI (**25 commands**) + loopback Web Control Center (**14 HTTP API routes**) + read-only MCP server (**3 tools**) that organizes Google Photos into subject-, trip-, event-, and people-based thematic albums instead of date folders.
-Runs without a GPU on 4–8 GB RAM using SQLite WAL (**14 tables + FTS5**), allowlist-guarded `batchexecute` RPCs (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planning, and **291 offline tests** (53 files).
+Runs without a GPU on 4–8 GB RAM using SQLite WAL (**14 tables + FTS5**), allowlist-guarded `batchexecute` RPCs (`src/safety.py`), ABTT+CSLS+PhotoTOC+HITL planning, and **293 offline tests** (53 files).
 Independent MIT open-source tool; not affiliated with or endorsed by Google LLC.
 
 **Related Files:** [AGENTS.md](AGENTS.md) · [STATUS.md](STATUS.md) · [docs/README.md](docs/README.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [kaynakca/README.md](kaynakca/README.md)
@@ -483,7 +483,7 @@ Google-Photos-AI-Organizer/
 │   ├── offline_eval.py          # Deterministic 4-profile offline golden-set clustering benchmark
 │   ├── maintenance.py           # Offline doctor, cleanup, and backfill-metadata helpers
 │   └── executor.py              # Phase 4: --execute-locked, safety-guarded, checkpointed RPC executor
-├── tests/                       # Offline pytest test suite (291 unit and integration tests across 53 files)
+├── tests/                       # Offline pytest test suite (293 unit and integration tests across 53 files)
 └── data/                        # Local runtime artifacts (gitignored)
     ├── organizer.db
     ├── plan.json
@@ -508,7 +508,7 @@ Google-Photos-AI-Organizer/
 
 ### Offline Test Suite & CI
 
-All **291 unit and integration tests** (`pytest`, 53 files) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Ubuntu & Windows (Python 3.11 & 3.13):
+All **293 unit and integration tests** (`pytest`, 53 files) and `ruff check` checks run completely offline without a Google account or live Gemini API key, and are verified automatically via [.github/workflows/ci.yml](.github/workflows/ci.yml) on Ubuntu & Windows (Python 3.11 & 3.13):
 
 ```bash
 pytest -v
