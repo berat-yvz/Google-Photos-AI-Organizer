@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 from src.atomic_io import atomic_write_text
+from tools.model_assets import stage_models
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +65,7 @@ def smoke(archive: Path) -> None:
         )
         if not json.loads(result.stdout)["offline_eval"]:
             raise RuntimeError("Offline evaluation failed")
+        smoke_index(exe, Path(temp), opts)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -91,6 +93,47 @@ def smoke(archive: Path) -> None:
             proc.wait(timeout=15)
 
 
+def smoke_index(exe, root, opts):
+    import imageio_ffmpeg
+    import numpy as np
+    from PIL import Image
+
+    library = root / "synthetic"
+    library.mkdir()
+    Image.new("RGB", (320, 240), "navy").save(library / "sample.jpg")
+    subprocess.run(
+        [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=8",
+            "-t",
+            "3",
+            "-c:v",
+            "mpeg4",
+            str(library / "sample.mp4"),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    cmd = [exe, "scan", "--backend", "local", "--root", str(library), "--no-skip-videos"]
+    snapshot = root / "data" / "fusion-inputs.npz"
+    for count in (2, 2, 3):
+        if count == 3:
+            Image.new("RGB", (320, 240), "yellow").save(library / "next.jpg")
+        before = snapshot.stat().st_mtime_ns if snapshot.exists() else None
+        subprocess.run(cmd, **opts, check=True, capture_output=True, timeout=180)
+        with np.load(snapshot, allow_pickle=False) as data:
+            if len(data["keys"]) != count + 3 or len(json.loads(data["meta"].item())["queries"]) != count:
+                raise RuntimeError("Unexpected vector index")
+        if before and count == 2 and snapshot.stat().st_mtime_ns != before:
+            raise RuntimeError("No-op scan rewrote index")
+    print("Offline index smoke: photo + 4 frames, cache hit, 1 new photo")
+
+
 def build_candidate():
     if sys.platform != "win32":
         raise RuntimeError("Windows is required")
@@ -104,6 +147,8 @@ def build_candidate():
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as work:
         tmp = Path(work)
+        models = tmp / "fusion-models"
+        stage_models(ROOT / ".cache/video-runtime", models, fetch=os.getenv("GITHUB_ACTIONS") == "true")
         version_file = tmp / "version.txt"
         atomic_write_text(version_file, resource, encoding="utf-8")
         subprocess.run(
@@ -118,6 +163,12 @@ def build_candidate():
                 "Organizer",
                 "--collect-all",
                 "patchright",
+                "--collect-all",
+                "imageio_ffmpeg",
+                "--collect-binaries",
+                "onnxruntime",
+                "--add-data",
+                str(models) + ":fusion-models",
                 "--add-data",
                 str(ROOT / "src/templates") + ":src/templates",
                 "--version-file",
@@ -144,7 +195,7 @@ def build_candidate():
                 "plan.json",
                 "config.yaml",
                 "plan_preview.html",
-            } or file.suffix.lower() in {".db", ".pfx", ".sqlite", ".key"}:
+            } or file.suffix.lower() in {".db", ".pfx", ".sqlite", ".key", ".npz", ".npy"}:
                 raise RuntimeError("Unexpected private file in candidate")
         archive = Path(
             shutil.make_archive(

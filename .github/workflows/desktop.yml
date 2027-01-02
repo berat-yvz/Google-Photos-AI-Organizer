@@ -14,6 +14,8 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install -r requirements.txt pyinstaller
+      - if: runner.os == 'Windows'
+        run: python -m pip install onnxruntime==1.32.0 tokenizers==0.21.4 imageio-ffmpeg==0.6.0
       - run: python -m ruff check src tests main.py desktop.py
       - run: python -m pytest -v
       - name: Build and validate Windows test candidate
@@ -61,3 +63,21 @@ jobs:
           if ($sig.SignerCertificate.Subject -ne 'CN=Organizer Local Test Only' -or $sig.Status -eq 'HashMismatch') { throw 'Unexpected test signature' }
           & $exe doctor --eval-offline --json
           if ($LASTEXITCODE -ne 0) { throw 'Offline evaluation failed' }
+          $version = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($zip.Name -ne "Organizer-$version-Windows-x64-TEST.zip") { throw 'Version mismatch' }
+          Write-Host "Verified $version SHA256 $expected"
+          Add-Type -AssemblyName System.Drawing
+          $library = New-Item -ItemType Directory -Path 'synthetic'
+          $image = [System.Drawing.Bitmap]::new(256, 256)
+          try {
+            $image.Save((Join-Path $library.FullName 'test.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+          } finally { $image.Dispose() }
+          foreach ($expectedNew in @(1, 0)) {
+            $output = & $exe scan --backend local --root $library.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Local scan failed' }
+            $stats = ($output -join "`n") | ConvertFrom-Json
+            if ($stats.index_encoded -ne $expectedNew -or $stats.index_cached -ne (1 - $expectedNew)) {
+              throw 'Incremental inference failed'
+            }
+          }
+          Write-Host 'Clean profile: first inference and cache reuse passed'

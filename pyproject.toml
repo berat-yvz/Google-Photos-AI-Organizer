@@ -1,6 +1,6 @@
 [project]
 name = "google-photos-ai-organizer"
-version = "1.2.0rc1"
+version = "1.2.0rc2"
 description = "Non-destructive, privacy-first thematic album organizer for Google Photos"
 readme = "README.md"
 license = { text = "MIT" }
@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 scale = ["usearch>=2.16.0"]
+scenes = ["onnxruntime>=1.18", "tokenizers>=0.21,<0.22", "imageio-ffmpeg==0.6.0"]
 
 [project.scripts]
 gphotos = "main:app"
