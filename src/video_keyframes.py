@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import re
 import shutil
 import subprocess
 import tempfile
@@ -64,15 +66,68 @@ def extract_video_keyframes_ffmpeg(
     """
     exe = ffmpeg_bin or shutil.which("ffmpeg")
     if not exe:
+        try:
+            from imageio_ffmpeg import get_ffmpeg_exe
+
+            exe = get_ffmpeg_exe()
+        except (ImportError, RuntimeError):
+            pass
+    if not exe:
         raise FileNotFoundError("ffmpeg executable not found on PATH.")
     if not video_path.exists():
         raise FileNotFoundError(f"Video file not found: {video_path}")
 
     n = max(1, min(int(num_frames), 9))
+    probe = subprocess.run(
+        [exe, "-nostdin", "-hide_banner", "-protocol_whitelist", "file", "-i", str(video_path)],
+        stderr=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        timeout=20,
+    )
+    duration = re.search(rb"Duration: (\d+):(\d+):([\d.]+)", probe.stderr)
+    if duration:
+        hours, minutes, seconds = map(float, duration.groups())
+        length = hours * 3600 + minutes * 60 + seconds
+        if length > 0:
+            frames = []
+            for i in range(n):
+                result = subprocess.run(
+                    [
+                        exe,
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        str((i + 0.5) * length / n),
+                        "-protocol_whitelist",
+                        "file,pipe",
+                        "-i",
+                        str(video_path),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=384:-1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "mjpeg",
+                        "pipe:1",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+                if result.stdout:
+                    with Image.open(io.BytesIO(result.stdout)) as image:
+                        frames.append(image.convert("RGB"))
+            return frames
     with tempfile.TemporaryDirectory(prefix="gpao_kf_") as tmp_dir:
         out_pattern = str(Path(tmp_dir) / "frame_%02d.jpg")
         cmd = [
             exe,
+            "-nostdin",
+            "-protocol_whitelist",
+            "file",
             "-hide_banner",
             "-loglevel",
             "error",

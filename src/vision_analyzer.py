@@ -1533,6 +1533,11 @@ def run_analyze(
     table.add_row("Burst Kopyasına Aktarılan", str(stats_summary["burst_inherited"]))
     table.add_row("Toplam Gürültü / Yardımcı Öğe", str(stats_summary["noise_detected"]))
     console.print(table)
+    from src.vector_index import auto_update
+
+    index = auto_update(config)
+    if index:
+        stats_summary.update({f"index_{k}": v for k, v in index.items()})
     return stats_summary
 
 

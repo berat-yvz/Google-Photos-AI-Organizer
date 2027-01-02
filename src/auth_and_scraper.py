@@ -955,6 +955,7 @@ async def run_scan(
     config.ensure_directories()
     effective_skip_in_albums = config.scan.skip_in_albums if skip_in_albums is None else skip_in_albums
     effective_skip_videos = config.scan.skip_videos if skip_videos is None else skip_videos
+    index_keys: set[str] = set()
     thumbs_dir = config.resolve_path(config.paths.thumbnails_dir)
     cursor_key = f"library_scan_cursor:{config.scan.library_source}"
 
@@ -1146,6 +1147,7 @@ async def run_scan(
                                 sharpness_score=sharpness,
                             )
                             downloaded_count += 1
+                            index_keys.add(item.media_key)
                         except Exception as exc:
                             db.update_photo_thumb_and_hash(
                                 item.media_key,
@@ -1276,4 +1278,10 @@ async def run_scan(
     if summary["home_base_city"]:
         table.add_row("Tespit Edilen Ev Üssü (Home Base)", summary["home_base_city"])
     console.print(table)
+    from src.vector_index import auto_update
+
+    index = await asyncio.to_thread(auto_update, config, index_keys)
+    if index:
+        summary["vector_index"] = index
+        console.print(f"CLIP + DINO · {index['encoded']} new / yeni · {index['cached']} cached / önbellek")
     return summary

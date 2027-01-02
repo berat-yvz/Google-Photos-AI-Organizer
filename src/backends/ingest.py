@@ -15,14 +15,21 @@ from src.backends.local_fs import LocalFsBackend
 from src.backends.takeout_importer import TakeoutBackend
 from src.config import AppConfig
 from src.database import Database
+from src.vector_index import auto_update, frame_paths
 from src.video_keyframes import compose_2x2_keyframe_grid, extract_video_keyframes_ffmpeg
 
 
-def _thumbnail(path: Path, video: bool) -> Image.Image:
+def _thumbnail(path: Path, video: bool, destinations=()) -> Image.Image:
     if video:
         frames = extract_video_keyframes_ffmpeg(path)
         if not frames:
             raise ValueError("No video frames")
+        if len(frames) != 4:
+            raise ValueError("Incomplete video")
+        for dest, frame in zip(destinations, frames, strict=False):
+            data = io.BytesIO()
+            frame.convert("RGB").save(data, "JPEG", quality=90, exif=b"")
+            atomic_write_bytes(dest, data.getvalue())
         return compose_2x2_keyframe_grid(frames)
     with Image.open(path) as image:
         image.thumbnail((512, 512))
@@ -41,6 +48,7 @@ def import_library(
     cache = config.resolve_path(config.paths.thumbnails_dir).resolve()
     database = config.resolve_path(config.paths.db_path)
     stats = {"imported": 0, "skipped": 0, "errors": 0}
+    touched = set()
     with PipelineLock(database.parent / ".pipeline.lock", phase="import"), Database(database) as db:
         for item in adapter.list_photos():
             if limit is not None and stats["imported"] >= limit:
@@ -53,16 +61,28 @@ def import_library(
             digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()
             key = f"{backend}:{digest}"
             target = cache / f"{backend}_{digest}.jpg"
+            stamp = cache / f"{backend}_{digest}.stamp"
+            stat = path.stat()
+            version = f"{stat.st_size}:{stat.st_mtime_ns}".encode()
+            frames = frame_paths(database.parent, key) if video else []
+            touched.add(key)
             known = db.conn.execute("SELECT 1 FROM photos WHERE media_key=?", (key,)).fetchone()
-            if known and target.exists():
+            if (
+                known
+                and target.exists()
+                and stamp.is_file()
+                and stamp.read_bytes() == version
+                and all(p.is_file() for p in frames)
+            ):
                 stats["skipped"] += 1
                 continue
             try:
-                image = _thumbnail(path, video)
+                image = _thumbnail(path, video, frames)
                 buf = io.BytesIO()
                 image.save(buf, format="JPEG", quality=88, exif=b"")
                 fingerprint = str(imagehash.dhash(image))
                 atomic_write_bytes(target, buf.getvalue())
+                atomic_write_bytes(stamp, version)
             except (OSError, ValueError, subprocess.SubprocessError, Image.DecompressionBombError):
                 stats["errors"] += 1
                 continue
@@ -89,4 +109,7 @@ def import_library(
                     ),
                 )
             stats["imported"] += 1
+    index = auto_update(config, touched)
+    if index:
+        stats.update({f"index_{k}": v for k, v in index.items()})
     return stats
