@@ -297,6 +297,7 @@ def generate_plan_preview_html(
     *,
     language: str = "tr",
     serve_mode: bool = False,
+    fusion_available: bool = False,
     csrf_token: str = "",
     csp_nonce: str = "",
 ) -> Path:
@@ -391,6 +392,7 @@ def generate_plan_preview_html(
             yield b"]"
 
     plan_meta_payload = {
+        "fusion_available": fusion_available,
         "plan_run_id": doc.plan_run_id,
         "generated_at": doc.generated_at,
         "total_photos": doc.total_photos,
@@ -487,6 +489,8 @@ def build_preview_from_plan_file(
     csp_nonce: str = "",
 ) -> Path:
     """Load an existing plan.json and generate its interactive HTML preview."""
+    from src.vector_index import model_dir
+
     config.ensure_directories()
     src_plan = plan_path or config.resolve_path(config.paths.plan_path)
     if not src_plan.exists():
@@ -514,6 +518,9 @@ def build_preview_from_plan_file(
             target_html,
             language=config.vision.language,
             serve_mode=serve_mode,
+            fusion_available=serve_mode
+            and src_plan.resolve() == config.resolve_path(config.paths.plan_path).resolve()
+            and ((db.db_path.parent / "fusion-inputs.npz").is_file() or model_dir(config).is_dir()),
             csrf_token=csrf_token,
             csp_nonce=csp_nonce,
         )
@@ -530,10 +537,16 @@ def save_edited_plan_payload(
     db_path = config.resolve_path(config.paths.db_path)
 
     prev_actions_by_key: dict[str, tuple[str, str | None, str]] = {}
+    proposed = {}
     if plan_path.exists():
         try:
             prev_doc = PlanDocument.model_validate_json(plan_path.read_text(encoding="utf-8"))
             for pa in prev_doc.actions:
+                if pa.action_type == "unassigned_review":
+                    for choice in pa.candidate_albums:
+                        if choice.get("source") == "fusion" and choice.get("album_key") and choice.get("title"):
+                            proposed[pa.media_key] = (choice["album_key"], choice["title"])
+                            break
                 prev_actions_by_key[pa.media_key] = (
                     pa.action_type,
                     pa.target_album_key,
@@ -546,6 +559,18 @@ def save_edited_plan_payload(
         feedback_entries: list[tuple[str, str, str | None, str]] = []
         for act in doc.actions:
             old = prev_actions_by_key.get(act.media_key)
+            proposal = proposed.get(act.media_key)
+            rejected_key = (act.reason or "").removeprefix("fusion_reject:")
+            if act.action_type == "unassigned_review" and (act.reason or "").startswith("fusion_reject:"):
+                if not proposal or rejected_key != proposal[0]:
+                    raise SafetyViolationError("Öneri değişti / Suggestion changed")
+                feedback_entries.append((act.media_key, "reject_album", *proposal))
+                act.reason = None
+                act.candidate_albums = [c for c in act.candidate_albums if c.get("source") != "fusion"]
+            if act.action_type in _WRITABLE_ACTION_TYPES:
+                act.candidate_albums = [c for c in act.candidate_albums if c.get("source") != "fusion"]
+                if proposal and proposal[1].casefold() != (act.target_album_title or "").strip().casefold():
+                    feedback_entries.append((act.media_key, "reject_album", *proposal))
             if act.action_type not in _WRITABLE_ACTION_TYPES:
                 if (
                     old is not None
@@ -600,6 +625,7 @@ def save_edited_plan_payload(
         "plan_run_id": doc.plan_run_id,
         "total_photos": doc.total_photos,
         "feedback_count": len(feedback_entries),
+        "decision_count": len({entry[0] for entry in feedback_entries}),
     }
 
 
@@ -994,6 +1020,11 @@ def create_preview_http_server(
                         raise ValueError("options bir nesne olmalıdır.")
                     act_norm = action.strip().lower()
                     opts_dict = dict(options or {})
+                    if act_norm == "plan" and opts_dict.get("fusion") is True:
+                        if src_plan != config.resolve_path(config.paths.plan_path).resolve():
+                            raise ValueError("Özel plan / Custom plan")
+                        opts_dict["_fusion_plan"] = str(src_plan)
+                        opts_dict["_fusion_db"] = str(config.resolve_path(config.paths.db_path).resolve())
                     needs_exec_token = (
                         (act_norm == "execute" and bool(opts_dict.get("confirmed")))
                         or (act_norm == "autopilot" and bool(opts_dict.get("include_execute")))

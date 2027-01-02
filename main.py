@@ -377,6 +377,7 @@ def analyze(
 
 @app.command("plan")
 def plan(
+    fusion: bool = typer.Option(False, "--fusion", help="Yerel önerileri yenile / Refresh local suggestions"),
     provider: str | None = typer.Option(None, "--provider", help="gemini | ollama | openai_compat"),
     min_album_size: int | None = typer.Option(
         None, "--min-album-size", min=1, help="Yeni çatı albümler için minimum fotoğraf sayısı."
@@ -435,6 +436,17 @@ def plan(
 ) -> None:
     """Faz 3: Vektör kümeleme, albüm eşleştirme ve dry-run plan.json üretimi."""
     config = load_config(config_path)
+    if fusion:
+        from src.fusion_plan import refresh_plan
+
+        if not config_path.is_file():
+            raise typer.BadParameter("Missing fusion configuration / Öneri yapılandırması bulunamadı.")
+        try:
+            count = refresh_plan(config, output)
+        except (ValueError, KeyError, OSError) as exc:
+            raise typer.BadParameter("Check plan.json and fusion-inputs.npz / Yerel model girdilerini kontrol edin.") from exc
+        console.print(("Local suggestions" if config.vision.language == "en" else "Yerel öneriler") + f" · {count}")
+        return
     _set_vision(config, provider, None)
     env_target = Path.cwd() / ".env"
     try:

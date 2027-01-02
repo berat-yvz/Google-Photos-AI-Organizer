@@ -884,7 +884,7 @@ function openSharedAlbumPopover(anchorEl, item) {
   activePopoverItem = item;
 
   const top3Wrap = document.getElementById("sap-top3-wrap");
-  const baseCands = Array.isArray(item.candidate_albums) ? item.candidate_albums.slice(0, 3) : [];
+  const baseCands = (item.candidate_albums || []).filter(c => c.source !== "fusion" || c === fusionChoice(item)).slice(0, 3);
   const cands = item.review_alternatives?.length ? item.review_alternatives.slice() : baseCands.slice();
   if (item.nearest_alt_album && !cands.some(c => (c.title || "").toLowerCase() === item.nearest_alt_album.toLowerCase())) {
     cands.unshift({ title: item.nearest_alt_album, score: null });
@@ -961,10 +961,72 @@ function openSharedAlbumPopover(anchorEl, item) {
   searchEl.focus();
 }
 
+function fusionChoice(it) {
+  if (it.action_type !== "unassigned_review" || it.reason?.startsWith("fusion_reject:")) return null;
+  return it.candidate_albums?.find(c => c.source === "fusion" && c.album_key && c.evidence);
+}
+
+function renderFusion(it, box, choice) {
+  const panel = document.createElement("section");
+  panel.className = "fusion-panel";
+  const node = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    panel.append(el);
+    return el;
+  };
+  const ev = choice.evidence;
+  node("small", english ? "Suggested album" : "Albüm önerisi");
+  node("strong", choice.title);
+  const votes = Number(choice.stability);
+  const neighbors = Number(ev.neighbors);
+  node("p", english
+    ? `Both models chose this album. ${neighbors} nearby shots support it. The same album led in ${votes} of 20 trials.`
+    : `İki model de bu albümü seçti. Yakın zamanda çekilen ${neighbors} kare eşleşmeyi destekliyor. 20 denemenin ${votes} tanesinde aynı albüm öne çıktı.`);
+  for (const [name, val] of [["DINO", ev.dino], ["CLIP", ev.clip]]) {
+    const row = node("label", name);
+    const meter = document.createElement("meter");
+    meter.value = Math.min(1, Math.max(0, Number(val)));
+    row.append(meter, Number(val).toFixed(2));
+  }
+  node("small", english ? "Visual similarity · not a probability" : "Görsel benzerlik · olasılık göstermez");
+  node("p", (ev.scene > 0
+    ? (english ? "The scene also matches." : "Sahne de eşleşiyor.")
+    : (english ? "Scene uncertain. Stricter checks passed." : "Sahne belirsiz. Ek kontroller geçti."))
+    + (english ? " Lead over runner-up " : " İkinci albümle fark ") + Number(ev.margin).toFixed(2));
+  const decide = accept => {
+    const album = findAlbumMeta(choice.title);
+    if (accept && (!album || album.kind !== "existing" || album.album_media_key !== choice.album_key)) {
+      showToast(english ? "Refresh the album list." : "Albüm listesini yenileyin.");
+      return;
+    }
+    pushUndoSnapshot([it]);
+    if (accept) assignItemToAlbum(it, choice.title);
+    else {
+      it.reason = "fusion_reject:" + choice.album_key;
+      it.user_modified = true;
+    }
+    saveDraftToStorage();
+    document.getElementById("lb-close").click();
+    renderAll();
+    showToast(english ? "Save the plan to remember this choice." : "Tercihi hatırlamak için planı kaydet.");
+  };
+  const yes = node("button", english ? "Add to plan" : "Plana ekle");
+  yes.type = "button";
+  yes.className = "btn btn-primary btn-sm";
+  yes.onclick = () => decide(true);
+  const no = node("button", english ? "Dismiss this match" : "Bu eşleşmeyi önerme");
+  no.type = "button";
+  no.className = "btn btn-soft btn-sm";
+  no.onclick = () => decide(false);
+  box.append(panel);
+}
+
 function getFilteredItems() {
   const q = searchQuery.trim().toLowerCase();
   return ITEMS.filter((it) => {
     if (smartKeys && !smartKeys.has(it.media_key)) return false;
+    if (activeTriageStep === "fusion" && !fusionChoice(it)) return false;
     if (activeTriageStep === "priority_review" && !it.priority_review) return false;
     if (activeTriageStep === "step1_new" && it.action_type !== "create_and_add") return false;
     if (activeTriageStep === "step2_review") {
@@ -1259,6 +1321,10 @@ function pageControls(page, pages, change) {
 }
 
 function renderAll() {
+  const fusionCount = ITEMS.reduce((n, it) => n + Number(Boolean(fusionChoice(it))), 0);
+  const filter = document.getElementById("fusion-filter");
+  filter.hidden = !fusionCount && activeTriageStep !== "fusion";
+  filter.textContent = (UI_LANG === "en" ? "Suggestions" : "Albüm önerileri") + " · " + fusionCount;
   const context = JSON.stringify([activeTriageStep, activeFilter, activeArchetype, searchQuery,
     sortMode, onlyModified, onlyExcluded, onlyLowSim, onlyJudgeApproved, selectedGroupKey, coverMode]);
   if (sheetContext !== context) {
@@ -1559,7 +1625,9 @@ function renderAll() {
         foot.className = "card-foot";
         const cap = document.createElement("span");
         cap.className = "card-caption";
-        cap.textContent = cleanCaption(it);
+        const proposed = fusionChoice(it);
+        cap.textContent = proposed ? "↗ " + proposed.title : cleanCaption(it);
+        if (proposed) cap.classList.add("fusion-caption");
         const moveBtn = document.createElement("button");
         moveBtn.type = "button";
         moveBtn.className = "card-move-trigger";
@@ -1668,6 +1736,8 @@ function renderLightboxCurrent() {
 
   const actBox = document.getElementById("lb-quick-actions");
   actBox.textContent = "";
+  const suggestion = fusionChoice(it);
+  if (suggestion) renderFusion(it, actBox, suggestion);
   if (it.priority_review && it.review_alternatives?.length) {
     const hint = document.createElement("small");
     hint.textContent = english ? "Suggested moves · gain in cosine similarity" : "Taşıma önerileri · kosinüs benzerliği artışı";
@@ -1723,13 +1793,13 @@ function renderLightboxCurrent() {
     : "-";
   const rows = [
     [T.lb_album, it.target_album_title || T.unassigned_group_title],
-    [UI_LANG === "en" ? "Reason (XAI)" : "Gerekçe (XAI)", it.reason || "-"],
+    [UI_LANG === "en" ? "Reason" : "Gerekçe", it.reason?.startsWith("fusion_reject:") ? (english ? "Dismissed" : "Reddedildi") : it.reason || "-"],
     [UI_LANG === "en" ? "Match Score" : "Eşleşme Skoru", simLabel],
     [T.lb_summary, cleanCaption(it) || "-"],
     [T.lb_location, it.location_name || "-"],
     [T.lb_file, it.file_name || "-"]
   ];
-  for (const [label, val] of rows) {
+  for (const [label, val] of (suggestion ? rows.slice(3) : rows)) {
     const row = document.createElement("div");
     row.className = "lb-meta-item";
     const strong = document.createElement("strong");
@@ -1740,7 +1810,7 @@ function renderLightboxCurrent() {
     metaBox.appendChild(row);
   }
   const bd = it.score_breakdown && typeof it.score_breakdown === "object" ? Object.entries(it.score_breakdown) : [];
-  if (bd.length > 0) {
+  if (bd.length > 0 && !suggestion) {
     const bdWrap = document.createElement("div");
     bdWrap.className = "lb-meta-item";
     const titleEl = document.createElement("strong");
@@ -2011,7 +2081,13 @@ if (SERVE_MODE) {
       if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
       hasUnsavedChanges = false;
       clearDraftStorage();
-      const fbCnt = Number(data.feedback_count || 0);
+      for (const it of ITEMS) {
+        if (it.reason?.startsWith("fusion_reject:") || isWritableType(it.action_type)) {
+          it.candidate_albums = (it.candidate_albums || []).filter(c => c.source !== "fusion");
+          if (it.reason?.startsWith("fusion_reject:")) it.reason = null;
+        }
+      }
+      const fbCnt = Number(data.decision_count ?? data.feedback_count ?? 0);
       if (fbCnt > 0) {
         const fbMsg = UI_LANG === "en"
           ? `Saved · ${fbCnt} user preferences learned for future plans.`
@@ -2070,7 +2146,7 @@ if (SERVE_MODE) {
   const execBtn = document.getElementById("job-run-execute");
   const allJobBtns = [
     "job-run-autopilot",
-    "job-run-scan", "job-run-analyze", "job-run-plan", "job-run-execute",
+    "job-run-scan", "job-run-analyze", "job-run-plan", "job-fusion", "job-run-execute",
     "job-run-login", "job-run-sync", "job-run-audit", "job-run-doctor", "job-run-estimate",
     "job-run-backfill", "job-run-geo", "job-run-cleanup"
   ].map(id => document.getElementById(id));
@@ -2582,6 +2658,13 @@ if (SERVE_MODE) {
     resume: Boolean(document.getElementById("job-scan-resume").checked)
   });
   document.getElementById("job-run-analyze").onclick = () => startJob("analyze", {});
+  const refresh = document.getElementById("job-fusion");
+  refresh.hidden = !PLAN_META.fusion_available;
+  refresh.textContent = english ? "Refresh suggestions" : "Önerileri yenile";
+  refresh.onclick = () => {
+    if (hasUnsavedChanges) return showToast(english ? "Save your edits first." : "Önce değişiklikleri kaydet.");
+    startJob("plan", { fusion: true });
+  };
   document.getElementById("job-run-plan").onclick = () => startJob("plan", {
     embedding_provider: document.getElementById("job-plan-provider").value,
     only_cached_embeddings: Boolean(document.getElementById("job-plan-cached").checked)

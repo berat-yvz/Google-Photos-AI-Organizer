@@ -1104,6 +1104,30 @@ body {
   flex-direction: column;
   gap: 10px;
 }
+#fusion-filter[hidden], #job-fusion[hidden] { display: none; }
+.card-caption.fusion-caption { color: var(--accent); font-weight: 600; }
+.fusion-panel {
+  display: grid;
+  gap: 9px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: .83rem;
+  line-height: 1.45;
+}
+.fusion-panel strong { font-size: 1rem; overflow-wrap: anywhere; }
+.fusion-panel small { color: var(--text-secondary); }
+.fusion-panel p { margin: 0; }
+.fusion-panel label {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 46px 1fr 38px;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.fusion-panel meter { width: 100%; height: 14px; }
+.fusion-panel meter::-webkit-meter-optimum-value { background: var(--accent); }
 .lb-meta-item {
   display: flex;
   flex-direction: column;

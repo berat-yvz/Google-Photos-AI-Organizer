@@ -153,6 +153,7 @@ __INLINE_CSS__
       <span class="triage-label" id="triage-bar-label">Hızlı Triyaj:</span>
       <button class="triage-step active" type="button" data-triage="all" id="triage-all-btn">Tüm Görünüm</button>
       <button class="triage-step" type="button" data-triage="priority_review" id="triage-priority-btn">Öncelikli İnceleme</button>
+      <button class="triage-step" type="button" data-triage="fusion" id="fusion-filter" hidden>Albüm önerileri</button>
       <button class="triage-step" type="button" data-triage="step1_new" id="triage-step1-btn">1. Yeni Albümler</button>
       <button class="triage-step" type="button" data-triage="step2_review" id="triage-step2-btn">2. İnceleme &amp; Düşük Güven</button>
       <button class="triage-step" type="button" data-triage="step3_summary" id="triage-step3-btn">3. Özet &amp; Kaydet</button>
@@ -369,6 +370,7 @@ __INLINE_CSS__
             <span id="job-plan-cached-label">Yalnızca önbellek</span>
           </label>
           <button class="btn btn-primary btn-sm" id="job-run-plan" type="button">Planla</button>
+          <button class="btn btn-soft btn-sm" id="job-fusion" type="button" hidden>Önerileri yenile</button>
         </div>
       </section>
 

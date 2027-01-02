@@ -145,6 +145,8 @@ def build_allowlisted_cli_args(
         return args + cfg_arg
 
     if act == "plan":
+        if opts.get("fusion") is True:
+            return ["plan", "--fusion", *cfg_arg]
         args = ["plan"]
         algo = str(opts.get("cluster_algorithm") or "").strip().lower()
         if algo:
@@ -352,6 +354,9 @@ class BackgroundJobManager:
         )
         cmd = self._build_cmd(cli_args)
         env = self._build_env()
+        if act == "plan" and options and options.get("fusion") is True and options.get("_fusion_plan"):
+            env["GPAO_FUSION_PLAN"] = str(options["_fusion_plan"])
+            env["GPAO_FUSION_DB"] = str(options["_fusion_db"])
         if act == "execute" and options and options.get("_plan_digest"):
             env["GPAO_APPROVED_PLAN_SHA256"] = options["_plan_digest"]
 
