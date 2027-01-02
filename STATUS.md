@@ -1,7 +1,7 @@
 # STATUS.md — Canlı Proje Durumu ve AI Oturum Hafızası
 
 ## TL;DR (AI Hızlı Özet)
-Kod tabanı `v1.2.0rc1` aşamasındadır: 41 Python kaynak modülü, 25 CLI komutu, 14 SQLite WAL tablosu (FTS5 dahil), 14 loopback Web UI API ucu, 3 salt-okunur MCP aracı ve 265 çevrimdışı pytest testi aktiftir.
+Kod tabanı `v1.2.0rc2` aşamasındadır: 45 Python kaynak modülü, 25 CLI komutu, 14 SQLite WAL tablosu (FTS5 dahil), 14 loopback Web UI API ucu, 3 salt-okunur MCP aracı ve 290 çevrimdışı pytest testi aktiftir.
 WP-4.3/4.4 CLI ve yerel akışa bağlandı. Windows x64 paketi yerel tarama ve HTTP 200 kontrollerinden geçti. Aday yerel test sertifikası ile imzalandı. Güvenilir yayıncı imzası bekliyor.
 Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çıkış/şirketleşme bilgileri `[TODO]` olarak işaretlidir.
 
@@ -19,7 +19,7 @@ Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çı
 ## 1. Oturum Özeti
 
 - **Son Güncelleme:** 2026-12-15
-- **Sürüm:** `1.2.0rc1` ([pyproject.toml](pyproject.toml))
+- **Sürüm:** `1.2.0rc2` ([pyproject.toml](pyproject.toml))
 - **Çalışma Ağacı Durumu:** Aktif geliştirme (WP-4.x modülleri + kurumsal dokümantasyon mimarisi commit öncesi doğrulama aşamasında)
 
 ---
@@ -34,6 +34,12 @@ Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çı
 ---
 
 ## 3. Yerel akış
+
+RC2, [profil başına vektör önbelleğini](docs/02-architecture/scene-review.md#index) ve Windows paketinde çevrimdışı model dosyalarını içerir.
+
+`plan --fusion` ve paneldeki öneri yenileme işlemi [yerel dizini](docs/02-architecture/scene-review.md#fusion) kullanır. Öneri tek başına yazma eylemi oluşturmaz.
+
+[Yerel sahne incelemesi](docs/02-architecture/scene-review.md) ayrı bir modül olarak kullanılabilir. Ana planı değiştirmez. [Albüm karar modülü](src/album_fusion.py) manuel tercihleri, DINO ve CLIP puanlarını, sahne ve çekim bağlamını birleştirir.
 
 [İçe aktarma](src/backends/ingest.py) → [analiz](src/vision_analyzer.py) → [plan](src/cluster_planner.py) → [albüm seçkisi](src/templates/preview.js). Akıllı albüm JSON çıktısı paneli filtreler. [Masaüstü](desktop.py) ayrı kullanıcı profili kullanır. Örnek komutlar [README](README.md) içinde.
 
@@ -57,7 +63,7 @@ Temizlik ve AI-Native kurumsal dokümantasyon mimarisi kurulmuştur; ticari çı
 | CLI Komut Sayısı (`main.py`) | **25 komut** | Doğrudan kod taraması |
 | Loopback HTTP API Uçları (`preview_report.py`) | **14 uç** | Doğrudan kod taraması |
 | SQLite WAL Şeması (`db_schema.py`) | **14 tablo, 11 indeks, 3 FTS5 trigger** | Doğrudan kod taraması |
-| Çevrimdışı Test Paketi (`tests/`) | **265 test / 49 dosya** | `pytest -v` |
+| Çevrimdışı Test Paketi (`tests/`) | **290 test / 53 dosya** | `pytest -v` |
 | Araştırma Bilgi Havuzu (`kaynakca/`) | **87 alan / 288 konu / `K-001`–`K-187`** | `kaynakca/ARASTIRMA_DURUMU.md` |
 | Aktif Kullanıcı / GitHub Yıldız / İndirme | `[TODO: Canlı GitHub/telemetri ölçümü yok]` | Manuel güncelleme |
 | MRR / ARR / Dönüşüm Oranı / CAC / LTV | `[TODO: Henüz ticari fiyatlandırma/ödeme yok]` | Manuel güncelleme |

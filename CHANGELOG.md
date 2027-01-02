@@ -2,13 +2,19 @@
 
 ## TL;DR (AI Hızlı Özet)
 Bu dosya [Keep a Changelog](https://keepachangelog.com/) ve Semantic Versioning düzeninde projenin doğrulanmış Git geçmişini ve güncel çalışma ağacı eklentilerini izler.
-Güncel geliştirme dalı 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tablolu SQLite WAL + FTS5 şeması, 25 CLI komutu, 3 salt-okunur MCP aracı ve 265 çevrimdışı testi kapsar.
+Güncel geliştirme dalı 4 aşamalı pipeline, yerel Web Kontrol Paneli, 14 tablolu SQLite WAL + FTS5 şeması, 25 CLI komutu, 3 salt-okunur MCP aracı ve 290 çevrimdışı testi kapsar.
 
 **Bağımlı/İlgili Dosyalar:** [STATUS.md](STATUS.md) · [README.md](README.md) · [docs/02-architecture/adr-log.md](docs/02-architecture/adr-log.md)
 
 ---
 
 ## [Unreleased] — Hesap güvenliği ve v1.2 performans çalışmaları
+
+- 1.2.0rc2 ile [artımlı dizin](docs/02-architecture/scene-review.md#index), Windows model paketi, dört zaman noktasından yerel video örneklemesi ve sentetik medya ile paket doğrulaması eklendi.
+
+- CLI ve panelde yerel öneri yenileme, gerekçe görünümü, kalıcı tercih ve tek eşleşmeyi reddetme desteği eklendi. Profil değişikliklerinde yenileme durdurulur.
+- [Albüm karar modülü](src/album_fusion.py) iki görsel modelin aynı albümü desteklemesini ve yakın çekimlerden kanıt gelmesini arar.
+- [Yerel CLIP sahne incelemesi](docs/02-architecture/scene-review.md) için içerik tabanlı önbellek, dört kare uzlaşması ve çevrimdışı galeri eklendi.
 
 - Öncelikli incelemede fotoğraf başına en fazla üç daha yakın albüm ve kosinüs benzerliği farkı gösteriliyor. Kullanıcı onayı olmadan taşıma yapılmıyor.
 - Yoğunluğa duyarlı üyelik ve birleştirme eşikleri, son kullanıcı tercihi ve uyumlu geçmiş örneklerle yerel Rocchio güncellemesi eklendi.

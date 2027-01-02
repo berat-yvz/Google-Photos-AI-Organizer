@@ -2,7 +2,7 @@
 
 ## TL;DR (AI Hızlı Özet)
 Sistem 4–8 GB RAM'li standart bilgisayarlarda GPU olmadan 200K+ fotoğraf ölçeğini hedefleyecek şekilde SQLite WAL + 11 bileşik indeks + MRL 768 vektörler + `llm_decision_cache` + seyrek kümeleme (`sparse_clustering_threshold: 5000`) ile optimize edilmiştir.
-265 çevrimdışı test ve altın-set regresyon kapısı (`baseline_metrics.json`) aktiftir; gerçek 100K+ yük/süre benchmarkları henüz canlı ortamda ölçülmediği için `[TODO]` olarak işaretlenmiştir.
+290 çevrimdışı test ve altın-set regresyon kapısı (`baseline_metrics.json`) aktiftir; gerçek 100K+ yük/süre benchmarkları henüz canlı ortamda ölçülmediği için `[TODO]` olarak işaretlenmiştir.
 WP-4.3/4.4 modülleri bağlıdır. İzole yerel pilot tamamlandı. Bağımsız etiketlerle doğrulama bekliyor.
 
 **Bağımlı/İlgili Dosyalar:** [STATUS.md](../../STATUS.md) · [system-architecture.md](system-architecture.md) · [tests/fixtures/baseline_metrics.json](../../tests/fixtures/baseline_metrics.json) · [kaynakca/GELISTIRME_ONERILERI.md](../../kaynakca/GELISTIRME_ONERILERI.md)
@@ -38,7 +38,7 @@ WP-4.3/4.4 modülleri bağlıdır. İzole yerel pilot tamamlandı. Bağımsız e
 
 ## 3. Değerlendirme, Regresyon ve Yük Testi Durumu
 
-- **Çevrimdışı Birim & Entegrasyon Testleri:** **265 test / 49 dosya** (`pytest -v`), ~100% çevrimdışı ve deterministik.
+- **Çevrimdışı Birim & Entegrasyon Testleri:** **290 test / 53 dosya** (`pytest -v`), ~100% çevrimdışı ve deterministik.
 - **Altın-Set Regresyon Kapısı (`src/offline_eval.py`, `tests/test_golden_eval_regression.py`):** [tests/fixtures/baseline_metrics.json](../../tests/fixtures/baseline_metrics.json) eşiklerine karşı ARI, AMI, Homogeneity, Completeness ve V-Measure regresyonu CI'da otomatik denetlenir.
 - **Gerçek Büyük Ölçek (50K–200K Fotoğraf) Uçtan Uca Yük / Süre Benchmarkı:** `[TODO: 50K/100K/200K sentetik veya gerçek kütüphane üzerinde p50/p95 plan süresi, pik RAM ve SQLite FTS5 sorgu gecikmesi ölçülüp kaydedilecek]`
 
