@@ -1,12 +1,14 @@
-"""Build a versioned Windows test candidate and smoke-test its extracted ZIP."""
+"""Build a versioned desktop candidate and exercise its extracted application."""
 
 import hashlib
 import json
 import os
+import platform
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
@@ -42,23 +44,37 @@ def version_info(build: int) -> tuple[str, str]:
     )
 
 
+def target_name(system, arch):
+    return {
+        ("win32", "amd64"): "Windows-x64-TEST",
+        ("darwin", "arm64"): "macOS-arm64",
+        ("linux", "x86_64"): "Ubuntu-x64",
+    }[system, arch.lower()]
+
+
 def smoke(archive: Path) -> None:
-    with tempfile.TemporaryDirectory() as temp, zipfile.ZipFile(archive) as bundle:
-        if bundle.testzip() is not None:
-            raise RuntimeError("ZIP CRC failure")
-        bundle.extractall(temp)
-        exe = Path(temp) / "Organizer" / "Organizer.exe"
-        env = {
-            k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP", "WINDIR", "COMSPEC") if k in os.environ
-        }
-        env.update(
-            LOCALAPPDATA=temp,
-            APPDATA=temp,
-            USERPROFILE=temp,
-            PYTHONUTF8="1",
-            PATH=str(Path(env["SystemRoot"]) / "System32"),
-        )
-        opts = dict(cwd=temp, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+    with tempfile.TemporaryDirectory() as temp:
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as bundle:
+                if bundle.testzip() is not None:
+                    raise RuntimeError("ZIP CRC failure")
+                bundle.extractall(temp)
+        else:
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(temp, filter="data")
+        exe = Path(temp) / "Organizer" / ("Organizer.exe" if os.name == "nt" else "Organizer")
+        env = dict(HOME=temp, PYTHONUTF8="1", PATH="", LANG="en_US.UTF-8", TMPDIR=temp)
+        if os.name == "nt":
+            env.update({k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC")})
+            env.update(
+                LOCALAPPDATA=temp,
+                APPDATA=temp,
+                USERPROFILE=temp,
+                TEMP=temp,
+                TMP=temp,
+                PATH=str(Path(env["SystemRoot"]) / "System32"),
+            )
+        opts = dict(cwd=temp, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         subprocess.run([exe, "--help"], **opts, check=True, capture_output=True, timeout=120)
         result = subprocess.run(
             [exe, "doctor", "--eval-offline", "--json"], **opts, check=True, capture_output=True, timeout=180
@@ -91,16 +107,18 @@ def smoke(archive: Path) -> None:
         finally:
             proc.terminate()
             proc.wait(timeout=15)
+        print("Dashboard and status, account, jobs APIs passed")
 
 
 def smoke_index(exe, root, opts):
     import imageio_ffmpeg
     import numpy as np
     from PIL import Image
+    from sklearn.datasets import load_sample_image
 
-    library = root / "synthetic"
+    library = root / "Local Gallery"
     library.mkdir()
-    Image.new("RGB", (320, 240), "navy").save(library / "sample.jpg")
+    Image.fromarray(load_sample_image("flower.jpg")).save(library / "sample.jpg")
     subprocess.run(
         [
             imageio_ffmpeg.get_ffmpeg_exe(),
@@ -117,7 +135,7 @@ def smoke_index(exe, root, opts):
         check=True,
         capture_output=True,
         timeout=30,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        creationflags=opts["creationflags"],
     )
     cmd = [exe, "scan", "--backend", "local", "--root", str(library), "--no-skip-videos"]
     snapshot = root / "data" / "fusion-inputs.npz"
@@ -125,8 +143,18 @@ def smoke_index(exe, root, opts):
         if count == 3:
             Image.new("RGB", (320, 240), "yellow").save(library / "next.jpg")
         before = snapshot.stat().st_mtime_ns if snapshot.exists() else None
-        subprocess.run(cmd, **opts, check=True, capture_output=True, timeout=180)
+        result = subprocess.run(cmd, **opts, capture_output=True, timeout=180)
+        if result.returncode:
+            raise RuntimeError(result.stderr.decode(errors="replace")[-2000:])
+        stats = json.loads(result.stdout)
+        expected = 5 if before is None else count - 2
+        if stats["index_encoded"] != expected or stats["index_cached"] != count + 3 - expected:
+            raise RuntimeError(f"Unexpected scan stats {stats}")
         with np.load(snapshot, allow_pickle=False) as data:
+            for model in ("clip", "dino"):
+                bank = data[model]
+                if bank.shape[0] != count + 3 or not np.isfinite(bank).all() or not bank.any():
+                    raise RuntimeError(f"Invalid {model} vectors")
             if len(data["keys"]) != count + 3 or len(json.loads(data["meta"].item())["queries"]) != count:
                 raise RuntimeError("Unexpected vector index")
         if before and count == 2 and snapshot.stat().st_mtime_ns != before:
@@ -135,8 +163,7 @@ def smoke_index(exe, root, opts):
 
 
 def build_candidate():
-    if sys.platform != "win32":
-        raise RuntimeError("Windows is required")
+    target_platform = target_name(sys.platform, platform.machine())
     os.chdir(ROOT)
     build = int(
         os.environ.get("GITHUB_RUN_NUMBER")
@@ -171,8 +198,7 @@ def build_candidate():
                 str(models) + ":fusion-models",
                 "--add-data",
                 str(ROOT / "src/templates") + ":src/templates",
-                "--version-file",
-                str(version_file),
+                *(["--version-file", str(version_file)] if os.name == "nt" else []),
                 "--specpath",
                 work,
                 "--workpath",
@@ -184,10 +210,22 @@ def build_candidate():
             check=True,
         )
         app = tmp / "dist" / "Organizer"
-        subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(ROOT / "tools/sign-test.ps1"), str(app / "Organizer.exe")],
-            check=True,
-        )
+        if os.name == "nt":
+            subprocess.run(
+                [
+                    "pwsh",
+                    "-NoProfile",
+                    "-File",
+                    str(ROOT / "tools/sign-test.ps1"),
+                    str(app / "Organizer.exe"),
+                ],
+                check=True,
+            )
+        else:
+            binaries = list((app / "_internal/imageio_ffmpeg/binaries").glob("ffmpeg-*"))
+            if len(binaries) != 1:
+                raise RuntimeError("Expected one packaged FFmpeg")
+            binaries[0].chmod(0o755)
         for file in app.rglob("*"):
             if file.name.lower() in {
                 ".env",
@@ -199,7 +237,10 @@ def build_candidate():
                 raise RuntimeError("Unexpected private file in candidate")
         archive = Path(
             shutil.make_archive(
-                str(tmp / f"Organizer-{version}-Windows-x64-TEST"), "zip", app.parent, app.name
+                str(tmp / f"Organizer-{version}-{target_platform}"),
+                "zip" if os.name == "nt" else "gztar",
+                app.parent,
+                app.name,
             )
         )
         smoke(archive)

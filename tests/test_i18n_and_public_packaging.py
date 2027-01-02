@@ -147,14 +147,14 @@ def test_readme_references_test_count_and_no_stale_local_uris() -> None:
     root = Path(__file__).resolve().parent.parent
     readme_txt = (root / "README.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_txt
-    assert "290 birim ve entegrasyon testi" in readme_txt
+    assert "291 birim ve entegrasyon testi" in readme_txt
     assert "MIT Lisansı" in readme_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_txt
     assert "[English](README.en.md)" in readme_txt
 
     readme_en_txt = (root / "README.en.md").read_text(encoding="utf-8")
     assert "file:///" not in readme_en_txt
-    assert "290 unit and integration tests" in readme_en_txt
+    assert "291 unit and integration tests" in readme_en_txt
     assert "[MIT License](LICENSE)" in readme_en_txt
     assert "actions/workflows/ci.yml/badge.svg" in readme_en_txt
     assert "[Türkçe](README.md)" in readme_en_txt
@@ -179,3 +179,26 @@ def test_candidate_version_and_clean_windows_job():
     assert "-Recurse -File -Filter" in verify and "$packages.Count -ne 1" in verify
     assert "$zip.FullName + '.sha256'" in verify
     assert "tools.windows_candidate" in str(jobs["desktop"]["steps"])
+
+
+def test_rc3_platforms_and_signing_permissions():
+    import pytest
+    import yaml
+
+    from tools.windows_candidate import target_name
+
+    assert target_name("darwin", "arm64") == "macOS-arm64"
+    assert target_name("linux", "x86_64") == "Ubuntu-x64"
+    assert target_name("win32", "AMD64") == "Windows-x64-TEST"
+    with pytest.raises(KeyError):
+        target_name("darwin", "x86_64")
+    flow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop.yml"
+    jobs = yaml.safe_load(flow.read_text(encoding="utf-8"))["jobs"]
+    build = jobs["desktop"]
+    assert "permissions" not in build
+    for term in ("onnxruntime", "tokenizers", "imageio-ffmpeg", "tools.windows_candidate"):
+        step, = [s for s in build["steps"] if term in s.get("run", "")]
+        assert "if" not in step
+    assert jobs["provenance"]["needs"] == "clean-windows"
+    assert jobs["provenance"]["permissions"]["attestations"] == "write"
+    assert not any("run" in step for step in jobs["provenance"]["steps"])
